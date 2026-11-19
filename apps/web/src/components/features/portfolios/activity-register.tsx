@@ -29,7 +29,8 @@ import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { ActivityTimeline, DetailSection } from '@/components/nx/blocks';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
-import { InfoList, InfoRow, PageHeader, Panel, PanelSkeleton } from '@/components/nx/layout';
+import { InfoList, InfoRow, Panel, PanelSkeleton } from '@/components/nx/layout';
+import { OsButton, OsPageHeader } from '@/components/os/os-ui';
 import { StatusIndicator, TransactionStatus } from '@/components/nx/status';
 import { TransactionDialog } from './transaction-dialog';
 import type { PortfolioOption, TxnRow } from './types';
@@ -110,15 +111,15 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
 
   return (
     <>
-      <PageHeader
-        eyebrow="Investments"
+      <OsPageHeader
+        eyebrow="Portfolios · Investment activity"
         title="Investment Activity"
         description="Trades and cash events across all portfolios. Completed transactions update holdings and the portfolio valuation."
         actions={
           can(P.TRANSACTIONS_RECORD) ? (
-            <Button variant="primary" onClick={() => setRecording(true)}>
+            <OsButton tone="primary" onClick={() => setRecording(true)}>
               <ArrowLeftRight /> Record transaction
-            </Button>
+            </OsButton>
           ) : undefined
         }
       />

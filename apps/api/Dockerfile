@@ -29,4 +29,4 @@ WORKDIR /repo/apps/api
 EXPOSE 4000
 
 # Apply migrations, optionally seed (idempotent: skips if data exists), then start.
-CMD ["sh", "-c", "npx prisma migrate deploy && if [ \"$SEED_ON_BOOT\" = \"true\" ]; then node dist/seed/index.js; fi && node dist/main.js"]
+CMD ["sh", "-c", "npx prisma migrate deploy && node dist/seed/sync-roles.js && if [ \"$SEED_ON_BOOT\" = \"true\" ]; then node dist/seed/index.js; fi && node dist/main.js"]

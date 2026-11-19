@@ -1,9 +1,34 @@
 import type { ExceptionStatus, ExceptionType, ReconItemKind, ReconStatus } from '@nexus/shared';
 
+export interface PrimaryDifference {
+  field: string;
+  label: string;
+  custodian: string;
+  internal: string;
+  /** signed: custodian minus internal */
+  delta: string;
+}
+
+export interface SourceFeed {
+  custodianId: string;
+  name: string;
+  status: 'LIVE' | 'STALE' | 'NONE';
+  lastSubmissionAt: string | null;
+  pending: number;
+  accounts: Array<{ accountNumber: string; lastSubmissionAt: string | null; pending: number }>;
+}
+export interface SourceHealth {
+  feeds: SourceFeed[];
+  live: number;
+  total: number;
+}
+
 export interface ReconSummary {
   counts: Record<ReconStatus, number>;
   totalItems: number;
   openExceptions: number;
+  needsAction: number;
+  waitingSource: number;
   unreconciledSubmissions: { executions: number; dayEnds: number; total: number };
   lastRun: { batchRef: string | null; businessDate: string | null; at: string; by: string | null; processed: number | null } | null;
 }
@@ -24,6 +49,8 @@ export interface ReconRow {
   custodian: string | null;
   accountNumber: string | null;
   transactionRef: string | null;
+  amount: string | null;
+  difference: PrimaryDifference | null;
   exceptionCount: number;
   openExceptions: number;
   openExceptionTypes: ExceptionType[];
@@ -69,6 +96,7 @@ export interface ReconDetail {
   source: Record<string, unknown> | null;
   internal: Record<string, unknown> | null;
   differences: DiffRow[];
+  primaryDifference: PrimaryDifference | null;
   exceptions: ReconException[];
   openExceptions: number;
   submission: {

@@ -1,5 +1,5 @@
-import { InternalShell } from '@/components/shell/internal-shell';
+import { OsShell } from '@/components/os/os-shell';
 
 export default function InternalLayout({ children }: { children: React.ReactNode }) {
-  return <InternalShell>{children}</InternalShell>;
+  return <OsShell>{children}</OsShell>;
 }

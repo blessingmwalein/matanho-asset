@@ -77,6 +77,80 @@
   --radius: 0.5rem;
   --shadow-pop: 0 8px 28px rgba(15, 27, 45, 0.12), 0 1px 2px rgba(15, 27, 45, 0.06);
   --shadow-drawer: -16px 0 48px rgba(15, 27, 45, 0.14);
+
+  /* themeable geometry (defaults = the original compact look used by the external portals) */
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 10px;
+  --r-xl: 12px;
+  --radius-card: var(--r-lg);
+  --shadow-card: none;
+  --page-wash: none;
+}
+
+/* ══════════════════════════════════════════════════════════════════════════
+   "Investment OS" theme: applied ONLY while the internal workspace shell (.os-root) is mounted,
+   so the investor / custodian / company / onboarding portals keep their own look.
+   Values sampled from the reference screenshots in docs/ui-reference/.
+   :root:has() also covers Radix portals (dialogs, menus) rendered outside the shell.
+   ══════════════════════════════════════════════════════════════════════════ */
+:root:has(.os-root) {
+  --background: #f5f7fb;
+  --surface: #ffffff;
+  --surface-2: #f9fbfd;
+  --surface-sunken: #eef2f8;
+
+  --foreground: #0b1220;
+  --ink-2: #2e3a4d;
+  --muted-foreground: #6d7a8f;
+  --ink-3: #8794a8;
+
+  --border: #dde4ed;
+  --border-soft: #eceff4;
+  --input: #d5deea;
+
+  --primary: #2358ee;
+  --primary-hover: #1a49d4;
+  --primary-soft: #eef3ff;
+  --primary-soft-border: #d3e0ff;
+  --accent-foreground: #2052dc;
+  --ring: #2358ee;
+
+  --success: #087f5b;
+  --success-soft: #eaf7f2;
+  --warning: #a8650d;
+  --warning-soft: #fff6e6;
+  --danger: #c0344b;
+  --danger-soft: #fff0f2;
+
+  --chart-1: #2864ff;
+  --chart-2: #08a8ba;
+  --chart-3: #7357f6;
+  --chart-4: #e49719;
+  --chart-5: #5f7391;
+  --chart-6: #9ba7b8;
+  --chart-benchmark: #7c899b;
+
+  /* OS-only tokens */
+  --os-blue: #245cff;
+  --os-violet: #7357f6;
+  --os-teal: #08a8ba;
+  --os-amber: #e49719;
+  --os-red: #e24c63;
+  --os-navy: #0f2c52;
+  --os-navy-2: #113258;
+  --os-pink: #fff6f7;
+
+  --r-xs: 6px;
+  --r-sm: 8px;
+  --r-md: 10px;
+  --r-lg: 14px;
+  --r-xl: 16px;
+  --radius-card: 14px;
+  --shadow-card: 0 1px 2px rgba(16, 32, 64, 0.04), 0 8px 24px -12px rgba(16, 32, 64, 0.1);
+  --page-wash: radial-gradient(900px 420px at 88% -90px, rgba(118, 134, 255, 0.13), transparent 70%),
+    linear-gradient(#ffffff 0, #f5f7fb 360px);
 }
 
 @theme inline {
@@ -133,11 +207,12 @@
   --font-sans: var(--font-inter), ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, monospace;
 
-  --radius-xs: 4px;
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 10px;
-  --radius-xl: 12px;
+  /* radii reference variables so the OS theme can resize them (see :root:has(.os-root)) */
+  --radius-xs: var(--r-xs);
+  --radius-sm: var(--r-sm);
+  --radius-md: var(--r-md);
+  --radius-lg: var(--r-lg);
+  --radius-xl: var(--r-xl);
 
   --animate-fade-in: nx-fade-in 0.18s ease-out;
   --animate-rise: nx-rise 0.22s cubic-bezier(0.2, 0.7, 0.2, 1);
@@ -208,11 +283,48 @@
 
   .hairline { border: 1px solid var(--border); }
 
+  /* ── Investment OS look (internal workspace) ───────────────────────────── */
+  .os-root { min-height: 100vh; background: var(--page-wash), var(--background); }
+
+  /* blue tracked eyebrow used above page titles and card titles */
+  .os-eyebrow {
+    font-size: 12px;
+    line-height: 1.2;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    font-weight: 800;
+    color: var(--os-blue);
+  }
+  .os-label { font-size: 11.5px; letter-spacing: 0.08em; text-transform: uppercase; font-weight: 800; color: #4a5568; }
+  .os-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+
+  /* tables inside the OS workspace: sentence-case bold headers, airier rows (reference: Whole Portfolio) */
+  .os-root table[data-nx-table] thead th {
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
+    font-weight: 700;
+    color: #111827;
+    height: 44px;
+    background: #f9fbfd;
+  }
+  .os-root table[data-nx-table] tbody td { padding-top: 14px; padding-bottom: 14px; font-size: 13.5px; }
+  .os-root table[data-nx-table] tbody tr { border-color: #eceff2; }
+
   /* thin, quiet scrollbars for tables and panels */
   .nx-scroll { scrollbar-width: thin; scrollbar-color: #cdd0d6 transparent; }
   .nx-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
   .nx-scroll::-webkit-scrollbar-thumb { background: #cdd0d6; border-radius: 8px; }
 }
+
+/* ══════════════════════════════════════════════════════════════════════════
+   Investment OS density. The reference screenshots are 1920px designs; on a laptop-width viewport the same pixel
+   sizes read like a 125% page zoom. Every px in the stylesheet is converted to rem (postcss.config.mjs, base 14px),
+   so lowering the root size scales the whole internal workspace uniformly.
+     14px = original size · 12px ≈ 86% (default here) · 11px ≈ 79% · 13px ≈ 93%
+   Only applies while the internal shell (.os-root) is mounted; other portals stay at 14px.
+   ══════════════════════════════════════════════════════════════════════════ */
+html:has(.os-root) { font-size: 12px; }
 
 /* print: statements and documents print cleanly */
 @media print {

@@ -16,13 +16,20 @@ import { CustodianModule } from './modules/custodian/custodian.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DocumentsModule } from './modules/documents/documents.module';
 import { HealthController } from './modules/health/health.controller';
+import { InsightsModule } from './modules/insights/insights.module';
 import { InvestorPortalModule } from './modules/investor-portal/investor-portal.module';
 import { InvestorsModule } from './modules/investors/investors.module';
+import { LimitsModule } from './modules/limits/limits.module';
+import { MarketDataModule } from './modules/market-data/market-data.module';
 import { NotificationsModule } from './modules/notifications/notifications.service';
+import { OrdersModule } from './modules/orders/orders.module';
 import { PortfoliosModule } from './modules/portfolios/portfolios.module';
 import { PublicOnboardingModule } from './modules/public-onboarding/public-onboarding.module';
 import { ReconciliationModule } from './modules/reconciliation/reconciliation.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { SavedItemsModule } from './modules/saved-items/saved-items.module';
+import { SettingsModule } from './modules/settings/settings.module';
+import { StressModule } from './modules/stress/stress.module';
 
 @Module({
   imports: [
@@ -33,6 +40,11 @@ import { ReportsModule } from './modules/reports/reports.module';
     ReferenceModule,
     StorageModule,
     NotificationsModule,
+    SettingsModule,
+    LimitsModule,
+    SavedItemsModule,
+    MarketDataModule,
+    StressModule,
     DocumentsModule,
     AuthModule,
     // feature modules
@@ -40,6 +52,7 @@ import { ReportsModule } from './modules/reports/reports.module';
     ApplicationsModule,
     InvestorsModule,
     PortfoliosModule,
+    OrdersModule,
     DashboardModule,
     InvestorPortalModule,
     CustodianModule,
@@ -47,6 +60,7 @@ import { ReportsModule } from './modules/reports/reports.module';
     CompaniesModule,
     ReportsModule,
     AdminModule,
+    InsightsModule,
   ],
   controllers: [HealthController],
   providers: [

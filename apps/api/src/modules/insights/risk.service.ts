@@ -1,0 +1,603 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { LIMIT_METRIC_DIRECTION, LIMIT_METRIC_UNITS, formatCompactMoney, titleCase, type AssetClass, type LimitEvaluation, type LimitMetric } from '@nexus/shared';
+import { D, money, todayUtc, toISODate } from '../../common/decimal';
+import { PrismaService } from '../../common/prisma/prisma.service';
+import { LimitEngine } from '../limits/limit-engine.service';
+import { LimitsService } from '../limits/limits.service';
+import { compareLimits, isoDate, issuerShortName, latestEffective, limitKey, limitLabel, liquidityFloor } from './limit-view';
+import { RiskCalcService, SLEEVES, bookExposure, sleeveOf, type Sleeve, type VarBook, type VarPosition } from './risk-calc';
+import { indicative, seeded } from './sample-data';
+
+/**
+ * Insights: Risk & Compliance.
+ *
+ * What is REAL here: exposures (weights by asset class, FX-linked share, illiquid share, single-issuer concentration),
+ * cash / fixed income balances, upcoming capital calls, price dates, holdings counts, the compliance queue (applications
+ * with risk flags, KYC reviews, reconciliation exceptions), the LIMIT BOOK (thresholds, actions, versions, current usage and
+ * state come from `LimitEngine` / `LimitsService`, including drafts pending approval) and the one-day VaR / expected
+ * shortfall (historical simulation from stored price returns x current holdings, see risk-calc.ts; it returns `null` plus a
+ * reason when there is not enough price history, never an estimate).
+ * What is INDICATIVE (wrapped with `indicative()`): the forward liquidity path, risk budget (its tracking-error row), factor
+ * scores, the heatmap, stress sensitivities, the risk-model label, and the per-limit stress column.
+ */
+
+/** Indicative sensitivities and assumptions. Shown to the user as such; never presented as a calibrated model. */
+export const RISK_MODEL = {
+  fixedIncomeDurationYears: 3.5,
+  privateAssetBeta: 0.5,
+  fixedIncomeLiquidityFactor: 0.5,
+  baselineOutflowPct: 6,
+  inflowOffset: 0.8,
+  liquidationCostPct: { cash: 0, fixedIncome: 0.5, equity: 3 },
+  stress: { outflowMultiplier: 1.6, liquidHaircut: 0.1 },
+  defaults: { equityShockPct: -20, zwgShockPct: -15, ratesBps: 150, redemptionPct: 10 },
+  version: 'RM-IND-1',
+} as const;
+
+const STALE_DAYS = 5;
+const DAY = 86400000;
+
+const FACTORS = ['Growth', 'Rates', 'FX', 'Credit', 'Liquidity'] as const;
+/** Indicative loading of each factor on each sleeve (0..1). */
+const LOADINGS: Record<(typeof FACTORS)[number], Record<Sleeve, number>> = {
+  Growth: { listed: 1, fixed: 0.1, private: 0.8, real: 0.4, cash: 0 },
+  Rates: { listed: 0.3, fixed: 1, private: 0.4, real: 0.5, cash: 0.05 },
+  FX: { listed: 0.7, fixed: 0.5, private: 0.3, real: 0.3, cash: 0.2 },
+  Credit: { listed: 0.4, fixed: 0.7, private: 0.9, real: 0.3, cash: 0 },
+  Liquidity: { listed: 0.5, fixed: 0.4, private: 1, real: 0.8, cash: 0.05 },
+};
+
+const FACTOR_COPY: Record<string, { label: string; blurb: string; action: string }> = {
+  growth: { label: 'Equity beta', blurb: 'Listed equity and private-growth exposures dominate the shock path.', action: 'Check concentration, liquidity and stress transmission before releasing new exposure.' },
+  rates: { label: 'Rates', blurb: 'Sovereign fixed income carries the duration; a parallel rates shock hits that sleeve first.', action: 'Review duration against the mandate benchmark before adding bonds.' },
+  fx: { label: 'FX', blurb: 'ZSE and VFEX listings behave as ZWG-linked even when quoted in USD.', action: 'Confirm hedging intent for the local-currency sleeve and the USD cap.' },
+  credit: { label: 'Credit spread', blurb: 'Private credit and corporate-linked exposures widen first in a spread shock.', action: 'Ask the private-markets team for the latest valuation evidence.' },
+  liquidity: { label: 'Liquidity', blurb: 'Cash and saleable fixed income must cover calls and redemptions in the window.', action: 'Compare cash with upcoming capital calls before approving large trades.' },
+  concentration: { label: 'Concentration', blurb: 'The largest single-issuer position is close to the single-issuer limit.', action: 'Seek approval before increasing the largest issuer position.' },
+};
+
+interface LimitRow {
+  key: string;
+  label: string;
+  scope: string;
+  unit: '%' | 'x';
+  direction: 'max' | 'min';
+  current: number;
+  /** SAMPLE value (indicative multiplier of current, or the minimum of the indicative forward path). See `stressIndicative`. */
+  stress: number;
+  threshold: number;
+  headroom: number;
+  action: 'Approval' | 'Warn' | 'Block';
+  state: 'within' | 'tight' | 'breach';
+  utilisationPct: number;
+  href: string;
+  /* additive: provenance from the limit book */
+  limitId: string;
+  ref: string;
+  version: number;
+  status: 'ACTIVE' | 'PENDING_APPROVAL';
+  metric: LimitMetric;
+  assetClass: string | null;
+  scopeType: 'HOUSE' | 'PORTFOLIO';
+  portfolioId: string | null;
+  portfolioName: string | null;
+  /** how many portfolios were measured (a house limit shows the one closest to its threshold) */
+  portfolios: number;
+  driver: string | null;
+  warnFraction: number;
+  effectiveFrom: string | null;
+  supersedesId: string | null;
+  createdBy: string | null;
+  submittedBy: string | null;
+  /** false when the limit could not be measured (no value in scope): numbers are zero */
+  evaluated: boolean;
+  /** the stress column is a sample value until stress is computed per order (Wave B) */
+  stressIndicative: true;
+}
+
+/** Indicative stress multipliers applied to the current value of each limit metric (sample, flagged in the payload). */
+const STRESS_MULT: Record<LimitMetric, number> = { SINGLE_ISSUER: 1.15, ASSET_CLASS_MAX: 1.12, USD_EXPOSURE: 1.1, ILLIQUID: 1.18, LIQUIDITY_COVER_MIN: 1 };
+const ACTION_LABEL = { WARN: 'Warn', APPROVAL: 'Approval', BLOCK: 'Block' } as const;
+type LimitSource = LimitEvaluation & { portfolios: number };
+
+const r1 = (n: number) => Math.round(n * 10) / 10;
+const r2 = (n: number) => Math.round(n * 100) / 100;
+const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+const ratio = (a: number, b: number) => (b > 0 ? a / b : 0);
+
+/** Same formula as the browser Scenario Lab (apps/web components/features/risk/scenario.ts). */
+export function scenarioImpact(
+  e: { equityPct: number; privatePct: number; fxLinkedPct: number; fixedIncomePct: number; cashPct: number },
+  s: { equityShockPct: number; zwgShockPct: number; ratesBps: number; redemptionPct: number },
+) {
+  const m = RISK_MODEL;
+  const equity = ((e.equityPct + m.privateAssetBeta * e.privatePct) / 100) * s.equityShockPct;
+  const fx = (e.fxLinkedPct / 100) * s.zwgShockPct;
+  const rates = -(e.fixedIncomePct / 100) * m.fixedIncomeDurationYears * (s.ratesBps / 100);
+  const liquidWeight = e.equityPct + e.fixedIncomePct + e.cashPct;
+  const blended = liquidWeight > 0 ? (e.fixedIncomePct * m.liquidationCostPct.fixedIncome + e.equityPct * m.liquidationCostPct.equity) / liquidWeight : 0;
+  const redemptions = -(s.redemptionPct / 100) * blended;
+  return { equity, fx, rates, redemptions, total: equity + fx + rates + redemptions };
+}
+
+@Injectable()
+export class RiskInsightsService {
+  constructor(
+    protected readonly prisma: PrismaService,
+    private readonly limitEngine: LimitEngine,
+    private readonly limitsService: LimitsService,
+    private readonly riskCalc: RiskCalcService,
+  ) {}
+
+  async overview() {
+    const today = todayUtc();
+    const in30 = new Date(today.getTime() + 30 * DAY);
+    const staleBefore = new Date(today.getTime() - STALE_DAYS * DAY);
+    const openApps = { status: { in: ['SUBMITTED', 'UNDER_REVIEW', 'INFORMATION_REQUESTED', 'RESUBMITTED'] }, riskFlags: { isEmpty: false } } satisfies Prisma.InvestorApplicationWhereInput;
+    const kycWhere = { status: 'ACTIVE', OR: [{ kycStatus: 'EXPIRED' }, { kycNextReviewAt: { lte: in30 } }] } satisfies Prisma.InvestorWhereInput;
+
+    const [holdings, commitments, calls, heldSecurities, apps, appCount, kyc, kycCount, exceptions, exceptionCount, limitEval, activeLimits, limitViews] = await Promise.all([
+      this.prisma.holding.findMany({
+        where: { portfolio: { status: { not: 'CLOSED' } } },
+        select: {
+          portfolioId: true,
+          securityId: true,
+          marketValue: true,
+          currency: true,
+          valuationDate: true,
+          updatedAt: true,
+          status: true,
+          portfolio: { select: { id: true, ref: true, name: true } },
+          security: { select: { ticker: true, name: true, assetClass: true, exchange: true, currency: true } },
+        },
+      }),
+      this.prisma.commitment.findMany({ where: { status: 'ACTIVE' }, select: { id: true, nav: true, asOf: true, fund: { select: { ref: true, name: true } }, investor: { select: { legalName: true } } } }),
+      this.prisma.capitalCall.findMany({
+        where: { kind: 'CALL', status: { in: ['ISSUED', 'OVERDUE'] } },
+        orderBy: { dueDate: 'asc' },
+        select: { id: true, ref: true, amount: true, dueDate: true, status: true, commitment: { select: { fund: { select: { name: true } } } } },
+      }),
+      this.prisma.security.findMany({ where: { isActive: true, assetClass: { not: 'CASH' }, holdings: { some: {} } }, select: { ticker: true, priceDate: true } }),
+      this.prisma.investorApplication.findMany({ where: openApps, orderBy: { submittedAt: 'asc' }, take: 5, select: { id: true, reference: true, legalName: true, riskFlags: true, submittedAt: true } }),
+      this.prisma.investorApplication.count({ where: openApps }),
+      this.prisma.investor.findMany({ where: kycWhere, orderBy: { kycNextReviewAt: 'asc' }, take: 5, select: { id: true, ref: true, legalName: true, kycStatus: true, kycNextReviewAt: true } }),
+      this.prisma.investor.count({ where: kycWhere }),
+      this.prisma.reconciliationException.findMany({
+        where: { status: 'OPEN' },
+        orderBy: { createdAt: 'asc' },
+        take: 3,
+        select: { id: true, description: true, createdAt: true, item: { select: { ticker: true, tradeReference: true } } },
+      }),
+      this.prisma.reconciliationException.count({ where: { status: 'OPEN' } }),
+      this.limitEngine.evaluate(),
+      this.limitEngine.activeLimits(),
+      this.limitsService.list({}),
+    ]);
+
+    // ── REAL exposures ───────────────────────────────────────────────────────
+    const book = bookExposure(holdings, commitments.reduce((a, c) => a.add(D(c.nav)), D(0)));
+    const { bySleeve, portfolioNav, holdingsValue, commitmentNav, total, totalN, cashValue, w, exposure } = book;
+
+    // single issuer: largest non-cash, non-sovereign, non-ETF position as a share of its portfolio
+    let issuer: { ticker: string; name: string; portfolioId: string; portfolioName: string; pct: number } | null = null;
+    for (const h of holdings) {
+      const a = h.security.assetClass;
+      if (a === 'CASH' || a === 'FIXED_INCOME' || /\bETF\b/i.test(h.security.name)) continue;
+      const pn = portfolioNav.get(h.portfolioId) ?? D(0);
+      if (pn.isZero()) continue;
+      const pct = D(h.marketValue).div(pn).mul(100).toNumber();
+      if (!issuer || pct > issuer.pct) issuer = { ticker: h.security.ticker, name: h.security.name, portfolioId: h.portfolio.id, portfolioName: h.portfolio.name, pct };
+    }
+
+    // ── liquidity (real balances + calls, indicative assumptions) ────────────
+    const m = RISK_MODEL;
+    const fixedValue = bySleeve.get('fixed')!;
+    const liquid = cashValue.add(fixedValue.mul(m.fixedIncomeLiquidityFactor));
+    const liquidN = liquid.toNumber();
+    const baseline = total.mul(m.baselineOutflowPct).div(100).toNumber();
+    const callAmount = (c: (typeof calls)[number]) => c.amount.toNumber();
+    const callsDueBy = (limit: Date) => calls.filter((c) => c.dueDate && c.dueDate <= limit).reduce((a, c) => a + callAmount(c), 0);
+    const callsIn = (from: Date, to: Date) => calls.filter((c) => c.dueDate && c.dueDate > from && c.dueDate <= to).reduce((a, c) => a + callAmount(c), 0);
+    const calls30 = callsDueBy(in30);
+    const outflow30 = calls30 + baseline;
+    const cover = ratio(liquidN, outflow30);
+    const sm = m.stress;
+    const stressCover = ratio(liquidN * (1 - sm.liquidHaircut), outflow30 * sm.outflowMultiplier);
+
+    // forward path D0..D90 every 5 days (indicative; D0 is anchored on the real current cover)
+    const rnd = seeded('risk:forward');
+    const model = (d: number) => {
+      const at = new Date(today.getTime() + d * DAY);
+      const net = liquidN - callsDueBy(at) - baseline * (d / 30) * (1 - m.inflowOffset);
+      const win = callsIn(at, new Date(at.getTime() + 30 * DAY)) + baseline;
+      return ratio(Math.max(net, 0), win);
+    };
+    const m0 = model(0) || 1;
+    const stressFull = (1 - sm.liquidHaircut) / sm.outflowMultiplier;
+    const points = Array.from({ length: 19 }, (_, i) => {
+      const d = i * 5;
+      const cur = i === 0 ? cover : cover * (model(d) / m0) * (1 + (rnd() - 0.5) * 0.03);
+      const s = 1 - (1 - stressFull) * Math.min(1, 0.4 + (0.6 * d) / 30);
+      return { day: d, label: d === 0 ? 'Now' : `D${d}`, current: r2(cur), stress: r2(cur * s) };
+    });
+
+    // ── limit book (REAL: thresholds, actions, versions, usage and state come from LimitEngine / LimitsService) ──
+    const floor = liquidityFloor(activeLimits);
+    const minStress = Math.min(...points.map((p) => p.stress));
+    const meta = new Map(limitViews.data.map((l) => [l.id, l]));
+    const hrefOf = (s: LimitSource) => (s.metric === 'LIQUIDITY_COVER_MIN' || s.metric === 'ILLIQUID' ? '/internal/private-markets' : s.portfolioId ? `/internal/portfolios/${s.portfolioId}` : '/internal/holdings');
+    const scopeLabel = (s: LimitSource) =>
+      s.scope === 'PORTFOLIO' ? (s.portfolioName ?? 'Portfolio') : s.metric === 'LIQUIDITY_COVER_MIN' ? 'All portfolios' : s.portfolios > 1 && s.portfolioName ? `${s.portfolioName} (tightest of ${s.portfolios})` : (s.portfolioName ?? 'All portfolios');
+    const toRow = (s: LimitSource, status: LimitRow['status'], evaluated: boolean): LimitRow => {
+      const m = meta.get(s.limitId);
+      const isMin = LIMIT_METRIC_DIRECTION[s.metric] === 'MIN';
+      return {
+        key: status === 'ACTIVE' ? limitKey(s, 'single-issuer') : s.ref.toLowerCase(),
+        label: limitLabel(s),
+        scope: scopeLabel(s),
+        unit: s.unit === '×' ? 'x' : '%',
+        direction: isMin ? 'min' : 'max',
+        current: s.current,
+        stress: !evaluated ? 0 : isMin ? r2(minStress) : r1(Math.min(100, s.current * STRESS_MULT[s.metric])),
+        threshold: s.threshold,
+        headroom: s.headroom,
+        action: ACTION_LABEL[s.action],
+        state: s.state === 'amber' ? 'tight' : s.state,
+        utilisationPct: r1(s.usedPct),
+        href: hrefOf(s),
+        limitId: s.limitId,
+        ref: s.ref,
+        version: m?.version ?? 1,
+        status,
+        metric: s.metric,
+        assetClass: s.assetClass,
+        scopeType: s.scope,
+        portfolioId: s.portfolioId,
+        portfolioName: s.portfolioName,
+        portfolios: s.portfolios,
+        driver: s.driver ?? null,
+        warnFraction: s.warnFraction,
+        effectiveFrom: m ? isoDate(new Date(m.effectiveFrom)) : null,
+        supersedesId: m?.supersedesId ?? null,
+        createdBy: m?.createdBy ?? null,
+        submittedBy: m?.submittedBy ?? null,
+        evaluated,
+        stressIndicative: true,
+      };
+    };
+
+    // ACTIVE limits: one headline per limit (tightest portfolio); a limit with nothing to measure is still listed, flagged `evaluated: false`
+    const evaluatedIds = new Set(limitEval.byLimit.map((e) => e.limitId));
+    const unmeasured: LimitSource[] = activeLimits
+      .filter((l) => !evaluatedIds.has(l.id))
+      .map((l) => ({
+        limitId: l.id, ref: l.ref, name: l.name, scope: l.scope, portfolioId: l.portfolioId, portfolioName: meta.get(l.id)?.portfolioName ?? null, metric: l.metric, assetClass: l.assetClass,
+        unit: LIMIT_METRIC_UNITS[l.metric], threshold: l.threshold.toNumber(), warnFraction: l.warnFraction.toNumber(), action: l.action, current: 0, headroom: 0, usedPct: 0, state: 'within' as const, driver: null, portfolios: 0,
+      }));
+    const limitRows: LimitRow[] = [...limitEval.byLimit.map((e) => toRow(e, 'ACTIVE', true)), ...unmeasured.map((s) => toRow(s, 'ACTIVE', false))].sort((a, b) => compareLimits(
+      { metric: a.metric, scope: a.scopeType, ref: a.ref },
+      { metric: b.metric, scope: b.scopeType, ref: b.ref },
+    ));
+
+    // drafts waiting for an independent approver: previewed against current exposure with the same state rule the engine applies
+    const classShare = (assetClass: string, portfolioId: string | null): number | null => {
+      let best: number | null = null;
+      for (const [pid, nav] of portfolioNav) {
+        if ((portfolioId && pid !== portfolioId) || nav.isZero()) continue;
+        const v = holdings.filter((h) => h.portfolioId === pid && h.security.assetClass === assetClass).reduce((a, h) => a.add(D(h.marketValue)), D(0));
+        const pct = v.div(nav).mul(100).toNumber();
+        best = best === null ? pct : Math.max(best, pct);
+      }
+      return best;
+    };
+    const pendingRows: LimitRow[] = limitViews.data
+      .filter((l) => l.status === 'PENDING_APPROVAL')
+      .map((l) => {
+        const isMin = LIMIT_METRIC_DIRECTION[l.metric] === 'MIN';
+        // the same measure for the same scope, taken from the evaluated rows (worst first); asset-class drafts can also be measured from holdings
+        const same = limitEval.rows.filter((r) => r.metric === l.metric && r.assetClass === l.assetClass && (l.scope === 'PORTFOLIO' ? r.portfolioId === l.portfolioId : true));
+        const worst = same.length ? same.reduce((a, b) => (isMin ? (b.current < a.current ? b : a) : b.current > a.current ? b : a)) : null;
+        const cur = worst ? worst.current : l.metric === 'ASSET_CLASS_MAX' && l.assetClass ? classShare(l.assetClass, l.portfolioId) : null;
+        const st = cur === null ? { state: 'within' as const, headroom: 0, usedPct: 0 } : LimitEngine.stateOf(l.metric, cur, l.threshold, l.warnFraction);
+        const src: LimitSource = {
+          limitId: l.id, ref: l.ref, name: l.name, scope: l.scope, portfolioId: l.portfolioId ?? worst?.portfolioId ?? null, portfolioName: l.portfolioName ?? worst?.portfolioName ?? null,
+          metric: l.metric, assetClass: l.assetClass, unit: l.unit, threshold: l.threshold, warnFraction: l.warnFraction, action: l.action, current: cur === null ? 0 : Math.round(cur * 100) / 100,
+          headroom: st.headroom, usedPct: st.usedPct, state: st.state, driver: worst?.driver ?? null, portfolios: same.length,
+        };
+        return toRow(src, 'PENDING_APPROVAL', cur !== null);
+      })
+      .sort((a, b) => a.ref.localeCompare(b.ref));
+    const limitBookRows = [...limitRows, ...pendingRows];
+
+    const worstOf = (metric: LimitMetric) => limitRows.filter((r) => r.metric === metric).sort((a, b) => b.utilisationPct - a.utilisationPct)[0];
+    const issuerRow = worstOf('SINGLE_ISSUER');
+    const illiquidRow = worstOf('ILLIQUID');
+    const breaches = limitRows.filter((r) => r.state === 'breach');
+    const ambers = limitRows.filter((r) => r.state === 'tight');
+    const closest = [...limitRows].sort((a, b) => b.utilisationPct - a.utilisationPct)[0] ?? null;
+    const fmtLimit = (n: number, unit: LimitRow['unit']) => (unit === 'x' ? `${n.toFixed(2)}×` : `${n.toFixed(1)}%`);
+
+    const severe = scenarioImpact(exposure, m.defaults);
+
+    // ── compliance queue (REAL) ──────────────────────────────────────────────
+    const daysUntil = (d: Date) => Math.round((d.getTime() - today.getTime()) / DAY);
+    const cases = [
+      ...apps.map((a) => ({
+        id: `app-${a.id}`,
+        kind: 'APPLICATION' as const,
+        title: `Enhanced review: ${a.legalName ?? a.reference}`,
+        sub: `${a.reference} · ${a.riskFlags.map((f) => titleCase(f)).join(', ')}`,
+        badge: a.submittedAt ? (daysUntil(a.submittedAt) === 0 ? 'Today' : `${Math.abs(daysUntil(a.submittedAt))} d open`) : 'Draft',
+        href: `/internal/onboarding/${a.id}`,
+      })),
+      ...kyc.map((k) => {
+        const due = k.kycNextReviewAt ? daysUntil(k.kycNextReviewAt) : null;
+        const expired = k.kycStatus === 'EXPIRED' || (due !== null && due < 0);
+        return {
+          id: `kyc-${k.id}`,
+          kind: 'KYC' as const,
+          title: `KYC refresh: ${k.legalName}`,
+          sub: `${k.ref} · ${expired ? 'KYC expired' : `review due ${toISODate(k.kycNextReviewAt!)}`}`,
+          badge: expired ? 'Overdue' : due === 0 ? 'Today' : `${due} days`,
+          href: `/internal/investors/${k.id}`,
+        };
+      }),
+      ...exceptions.map((e) => ({
+        id: `exc-${e.id}`,
+        kind: 'EXCEPTION' as const,
+        title: 'Open reconciliation exception',
+        sub: `${e.item.ticker ?? e.item.tradeReference ?? 'Item'} · ${e.description}`,
+        badge: 'Open',
+        href: '/internal/operations/reconciliation',
+      })),
+    ].slice(0, 8);
+    const complianceTotal = appCount + kycCount + exceptionCount;
+
+    // ── early-warning signals ────────────────────────────────────────────────
+    const stale = heldSecurities.filter((s) => s.priceDate < staleBefore).sort((a, b) => a.priceDate.getTime() - b.priceDate.getTime());
+    const draftHoldings = holdings.filter((h) => h.status === 'DRAFT').length;
+    const signals: Array<{ id: string; title: string; sub: string; badge: string; tone: 'red' | 'amber' | 'blue'; href: string; indicative?: true }> = [
+      ...limitRows
+        .filter((r) => r.state !== 'within')
+        .sort((a, b) => b.utilisationPct - a.utilisationPct)
+        .map((r) => ({
+          id: `limit-${r.key}`,
+          title: r.state === 'breach' ? `${r.label} beyond threshold` : `${r.label} approaching threshold`,
+          sub: `${r.scope} · ${fmtLimit(r.current, r.unit)} vs ${fmtLimit(r.threshold, r.unit)} (${r.ref} · ${r.action.toLowerCase()})`,
+          badge: `${Math.round(r.utilisationPct)}%`,
+          tone: r.state === 'breach' ? ('red' as const) : ('amber' as const),
+          href: r.href,
+        })),
+      ...calls
+        .filter((c) => c.dueDate && c.dueDate <= in30)
+        .slice(0, 2)
+        .map((c) => {
+          const due = daysUntil(c.dueDate!);
+          return {
+            id: `call-${c.id}`,
+            title: `Capital call ${c.ref} ${due < 0 ? 'overdue' : `due in ${due} days`}`,
+            sub: `${c.commitment.fund.name} · ${formatCompactMoney(c.amount.toFixed(2))} against cash of ${formatCompactMoney(cashValue.toFixed(2))}`,
+            badge: due < 0 ? 'Overdue' : 'Watch',
+            tone: due < 0 ? ('red' as const) : ('amber' as const),
+            href: '/internal/private-markets',
+          };
+        }),
+      ...(exceptionCount
+        ? [{ id: 'recon', title: `${exceptionCount} open reconciliation exception${exceptionCount === 1 ? '' : 's'}`, sub: 'Custodian records not yet matched to internal transactions', badge: 'Open', tone: 'amber' as const, href: '/internal/operations/reconciliation' }]
+        : []),
+      ...(stale.length
+        ? [{ id: 'stale', title: `${stale.length} held security price${stale.length === 1 ? '' : 's'} older than ${STALE_DAYS} days`, sub: `Oldest: ${stale[0]!.ticker}, priced ${toISODate(stale[0]!.priceDate)}`, badge: 'Review', tone: 'amber' as const, href: '/internal/holdings' }]
+        : []),
+      ...(draftHoldings
+        ? [{ id: 'draft', title: `${draftHoldings} draft holding${draftHoldings === 1 ? '' : 's'} not yet confirmed`, sub: 'Draft positions are included in these exposures', badge: 'Draft', tone: 'blue' as const, href: '/internal/holdings' }]
+        : []),
+    ].slice(0, 8);
+
+    // ── indicative blocks ────────────────────────────────────────────────────
+    // REAL: historical-simulation VaR / expected shortfall from stored price returns (null + reason when history is too short)
+    const riskMeasures = await this.riskMeasures(holdings, commitments);
+
+    const heatRnd = seeded('risk:heatmap');
+    const scores = FACTORS.map((f) =>
+      SLEEVES.map((s) => {
+        const base = LOADINGS[f][s.key] * clamp(0.35 + 1.8 * (w(s.key) / 100), 0, 1) * 100;
+        return Math.round(clamp(base + (heatRnd() - 0.5) * 12, 2, 98));
+      }),
+    );
+    const heatmap = indicative({ rows: FACTORS.map((f) => f), cols: SLEEVES.map((s) => ({ key: s.key, label: s.short })), scores });
+
+    const sleeves = SLEEVES.map((s) => {
+      const positions =
+        s.key === 'private'
+          ? [
+              ...holdings.filter((h) => sleeveOf(h.security.assetClass) === 'private').map((h) => ({ label: h.security.ticker, sub: `${h.portfolio.ref} · ${h.security.name}`, marketValue: D(h.marketValue) })),
+              ...commitments.map((c) => ({ label: c.fund.ref, sub: `${c.investor.legalName} · ${c.fund.name} (fund NAV)`, marketValue: D(c.nav) })),
+            ]
+          : holdings.filter((h) => sleeveOf(h.security.assetClass) === s.key).map((h) => ({ label: h.security.ticker, sub: `${h.portfolio.ref} · ${h.security.name}`, marketValue: D(h.marketValue) }));
+      positions.sort((a, b) => b.marketValue.comparedTo(a.marketValue));
+      return {
+        key: s.key,
+        label: s.label,
+        marketValue: money(bySleeve.get(s.key)!).toFixed(2),
+        weightPct: r2(w(s.key)),
+        positionCount: positions.length,
+        positions: positions.slice(0, 10).map((p) => ({ label: p.label, sub: p.sub, marketValue: money(p.marketValue).toFixed(2), weightPct: r2(ratio(p.marketValue.toNumber(), totalN) * 100) })),
+      };
+    });
+
+    const colWeight = SLEEVES.map((s) => w(s.key) / 100);
+    const colTotal = colWeight.reduce((a, x) => a + x, 0) || 1;
+    const factorRnd = seeded('risk:factors');
+    const lensRows = [
+      ...FACTORS.map((f, i) => {
+        const cur = Math.round(clamp((scores[i]!.reduce((a, sc, j) => a + sc * colWeight[j]!, 0) / colTotal) * 1.5, 5, 98));
+        return { key: f.toLowerCase(), cur };
+      }),
+      { key: 'concentration', cur: Math.round(clamp(issuerRow?.utilisationPct ?? 0, 5, 98)) },
+    ].map(({ key, cur }) => ({
+      key,
+      label: FACTOR_COPY[key]!.label,
+      blurb: FACTOR_COPY[key]!.blurb,
+      action: FACTOR_COPY[key]!.action,
+      current: cur,
+      severe: Math.round(clamp(cur + 4 + factorRnd() * 8, cur, 99)),
+    }));
+    const order = ['growth', 'rates', 'fx', 'credit', 'liquidity', 'concentration'];
+    lensRows.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
+    const factors = indicative({ rows: lensRows });
+
+    const trackErr = Math.round(55 + seeded('risk:te')() * 25);
+    const liqUtil = Math.round(clamp(worstOf('LIQUIDITY_COVER_MIN')?.utilisationPct ?? ratio(floor.threshold, cover) * 100, 0, 100));
+    const budgetRows = [
+      { key: 'issuer', label: 'Issuer concentration', pct: Math.round(clamp(issuerRow?.utilisationPct ?? 0, 0, 100)), derived: true },
+      { key: 'te', label: 'Tracking error', pct: trackErr, derived: false },
+      { key: 'liquidity', label: 'Liquidity', pct: liqUtil, derived: true },
+      { key: 'private', label: 'Private / Level 3', pct: Math.round(clamp(illiquidRow?.utilisationPct ?? 0, 0, 100)), derived: true },
+    ];
+    const utilisation = Math.round(budgetRows.reduce((a, r) => a + r.pct, 0) / budgetRows.length);
+    const budget = indicative({
+      rows: budgetRows,
+      utilisationPct: utilisation,
+      availablePct: 100 - utilisation,
+      note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is sample data.',
+    });
+
+    const forward = indicative({ floor: floor.threshold, floorRef: floor.ref, points, assumptions: { baselineOutflowPct: m.baselineOutflowPct, fixedIncomeLiquidityFactor: m.fixedIncomeLiquidityFactor, inflowOffset: m.inflowOffset, ...m.stress } });
+
+    // ── source populations ───────────────────────────────────────────────────
+    const latestValuation = holdings.reduce<Date | null>((a, h) => (!a || h.valuationDate > a ? h.valuationDate : a), null);
+    const latestUpdate = holdings.reduce<Date | null>((a, h) => (!a || h.updatedAt > a ? h.updatedAt : a), null);
+    const oldestPrice = heldSecurities.reduce<Date | null>((a, s) => (!a || s.priceDate < a ? s.priceDate : a), null);
+    const latestPrice = heldSecurities.reduce<Date | null>((a, s) => (!a || s.priceDate > a ? s.priceDate : a), null);
+    const positionsCurrent = !!latestValuation && latestValuation >= staleBefore;
+    const priceCurrent = !!oldestPrice && oldestPrice >= staleBefore;
+    const sources = {
+      positions: { count: holdings.length, commitments: commitments.length, asOf: latestValuation ? toISODate(latestValuation) : null, updatedAt: latestUpdate?.toISOString() ?? null, status: positionsCurrent ? 'Current' : 'Stale' },
+      prices: { securities: heldSecurities.length, oldest: oldestPrice ? toISODate(oldestPrice) : null, latest: latestPrice ? toISODate(latestPrice) : null, staleCount: stale.length, status: priceCurrent ? 'Current' : 'Stale' },
+      // the limit book is a real, versioned, maker-checked source: effective date and counts come straight from it
+      policy: { effective: latestEffective(activeLimits) ?? toISODate(today), limits: activeLimits.length, pending: pendingRows.length, status: activeLimits.length ? 'Active' : 'No active limits' },
+      model: indicative({ version: m.version, status: 'Indicative', note: 'Stress sensitivities are fixed constants, not a calibrated model. One-day VaR is a historical simulation from stored prices.' }),
+    };
+    const sourceCurrent = [positionsCurrent, priceCurrent, activeLimits.length > 0].filter(Boolean).length;
+
+    const state = breaches.length ? 'breach' : ambers.length ? 'amber' : 'within';
+    // posture stays flagged because it carries `severeStressPct` (a sample stress result); the state and headline come from the real limit book
+    const posture = indicative({
+      state,
+      headline: breaches.length
+        ? `${breaches.length} limit breach${breaches.length === 1 ? '' : 'es'} · ${ambers.length} amber constraint${ambers.length === 1 ? '' : 's'}`
+        : ambers.length
+          ? `Within hard mandate · ${ambers.length} amber constraint${ambers.length === 1 ? '' : 's'}`
+          : 'Within mandate · no constraint near its threshold',
+      body: breaches.length
+        ? `Most immediate decision: ${breaches[0]!.label}${breaches[0]!.portfolioName ? ` in ${breaches[0]!.portfolioName}` : ''} is beyond its limit (${breaches[0]!.ref}).`
+        : ambers.length
+          ? `Most immediate decision: ${ambers[0]!.label} headroom before proposed order release.`
+          : 'No limit is near its warning level.',
+      closest: closest
+        ? { label: closest.metric === 'SINGLE_ISSUER' && closest.driver ? issuerShortName(closest.driver) : closest.label, utilisationPct: Math.round(closest.utilisationPct), headroom: closest.headroom, unit: closest.unit }
+        : { label: 'No active limits', utilisationPct: 0, headroom: 0, unit: '%' as const },
+      severeStressPct: r2(severe.total),
+    });
+
+    return {
+      asOf: new Date().toISOString(),
+      totals: { nav: money(total).toFixed(2), holdings: money(holdingsValue).toFixed(2), commitmentNav: money(commitmentNav).toFixed(2), cash: money(cashValue).toFixed(2), fixedIncome: money(fixedValue).toFixed(2) },
+      exposure,
+      singleIssuer: issuer ? { ticker: issuer.ticker, name: issuer.name, portfolioId: issuer.portfolioId, portfolioName: issuer.portfolioName, pct: r2(issuer.pct) } : null,
+      liquidity: {
+        liquid: money(liquid).toFixed(2),
+        callsDue30d: money(calls30).toFixed(2),
+        baselineOutflow: money(baseline).toFixed(2),
+        cover: r2(cover),
+        basis: `Cash plus ${Math.round(m.fixedIncomeLiquidityFactor * 100)}% of fixed income, divided by capital calls due within 30 days plus a ${m.baselineOutflowPct}% of NAV baseline outflow assumption.`,
+        upcomingCalls: calls.slice(0, 5).map((c) => ({ ref: c.ref, amount: c.amount.toFixed(2), dueDate: c.dueDate ? toISODate(c.dueDate) : null, status: c.status, fund: c.commitment.fund.name })),
+      },
+      stressCover: indicative({ cover: r2(stressCover) }),
+      posture,
+      compliance: { total: complianceTotal, enhancedReviews: appCount, kycReviews: kycCount, exceptions: exceptionCount },
+      humanAction: { total: breaches.length + ambers.length + complianceTotal, limits: breaches.length + ambers.length, compliance: complianceTotal },
+      riskMeasures,
+      forward,
+      budget,
+      factors,
+      heatmap,
+      sleeves,
+      scenario: {
+        inputs: {
+          navUsd: totalN,
+          cashUsd: cashValue.toNumber(),
+          fixedIncomeUsd: fixedValue.toNumber(),
+          callsDue30dUsd: calls30,
+          equityPct: exposure.equityPct,
+          fixedIncomePct: exposure.fixedIncomePct,
+          privatePct: exposure.privatePct,
+          cashPct: exposure.cashPct,
+          fxLinkedPct: exposure.fxLinkedPct,
+        },
+        // sensitivities are sample constants (flagged); the cover floor and warning band are the active liquidity-cover limit
+        model: indicative({ ...m, policy: { minLiquidityCover: floor.threshold, nearLimitFraction: floor.warnFraction, minLiquidityCoverRef: floor.ref }, severe: { ...m.defaults, impactPct: r2(severe.total) } }),
+      },
+      sources,
+      sourceCoverage: { current: sourceCurrent, total: 4, indicative: 1 },
+      // real: thresholds, actions, versions, usage and state; only the stress column is a sample value (see `stressIndicative`)
+      limitBook: {
+        rows: limitBookRows,
+        note: 'Current usage, thresholds, actions and states come from the limit book. Each house limit shows the portfolio closest to it.',
+        stressIndicative: true as const,
+        stressNote: 'The stress column is an indicative estimate until stress is calculated per order.',
+        counts: { active: limitRows.length, pendingApproval: pendingRows.length },
+      },
+      signals,
+      cases,
+    };
+  }
+
+  /**
+   * REAL: historical-simulation 1-day VaR and expected shortfall for the whole book (holdings plus private-fund NAV) and for each
+   * portfolio. Confidence and window come from the `risk.params` setting. See risk-calc.ts for the method and its limits.
+   */
+  private async riskMeasures(
+    holdings: Array<{ securityId: string; marketValue: Prisma.Decimal; portfolioId: string; portfolio: { id: string; ref: string; name: string }; security: { ticker: string; assetClass: AssetClass } }>,
+    commitments: Array<{ nav: Prisma.Decimal; fund: { ref: string } }>,
+  ) {
+    const pos = (h: (typeof holdings)[number]): VarPosition => ({ securityId: h.securityId, label: h.security.ticker, assetClass: h.security.assetClass, value: h.marketValue.toNumber() });
+    const portfolios = new Map<string, { id: string; ref: string; name: string }>();
+    for (const h of holdings) portfolios.set(h.portfolioId, h.portfolio);
+    const books: VarBook[] = [
+      { key: 'whole', positions: [...holdings.map(pos), ...commitments.map((c): VarPosition => ({ securityId: null, label: c.fund.ref, assetClass: 'FUND_NAV', value: c.nav.toNumber() }))] },
+      ...Array.from(portfolios.keys()).map((id) => ({ key: id, positions: holdings.filter((h) => h.portfolioId === id).map(pos) })),
+    ];
+    const out = await this.riskCalc.varFor(books);
+    const v = out.get('whole')!;
+    return {
+      var1dPct: v.var1dPct,
+      esPct: v.esPct,
+      varDeltaBps: v.varDeltaBps,
+      basis: v.available ? `${v.model}. Stored closes applied to current holdings; ${v.unpricedPct.toFixed(1)}% of NAV has no price series and counts as zero variance.` : (v.reason ?? 'Not available'),
+      // additive
+      available: v.available,
+      reason: v.reason,
+      model: v.model,
+      confidence: v.confidence,
+      windowDays: v.windowDays,
+      observations: v.observations,
+      from: v.from,
+      to: v.to,
+      var1dUsd: v.var1dUsd,
+      esUsd: v.esUsd,
+      pricedPct: v.pricedPct,
+      cashPct: v.cashPct,
+      unpricedPct: v.unpricedPct,
+      unpriced: v.unpriced,
+      priceSources: v.priceSources,
+      byPortfolio: Array.from(portfolios.values())
+        .sort((x, y) => x.ref.localeCompare(y.ref))
+        .map((p) => {
+          const r = out.get(p.id)!;
+          return { id: p.id, ref: p.ref, name: p.name, available: r.available, reason: r.reason, var1dPct: r.var1dPct, esPct: r.esPct, var1dUsd: r.var1dUsd, observations: r.observations, pricedPct: r.pricedPct, unpricedPct: r.unpricedPct };
+        }),
+    };
+  }
+}

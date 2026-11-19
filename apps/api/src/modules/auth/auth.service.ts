@@ -5,6 +5,7 @@ import { homePathFor, type OrgType } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
 
 export interface SessionUser {
   id: string;
@@ -41,6 +42,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly audit: AuditService,
+    private readonly settings: SettingsService,
   ) {}
 
   async login(email: string, password: string, ip?: string) {
@@ -66,7 +68,9 @@ export class AuthService {
     }
 
     await this.prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date() } });
-    const accessToken = await this.jwt.signAsync({ sub: user.id, oid: membership.organisationId });
+    // Session length is a system setting (Admin → Settings); it applies to new sign-ins.
+    const expiresInSeconds = (await this.settings.get('security.sessionMinutes')) * 60;
+    const accessToken = await this.jwt.signAsync({ sub: user.id, oid: membership.organisationId }, { expiresIn: expiresInSeconds });
 
     const ctx: RequestContext = {
       userId: user.id,
@@ -83,6 +87,6 @@ export class AuthService {
       ip,
     };
     await this.audit.record({ ctx, entityType: 'User', entityId: user.id, action: 'LOGIN' });
-    return { accessToken, user: toSessionUser(ctx) };
+    return { accessToken, expiresInSeconds, user: toSessionUser(ctx) };
   }
 }

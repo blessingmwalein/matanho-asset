@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DataTable } from '@/components/nx/data-table';
-import { PageHeader, Panel, PanelHeader, PanelSkeleton } from '@/components/nx/layout';
+import { Panel, PanelHeader, PanelSkeleton } from '@/components/nx/layout';
+import { OsPageHeader } from '@/components/os/os-ui';
 import { DocumentSheet, type DocRow } from '@/components/features/documents/document-sheet';
 import { ReportRunner, type ReportCatalogueItem } from '@/components/features/reports/report-runner';
 import { SearchableSelect } from '@/components/features/reports/searchable';
@@ -125,7 +126,7 @@ export default function InvestorReportsPage() {
   const reports = (catalogue.data ?? []).filter((r) => r.group === 'investor');
   return (
     <>
-      <PageHeader eyebrow="Reports" title="Investor Reports" description="Investor statements with maker–checker publication, plus the investor register and onboarding status reports." />
+      <OsPageHeader eyebrow="Reports · Investor reports" title="Investor Reports" description="Investor statements with maker–checker publication, plus the investor register and onboarding status reports." />
       <StatementsPanel />
       {catalogue.isLoading ? <PanelSkeleton rows={5} /> : <ReportRunner reports={reports} />}
     </>

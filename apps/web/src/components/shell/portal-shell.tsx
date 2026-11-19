@@ -5,9 +5,10 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Banknote, BarChart3, FileText, Home, Mail, User } from 'lucide-react';
-import { PRESENTATION_FX, serviceRequestSchema } from '@nexus/shared';
+import { serviceRequestSchema } from '@nexus/shared';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { usePublicSettings } from '@/lib/public-settings';
 import { PORTAL_NAV } from '@/lib/nav';
 import { useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -104,7 +105,12 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
   const [contactOpen, setContactOpen] = React.useState(false);
   const accounts = useQuery({ queryKey: ['portal-accounts'], queryFn: () => api<PortalAccount[]>('/investor-portal/accounts'), retry: false });
 
-  const ctx = React.useMemo<PortalCtx>(() => ({ accountId, setAccountId, currency, setCurrency, fxRate: PRESENTATION_FX[currency] ?? 1 }), [accountId, currency]);
+  // presentation FX comes from the Settings page (shared defaults while loading or if the request fails)
+  const { fx } = usePublicSettings();
+  React.useEffect(() => {
+    if (!(currency in fx)) setCurrency('USD');
+  }, [fx, currency]);
+  const ctx = React.useMemo<PortalCtx>(() => ({ accountId, setAccountId, currency, setCurrency, fxRate: fx[currency] ?? 1 }), [accountId, currency, fx]);
 
   return (
     <PortalContext.Provider value={ctx}>
@@ -166,7 +172,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {Object.keys(PRESENTATION_FX).map((c) => (
+                  {Object.keys(fx).map((c) => (
                     <SelectItem key={c} value={c}>
                       {c}
                     </SelectItem>

@@ -253,6 +253,11 @@ enum QuestionStatus {
 enum FundType {
   PRIVATE_EQUITY
   PRIVATE_CREDIT
+  INFRASTRUCTURE
+  REAL_ESTATE
+  VENTURE
+  DIRECT_CREDIT
+  CO_INVESTMENT
 }
 
 enum CapitalEventKind {
@@ -305,6 +310,8 @@ model User {
   managedPortfolios  Portfolio[]               @relation("PortfolioManager")
   notifications      Notification[]
   acknowledgements   CapitalCallAcknowledgement[]
+  savedItems         SavedItem[]
+  priceAlerts        PriceAlert[]
 }
 
 model Role {
@@ -367,6 +374,8 @@ model Investor {
   bankAccountMasked      String?
   bankCurrency           String?
   swiftBic               String?
+  /// The firm's own house account: holds the vehicles the firm invests in itself. Excluded from client registers and counts.
+  isHouse                Boolean        @default(false)
   createdAt              DateTime       @default(now())
   updatedAt              DateTime       @updatedAt
   createdById            String?
@@ -376,6 +385,8 @@ model Investor {
   relationshipManager User?                @relation("RelationshipManager", fields: [relationshipManagerId], references: [id])
   owners              BeneficialOwner[]
   signatories         AuthorisedSignatory[]
+  serviceRequests     ServiceRequest[]
+  signatureRequests   SignatureRequest[]
   declaration         InvestorDeclaration?
   accounts            InvestmentAccount[]
   portfolios          Portfolio[]
@@ -593,12 +604,18 @@ model Security {
   lastPrice  Decimal    @default(0) @db.Decimal(20, 6)
   priceDate  DateTime   @default(now()) @db.Date
   priceSource String    @default("Seed")
+  /// Free-text sector label (e.g. "Banking", "Telecoms"); shown on the order ticket and used for sector views.
+  sector     String?
   isActive   Boolean    @default(true)
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @updatedAt
 
   holdings     Holding[]
   transactions InvestmentTransaction[]
+  priceAlerts  PriceAlert[]
+  prices       SecurityPrice[]
+  orders       Order[]
+  corporateActions CorporateAction[]
 
   @@index([assetClass])
 }
@@ -612,9 +629,12 @@ model Fund {
   vintage        Int?
   description    String?
   status         String   @default("ACTIVE")
+  /// FRONT | LINEAR | BACK: shape used to generate the forecast of capital calls
+  pacingProfile  String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 
+  forecastItems CashflowForecastItem[]
   commitments Commitment[]
   accounts    InvestmentAccount[]
   documents   Document[]
@@ -667,6 +687,15 @@ model Portfolio {
   custodianAccount CustodianAccount?
   documents    Document[]
   reconItems   ReconciliationItem[]
+  limits       LimitDefinition[]
+  orders       Order[]
+  stressRuns   StressRun[]
+  benchmarkId  String?
+  benchmarkDef Benchmark? @relation(fields: [benchmarkId], references: [id])
+  forecastItems CashflowForecastItem[]
+  performanceLocks PerformanceLock[]
+  settlements  Settlement[]
+  entitlements CorporateActionEntitlement[]
 
   @@index([investorId])
   @@index([status])
@@ -720,6 +749,9 @@ model InvestmentTransaction {
   portfolio Portfolio  @relation(fields: [portfolioId], references: [id])
   security  Security?  @relation(fields: [securityId], references: [id])
   reconItem ReconciliationItem?
+  orderFill OrderFill?
+  settlement Settlement?
+  entitlementPayout CorporateActionEntitlement?
 
   @@unique([portfolioId, tradeReference])
   @@index([portfolioId, tradeDate])
@@ -1135,4 +1167,735 @@ model IdempotencyRecord {
 
   @@unique([key, userId])
   @@index([createdAt])
+}
+
+
+// ═══════════════════════════════ PHASE 3 · GROUP A: LIMITS, SETTINGS, SAVED ITEMS ═══════════════════════════════
+
+enum LimitScope {
+  HOUSE
+  PORTFOLIO
+}
+
+enum LimitMetric {
+  SINGLE_ISSUER
+  ASSET_CLASS_MAX
+  USD_EXPOSURE
+  ILLIQUID
+  LIQUIDITY_COVER_MIN
+}
+
+enum LimitAction {
+  WARN
+  APPROVAL
+  BLOCK
+}
+
+enum LimitStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  RETIRED
+}
+
+enum SavedItemKind {
+  VIEW
+  SCENARIO
+}
+
+enum AlertDirection {
+  ABOVE
+  BELOW
+}
+
+enum AlertStatus {
+  ACTIVE
+  TRIGGERED
+  CANCELLED
+}
+
+/// Mandate / house limit. Versioned: approving a new version retires the previous ACTIVE one for the same key.
+/// (A partial unique index in the migration guarantees one ACTIVE row per scope+portfolio+metric+assetClass.)
+model LimitDefinition {
+  id            String      @id @default(cuid())
+  ref           String      @unique // LIM-001
+  name          String
+  scope         LimitScope  @default(HOUSE)
+  portfolioId   String?
+  metric        LimitMetric
+  assetClass    AssetClass?
+  /// percent for exposure limits (e.g. 10 = 10%); multiple for LIQUIDITY_COVER_MIN (e.g. 1.25)
+  threshold     Decimal     @db.Decimal(14, 4)
+  /// share of the threshold at which the state turns amber (0.85 = amber from 85% of the limit)
+  warnFraction  Decimal     @default(0.85) @db.Decimal(5, 4)
+  action        LimitAction @default(WARN)
+  status        LimitStatus @default(DRAFT)
+  version       Int         @default(1)
+  supersedesId  String?
+  effectiveFrom DateTime    @db.Date
+  note          String?
+  createdById   String?
+  submittedById String?
+  submittedAt   DateTime?
+  approvedById  String?
+  approvedAt    DateTime?
+  retiredAt     DateTime?
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+
+  portfolio Portfolio? @relation(fields: [portfolioId], references: [id])
+
+  @@index([status, scope])
+  @@index([portfolioId])
+}
+
+/// Typed key/value configuration (validated per key in the packages/shared settings registry). Changes are audited.
+model SystemSetting {
+  key         String   @id
+  value       Json
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+}
+
+/// Per-user saved UI items (portfolio views, risk scenarios) that previously lived in localStorage.
+model SavedItem {
+  id        String        @id @default(cuid())
+  userId    String
+  kind      SavedItemKind
+  scope     String
+  name      String
+  payload   Json
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, scope, name])
+  @@index([userId, kind, scope])
+}
+
+model PriceAlert {
+  id             String         @id @default(cuid())
+  userId         String
+  securityId     String
+  direction      AlertDirection
+  price          Decimal        @db.Decimal(20, 6)
+  status         AlertStatus    @default(ACTIVE)
+  note           String?
+  triggeredAt    DateTime?
+  triggeredPrice Decimal?       @db.Decimal(20, 6)
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  security Security @relation(fields: [securityId], references: [id], onDelete: Cascade)
+
+  @@index([securityId, status])
+  @@index([userId, status])
+}
+
+// ═══════════════════════════════ PHASE 3 · WAVE B: MARKET DATA, ORDERS, STRESS ═══════════════════════════════
+
+enum OrderType {
+  MARKET
+  LIMIT
+}
+
+enum OrderTif {
+  DAY
+  GTC
+}
+
+enum OrderStatus {
+  DRAFT
+  PENDING_APPROVAL
+  APPROVED
+  PARTIALLY_FILLED
+  FILLED
+  REJECTED
+  CANCELLED
+}
+
+/// One end-of-day OHLCV bar per security per day. Source is "Synthetic seed", "CSV import", or a provider name.
+model SecurityPrice {
+  id         String   @id @default(cuid())
+  securityId String
+  date       DateTime @db.Date
+  open       Decimal  @db.Decimal(20, 6)
+  high       Decimal  @db.Decimal(20, 6)
+  low        Decimal  @db.Decimal(20, 6)
+  close      Decimal  @db.Decimal(20, 6)
+  volume     Decimal  @default(0) @db.Decimal(24, 2)
+  source     String   @default("CSV import")
+  createdAt  DateTime @default(now())
+
+  security Security @relation(fields: [securityId], references: [id], onDelete: Cascade)
+
+  @@unique([securityId, date])
+  @@index([date])
+}
+
+/// A trade instruction with maker-checker approval. Fills are entered manually (no broker connectivity) and post a real
+/// InvestmentTransaction through TransactionsService.record, so holdings, cash and valuation move as for any trade.
+model Order {
+  id             String      @id @default(cuid())
+  ref            String      @unique // ORD-000001
+  portfolioId    String
+  securityId     String
+  side           Side
+  orderType      OrderType   @default(MARKET)
+  quantity       Decimal     @db.Decimal(24, 6)
+  limitPrice     Decimal?    @db.Decimal(20, 6)
+  tif            OrderTif    @default(DAY)
+  status         OrderStatus @default(DRAFT)
+  /// Price used for the pre-trade check (limit price, else latest close).
+  estPrice       Decimal?    @db.Decimal(20, 6)
+  /// OK | WARN | APPROVAL | BLOCK (from LimitEngine.preTrade at submit time)
+  limitOutcome   String?
+  limitChecks    Json?
+  note           String?
+  filledQuantity Decimal     @default(0) @db.Decimal(24, 6)
+  avgFillPrice   Decimal?    @db.Decimal(20, 6)
+  createdById    String
+  submittedById  String?
+  submittedAt    DateTime?
+  decidedById    String?
+  decidedAt      DateTime?
+  decisionNote   String?
+  cancelledAt    DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
+
+  portfolio Portfolio   @relation(fields: [portfolioId], references: [id])
+  security  Security    @relation(fields: [securityId], references: [id])
+  fills     OrderFill[]
+
+  @@index([portfolioId, status])
+  @@index([status])
+  @@index([securityId])
+}
+
+model OrderFill {
+  id            String   @id @default(cuid())
+  orderId       String
+  quantity      Decimal  @db.Decimal(24, 6)
+  price         Decimal  @db.Decimal(20, 6)
+  executedAt    DateTime
+  /// The InvestmentTransaction this fill posted (one fill ↔ one transaction).
+  transactionId String?  @unique
+  recordedById  String
+  createdAt     DateTime @default(now())
+
+  order       Order                  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  transaction InvestmentTransaction? @relation(fields: [transactionId], references: [id])
+
+  @@index([orderId])
+}
+
+/// A named, shared stress scenario (personal drafts live in SavedItem kind SCENARIO).
+model StressScenario {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  description String?
+  params      Json
+  createdById String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  runs StressRun[]
+}
+
+/// One executed stress test with its inputs and computed results (for the audit trail and history).
+model StressRun {
+  id          String   @id @default(cuid())
+  scenarioId  String?
+  /// null = whole book
+  portfolioId String?
+  label       String
+  params      Json
+  results     Json
+  runById     String
+  createdAt   DateTime @default(now())
+
+  scenario  StressScenario? @relation(fields: [scenarioId], references: [id], onDelete: SetNull)
+  portfolio Portfolio?      @relation(fields: [portfolioId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([portfolioId])
+}
+
+// ═══════════════════════════════ PHASE 3 · WAVE C: LIQUIDITY, PRIVATE MARKETS, PERFORMANCE ═══════════════════════════════
+
+enum ForecastKind {
+  CALL
+  DISTRIBUTION
+  FEE
+  OTHER
+}
+
+enum ForecastScenario {
+  BASE
+  DOWNSIDE
+  UPSIDE
+}
+
+enum ForecastStatus {
+  FORECAST
+  ISSUED
+  REALISED
+  CANCELLED
+}
+
+enum LiquiditySourceKind {
+  CASH
+  TBILL_MMF
+  COMMITTED_LINE
+  RESERVED
+}
+
+enum LockStatus {
+  PENDING_APPROVAL
+  LOCKED
+  REJECTED
+  SUPERSEDED
+}
+
+/// Expected future cash movement (not yet an issued call). CALL and FEE are outflows, DISTRIBUTION an inflow; amount is always positive.
+model CashflowForecastItem {
+  id            String           @id @default(cuid())
+  fundId        String?
+  portfolioId   String?
+  kind          ForecastKind
+  scenario      ForecastScenario @default(BASE)
+  expectedDate  DateTime         @db.Date
+  amount        Decimal          @db.Decimal(20, 2)
+  currency      String           @default("USD")
+  probability   Decimal          @default(1) @db.Decimal(5, 4)
+  status        ForecastStatus   @default(FORECAST)
+  label         String?
+  /// the CapitalCall that realised this forecast (plain reference, no foreign key)
+  capitalCallId String?
+  createdById   String?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  fund      Fund?      @relation(fields: [fundId], references: [id], onDelete: Cascade)
+  portfolio Portfolio? @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@index([expectedDate])
+  @@index([fundId])
+  @@index([status])
+}
+
+/// A source of liquidity the funding plan can draw on. RESERVED amounts are held back (reduce what is available).
+model LiquiditySource {
+  id          String              @id @default(cuid())
+  kind        LiquiditySourceKind
+  name        String
+  amount      Decimal             @db.Decimal(20, 2)
+  currency    String              @default("USD")
+  asOf        DateTime            @db.Date
+  note        String?
+  isActive    Boolean             @default(true)
+  createdById String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  @@index([isActive])
+}
+
+model Benchmark {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String?
+  currency    String   @default("USD")
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  weights    BenchmarkWeight[]
+  indices    BenchmarkIndex[]
+  portfolios Portfolio[]
+}
+
+/// Strategic asset-class weights of a benchmark, effective-dated (the latest row on or before a date applies).
+model BenchmarkWeight {
+  id            String     @id @default(cuid())
+  benchmarkId   String
+  assetClass    AssetClass
+  weightPct     Decimal    @db.Decimal(7, 4)
+  effectiveFrom DateTime   @db.Date
+
+  benchmark Benchmark @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
+
+  @@unique([benchmarkId, assetClass, effectiveFrom])
+}
+
+/// Index level per asset class (month-end). Returns between dates are level ratios.
+model BenchmarkIndex {
+  id          String     @id @default(cuid())
+  benchmarkId String
+  assetClass  AssetClass
+  asOf        DateTime   @db.Date
+  level       Decimal    @db.Decimal(18, 6)
+
+  benchmark Benchmark @relation(fields: [benchmarkId], references: [id], onDelete: Cascade)
+
+  @@unique([benchmarkId, assetClass, asOf])
+}
+
+/// Maker-checker approved "official return" for a portfolio and period. Only one LOCKED row per portfolio + period
+/// (partial unique index in the migration); locking a newer calculation supersedes the old one.
+model PerformanceLock {
+  id              String     @id @default(cuid())
+  ref             String     @unique // PL-001
+  portfolioId     String
+  periodStart     DateTime   @db.Date
+  periodEnd       DateTime   @db.Date
+  twr             Decimal    @db.Decimal(12, 6)
+  benchmarkReturn Decimal?   @db.Decimal(12, 6)
+  activeReturn    Decimal?   @db.Decimal(12, 6)
+  /// governance checks as computed at preparation time
+  checks          Json
+  status          LockStatus @default(PENDING_APPROVAL)
+  preparedById    String
+  preparedAt      DateTime   @default(now())
+  decidedById     String?
+  decidedAt       DateTime?
+  decisionNote    String?
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id])
+
+  @@index([portfolioId, periodEnd])
+  @@index([status])
+}
+
+// ═══════════════════════════════ PHASE 3 · WAVE D: OPERATIONS, COMPLIANCE, SERVICE DESK ═══════════════════════════════
+
+enum OpsPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum OpsCategory {
+  RECONCILIATION
+  SETTLEMENT
+  CORPORATE_ACTION
+  CAPITAL_CALL
+  REPORTING
+  KYC
+  ACCOUNTING
+  OTHER
+}
+
+enum OpsTaskStatus {
+  OPEN
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  CANCELLED
+}
+
+enum SettlementStatus {
+  PENDING
+  INSTRUCTED
+  SETTLED
+  FAILED
+}
+
+enum CorporateActionType {
+  DIVIDEND
+  SPLIT
+  RIGHTS
+  MERGER
+  OTHER
+}
+
+enum CorporateActionStatus {
+  ANNOUNCED
+  PROCESSED
+  CANCELLED
+}
+
+enum EntitlementStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
+enum CaseType {
+  LIMIT_BREACH
+  KYC_EXPIRY
+  AML_ALERT
+  COMPLAINT
+  OTHER
+}
+
+enum CaseSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum CaseStatus {
+  OPEN
+  IN_REVIEW
+  ESCALATED
+  CLOSED
+}
+
+enum ServiceRequestStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_CLIENT
+  RESOLVED
+  CLOSED
+}
+
+enum SignatureStatus {
+  PENDING
+  SIGNED
+  DECLINED
+  EXPIRED
+  CANCELLED
+}
+
+enum ScheduleFrequency {
+  WEEKLY
+  MONTHLY
+  QUARTERLY
+}
+
+enum ReportRunStatus {
+  SUCCEEDED
+  FAILED
+  SKIPPED
+}
+
+/// A unit of operational work. Generated tasks carry a stable sourceKey so regeneration never duplicates them.
+model OperationsTask {
+  id          String        @id @default(cuid())
+  ref         String        @unique // OPS-0001
+  title       String
+  description String?
+  category    OpsCategory   @default(OTHER)
+  priority    OpsPriority   @default(NORMAL)
+  status      OpsTaskStatus @default(OPEN)
+  dueAt       DateTime?
+  ownerId     String?
+  dependsOnId String?
+  sourceType  String?
+  sourceId    String?
+  /// stable key of the condition that generated the task (e.g. "recon:<exceptionId>"); null for manual tasks
+  sourceKey   String?       @unique
+  completedAt DateTime?
+  createdById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  dependsOn  OperationsTask?  @relation("TaskDependency", fields: [dependsOnId], references: [id], onDelete: SetNull)
+  dependents OperationsTask[] @relation("TaskDependency")
+
+  @@index([status, dueAt])
+  @@index([ownerId])
+}
+
+/// Settlement instruction for a trade, created when a TRADE transaction is recorded.
+model Settlement {
+  id             String           @id @default(cuid())
+  transactionId  String           @unique
+  portfolioId    String
+  securityId     String?
+  side           Side?
+  tradeDate      DateTime         @db.Date
+  settlementDate DateTime         @db.Date
+  amount         Decimal          @db.Decimal(20, 2)
+  currency       String           @default("USD")
+  status         SettlementStatus @default(PENDING)
+  counterparty   String?
+  failReason     String?
+  instructedAt   DateTime?
+  settledAt      DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+
+  transaction InvestmentTransaction @relation(fields: [transactionId], references: [id])
+  portfolio   Portfolio             @relation(fields: [portfolioId], references: [id])
+
+  @@index([status, settlementDate])
+  @@index([portfolioId])
+}
+
+model CorporateAction {
+  id            String                @id @default(cuid())
+  ref           String                @unique // CA-0001
+  securityId    String
+  type          CorporateActionType   @default(DIVIDEND)
+  status        CorporateActionStatus @default(ANNOUNCED)
+  exDate        DateTime?             @db.Date
+  recordDate    DateTime?             @db.Date
+  payDate       DateTime?             @db.Date
+  /// cash per share for dividends
+  ratePerShare  Decimal?              @db.Decimal(20, 6)
+  currency      String                @default("USD")
+  description   String?
+  processedAt   DateTime?
+  processedById String?
+  createdById   String?
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
+
+  security     Security                     @relation(fields: [securityId], references: [id])
+  entitlements CorporateActionEntitlement[]
+
+  @@index([status, payDate])
+  @@index([securityId])
+}
+
+/// What one portfolio is owed for a corporate action; processing a dividend posts a DIVIDEND cash transaction.
+model CorporateActionEntitlement {
+  id            String            @id @default(cuid())
+  actionId      String
+  portfolioId   String
+  quantity      Decimal           @db.Decimal(24, 6)
+  amount        Decimal           @db.Decimal(20, 2)
+  status        EntitlementStatus @default(PENDING)
+  transactionId String?           @unique
+  createdAt     DateTime          @default(now())
+
+  action      CorporateAction        @relation(fields: [actionId], references: [id], onDelete: Cascade)
+  portfolio   Portfolio              @relation(fields: [portfolioId], references: [id])
+  transaction InvestmentTransaction? @relation(fields: [transactionId], references: [id])
+
+  @@unique([actionId, portfolioId])
+}
+
+model ComplianceCase {
+  id          String       @id @default(cuid())
+  ref         String       @unique // CASE-0001
+  type        CaseType     @default(OTHER)
+  severity    CaseSeverity @default(MEDIUM)
+  status      CaseStatus   @default(OPEN)
+  subject     String
+  detail      String?
+  ownerId     String?
+  dueAt       DateTime?
+  resolution  String?
+  closedAt    DateTime?
+  closedById  String?
+  /// stable key of the condition that opened the case (e.g. "limit:<limitId>:<portfolioId>"); null for manual cases
+  sourceKey   String?      @unique
+  entityType  String?
+  entityId    String?
+  createdById String?
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([status, severity])
+  @@index([ownerId])
+}
+
+/// Two-way client request: replaces the notification-only "Contact IR" request.
+model ServiceRequest {
+  id              String               @id @default(cuid())
+  ref             String               @unique // SR-0001
+  investorId      String
+  subject         String
+  category        String?
+  priority        OpsPriority          @default(NORMAL)
+  status          ServiceRequestStatus @default(OPEN)
+  ownerId         String?
+  slaDueAt        DateTime?
+  resolvedAt      DateTime?
+  createdByUserId String
+  createdAt       DateTime             @default(now())
+  updatedAt       DateTime             @updatedAt
+
+  investor Investor         @relation(fields: [investorId], references: [id])
+  messages ServiceMessage[]
+
+  @@index([investorId, status])
+  @@index([status, slaDueAt])
+}
+
+model ServiceMessage {
+  id           String   @id @default(cuid())
+  requestId    String
+  authorUserId String
+  /// INVESTOR | STAFF
+  authorType   String
+  body         String
+  /// internal notes are visible to staff only
+  internal     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+
+  request ServiceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId, createdAt])
+}
+
+/// Typed-name acknowledgement with a timestamp (no e-signature provider).
+model SignatureRequest {
+  id             String          @id @default(cuid())
+  ref            String          @unique // SIG-0001
+  investorId     String
+  documentId     String?
+  title          String
+  instructions   String?
+  status         SignatureStatus @default(PENDING)
+  requestedById  String
+  dueAt          DateTime?
+  signedByUserId String?
+  signedName     String?
+  signedAt       DateTime?
+  declinedReason String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  investor Investor @relation(fields: [investorId], references: [id])
+
+  @@index([investorId, status])
+}
+
+model ReportSchedule {
+  id          String            @id @default(cuid())
+  name        String
+  /// a key of the report catalogue (statements.service / report-definitions)
+  kind        String
+  frequency   ScheduleFrequency @default(MONTHLY)
+  /// 0 = Sunday … 6 = Saturday (weekly)
+  dayOfWeek   Int?
+  /// 1–28 (monthly / quarterly)
+  dayOfMonth  Int?
+  portfolioId String?
+  investorId  String?
+  isActive    Boolean           @default(true)
+  nextRunAt   DateTime?
+  lastRunAt   DateTime?
+  createdById String?
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  runs ReportRun[]
+
+  @@index([isActive, nextRunAt])
+}
+
+model ReportRun {
+  id         String          @id @default(cuid())
+  scheduleId String
+  runDate    DateTime        @db.Date
+  status     ReportRunStatus
+  documentId String?
+  message    String?
+  createdAt  DateTime        @default(now())
+
+  schedule ReportSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
+
+  @@unique([scheduleId, runDate])
 }

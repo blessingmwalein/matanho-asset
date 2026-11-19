@@ -11,7 +11,8 @@ import { useListState } from '@/lib/use-list-state';
 import { Button } from '@/components/ui/button';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
-import { PageHeader, Panel } from '@/components/nx/layout';
+import { Panel } from '@/components/nx/layout';
+import { OsPageHeader } from '@/components/os/os-ui';
 import { SimpleStatus, Tag } from '@/components/nx/status';
 import type { HoldingRow, PortfolioOption } from './types';
 
@@ -85,7 +86,7 @@ export function HoldingsRegister({ initialPortfolioId }: { initialPortfolioId?: 
 
   return (
     <>
-      <PageHeader eyebrow="Investments" title="Holdings" description="All positions across portfolios. Open a portfolio to add, edit or confirm draft holdings." />
+      <OsPageHeader eyebrow="Portfolios · Holdings" title="Holdings" description="All positions across portfolios. Open a portfolio to add, edit or confirm draft holdings." />
       <Panel>
         <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={list.reset}>Clear filters</Button> : undefined}>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search security, portfolio, investor…" />

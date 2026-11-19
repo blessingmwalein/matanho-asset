@@ -57,11 +57,20 @@ export function TransactionDialog({
   open,
   onOpenChange,
   portfolioId,
+  securityId,
+  side,
+  notice,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
   /** lock the dialog to one portfolio (portfolio detail page) */
   portfolioId?: string;
+  /** prefill the trade form with a security (Orders & Execution "New order") */
+  securityId?: string;
+  /** prefill the side of the trade */
+  side?: Side;
+  /** short note shown above the form */
+  notice?: React.ReactNode;
 }) {
   const qc = useQueryClient();
   const key = useIdempotencyKey();
@@ -75,11 +84,11 @@ export function TransactionDialog({
   const form = useForm<Values>({ defaultValues: blank(portfolioId ?? '') });
   React.useEffect(() => {
     if (open) {
-      form.reset(blank(portfolioId ?? ''));
+      form.reset({ ...blank(portfolioId ?? ''), securityId: securityId ?? '', side: side ?? 'BUY' });
       setMode('TRADE');
       setServerError(null);
     }
-  }, [open, portfolioId, form]);
+  }, [open, portfolioId, securityId, side, form]);
 
   const pid = form.watch('portfolioId');
   const type = form.watch('type');
@@ -150,6 +159,7 @@ export function TransactionDialog({
         >
           <FormProvider {...form}>
             <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
+              {notice && <div className="mb-4 rounded-md border border-border-soft bg-surface-2 px-3 py-2.5 text-[12px] leading-relaxed text-muted-foreground">{notice}</div>}
               <div className="mb-4">
                 <Segmented<Mode>
                   value={mode}

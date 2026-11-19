@@ -1,16 +1,17 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { ALL_PERMISSIONS, PRESENTATION_FX, P, ROLE_DEFINITIONS, type ListQuery } from '@nexus/shared';
+import { ALL_PERMISSIONS, P, ROLE_DEFINITIONS, type ListQuery } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { env } from '../../common/config/env';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { StorageService } from '../../common/storage/storage.service';
+import { SettingsService } from '../settings/settings.service';
 
 /** Permissions the Administrator role may never lose (prevents locking everyone out). */
-const ADMIN_LOCKED: string[] = [P.ADMIN_USERS, P.ADMIN_ROLES, P.ADMIN_SETTINGS, P.AUDIT_READ];
+export const ADMIN_LOCKED: string[] = [P.ADMIN_USERS, P.ADMIN_ROLES, P.ADMIN_SETTINGS, P.AUDIT_READ];
 
 @Injectable()
 export class AdminService {
@@ -18,6 +19,7 @@ export class AdminService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly storage: StorageService,
+    private readonly appSettings: SettingsService,
   ) {}
 
   // ── users ────────────────────────────────────────────────────────────────
@@ -181,13 +183,15 @@ export class AdminService {
     } catch {
       database = 'down';
     }
-    const [users, organisations, investors, portfolios, documents, auditEvents] = await Promise.all([
+    const [users, organisations, investors, portfolios, documents, auditEvents, presentationFx, sessionMinutes] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.organisation.count(),
       this.prisma.investor.count(),
       this.prisma.portfolio.count(),
       this.prisma.document.count(),
       this.prisma.auditEvent.count(),
+      this.appSettings.get('fx.presentation'),
+      this.appSettings.get('security.sessionMinutes'),
     ]);
     return {
       environment: env.NODE_ENV,
@@ -195,7 +199,8 @@ export class AdminService {
       database,
       storageDriver: this.storage.activeDriver,
       jwtExpiresIn: env.JWT_EXPIRES_IN,
-      presentationFx: PRESENTATION_FX,
+      sessionMinutes,
+      presentationFx,
       counts: { users, organisations, investors, portfolios, documents, auditEvents },
       notes: [
         'Valuation model is simplified: market value = quantity × price. No accruals, fees, FX translation or time-weighted returns.',

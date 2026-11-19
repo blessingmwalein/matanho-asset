@@ -1,4 +1,4 @@
-import { ConflictException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import {
@@ -22,6 +22,7 @@ import type { RequestContext } from '../../common/auth/request-context';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
+import { SettingsService } from '../settings/settings.service';
 
 export const applicationListSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -104,6 +105,7 @@ export class ApplicationsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
+    private readonly settings: SettingsService,
   ) {}
 
   // ── reads ─────────────────────────────────────────────────────────────────
@@ -434,6 +436,11 @@ export class ApplicationsService {
           ? 'This application is already approved.'
           : `Only applications under review can be approved (current status: ${app.status.toLowerCase().replace(/_/g, ' ')}).`,
       );
+    }
+
+    // Optional maker-checker (policy.makerChecker.onboarding, off by default): whoever started the review cannot also approve it.
+    if (app.assignedReviewerId === ctx.userId && (await this.settings.makerChecker('onboarding'))) {
+      throw new ForbiddenException('Independent approval required: you started this review, so a different compliance officer must approve it.');
     }
 
     const payload = effectivePayload(app);

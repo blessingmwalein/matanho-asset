@@ -16,19 +16,54 @@ import { seedCustodian } from './custodian';
 import { seedCompanies } from './companies';
 import { seedDocuments } from './documents';
 import { seedSupport } from './support';
+import { seedLimits } from './limits';
+import { seedSettings } from './settings';
+import { seedMarket } from './market';
+import { seedOrders } from './orders';
+import type { SeedContext } from './seed-context';
+
+/**
+ * Phase 3 module seeds, runnable on their own with `--only=<name>[,<name>]` (they are idempotent and look up
+ * what they need in the database, so they never wipe existing data). They also run after the core demo seed.
+ * To add a module seed: write `seed/<name>.ts`, register it here (see docs/ADDING_A_MODULE.md).
+ */
+const MODULE_SEEDS: Record<string, (ctx: SeedContext) => Promise<void>> = {
+  settings: seedSettings,
+  limits: seedLimits,
+  market: seedMarket,
+  orders: seedOrders,
+};
 
 /**
  * Demo seed: `npm run seed -w @nexus/api` (after `npm run build`).
- *   (default)  if the database is already seeded, does nothing (safe to re-run)
- *   --reset    wipes ALL demo data (everything except the immutable AuditEvent table) and re-seeds
+ *   (default)       if the database is already seeded, does nothing (safe to re-run)
+ *   --reset         wipes ALL demo data (everything except the immutable AuditEvent table) and re-seeds
+ *   --only=a,b      runs ONLY those module seeds (settings, limits, …) without touching existing data
  * Synthetic data only. Dates are relative to the day the seed runs so "upcoming" items stay upcoming.
  */
 async function main() {
   const reset = process.argv.includes('--reset');
+  const onlyArg = process.argv.find((a) => a.startsWith('--only='));
+  const only = onlyArg ? onlyArg.slice('--only='.length).split(',').map((s) => s.trim()).filter(Boolean) : null;
   const app = await NestFactory.createApplicationContext(AppModule, { logger: ['error', 'warn'] });
   const prisma = app.get(PrismaService);
 
   try {
+    if (only) {
+      const unknown = only.filter((n) => !MODULE_SEEDS[n]);
+      if (unknown.length) {
+        // eslint-disable-next-line no-console
+        console.error(`Unknown module seed(s): ${unknown.join(', ')}. Available: ${Object.keys(MODULE_SEEDS).join(', ')}`);
+        process.exitCode = 1;
+        return;
+      }
+      const ctx = makeContext({ prisma, app, docs: app.get(DocumentsService), refs: app.get(ReferenceService), demoPassword: '', passwordHash: '' });
+      // eslint-disable-next-line no-console
+      console.log(`Seeding module(s): ${only.join(', ')} (existing data is not touched)`);
+      for (const name of only) await MODULE_SEEDS[name]!(ctx);
+      return;
+    }
+
     const already = await prisma.organisation.count();
     if (already > 0 && !reset) {
       // eslint-disable-next-line no-console
@@ -80,6 +115,7 @@ async function main() {
     await seedCompanies(ctx);
     await seedDocuments(ctx);
     await seedSupport(ctx);
+    for (const seed of Object.values(MODULE_SEEDS)) await seed(ctx);
     // eslint-disable-next-line no-console
     console.log(`\nDone. Demo users share the password: ${demoPassword}  (see DEMO_CREDENTIALS.md)`);
   } finally {

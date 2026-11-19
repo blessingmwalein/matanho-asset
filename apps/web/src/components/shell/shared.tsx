@@ -127,8 +127,30 @@ interface SearchResults {
   documents?: Array<{ id: string; ref: string; title: string }>;
 }
 
-export function GlobalSearch({ pages }: { pages: Array<{ label: string; href: string }> }) {
-  const [open, setOpen] = React.useState(false);
+export function GlobalSearch({
+  pages,
+  open: controlledOpen,
+  onOpenChange,
+  hideTrigger,
+  triggerClassName,
+}: {
+  pages: Array<{ label: string; href: string }>;
+  /** controlled mode (the Investment OS top bar drives the palette from several buttons) */
+  open?: boolean;
+  onOpenChange?: (o: boolean) => void;
+  hideTrigger?: boolean;
+  triggerClassName?: string;
+}) {
+  const [innerOpen, setInnerOpen] = React.useState(false);
+  const open = controlledOpen ?? innerOpen;
+  const setOpen = React.useCallback(
+    (v: boolean | ((o: boolean) => boolean)) => {
+      const next = typeof v === 'function' ? v(open) : v;
+      if (onOpenChange) onOpenChange(next);
+      else setInnerOpen(next);
+    },
+    [open, onOpenChange],
+  );
   const [query, setQuery] = React.useState('');
   const [debounced, setDebounced] = React.useState('');
   const router = useRouter();
@@ -142,7 +164,7 @@ export function GlobalSearch({ pages }: { pages: Array<{ label: string; href: st
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [setOpen]);
   React.useEffect(() => {
     const t = setTimeout(() => setDebounced(query.trim()), 200);
     return () => clearTimeout(t);
@@ -164,18 +186,25 @@ export function GlobalSearch({ pages }: { pages: Array<{ label: string; href: st
 
   return (
     <>
-      <button
-        onClick={() => setOpen(true)}
-        className="hidden h-9 w-full max-w-[340px] items-center gap-2 rounded-md border border-border bg-surface-2 px-3 text-left text-[12.5px] text-ink-3 outline-none transition-colors hover:border-[#c9c5bb] focus-visible:ring-[3px] focus-visible:ring-primary/12 md:flex"
-        aria-label="Open search"
-      >
-        <Search className="size-3.5" />
-        <span className="flex-1">Search investors, portfolios, documents…</span>
-        <kbd className="rounded border border-border bg-surface px-1.5 py-px text-[10px] font-semibold text-muted-foreground">Ctrl K</kbd>
-      </button>
-      <IconButton label="Search" variant="secondary" className="md:hidden" onClick={() => setOpen(true)}>
-        <Search />
-      </IconButton>
+      {!hideTrigger && (
+        <>
+          <button
+            onClick={() => setOpen(true)}
+            className={cn(
+              'hidden h-9 w-full max-w-[340px] items-center gap-2 rounded-md border border-border bg-surface-2 px-3 text-left text-[12.5px] text-ink-3 outline-none transition-colors hover:border-[#c9c5bb] focus-visible:ring-[3px] focus-visible:ring-primary/12 md:flex',
+              triggerClassName,
+            )}
+            aria-label="Open search"
+          >
+            <Search className="size-3.5" />
+            <span className="flex-1">Search investors, portfolios, documents…</span>
+            <kbd className="rounded border border-border bg-surface px-1.5 py-px text-[10px] font-semibold text-muted-foreground">Ctrl K</kbd>
+          </button>
+          <IconButton label="Search" variant="secondary" className="md:hidden" onClick={() => setOpen(true)}>
+            <Search />
+          </IconButton>
+        </>
+      )}
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent title="Search" size="md" hideClose className="top-[18%] translate-y-0 overflow-hidden [&>header]:sr-only [&>div]:p-0">
           <Command shouldFilter={false}>

@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { useListState } from '@/lib/use-list-state';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, SearchInput } from '@/components/nx/filters';
-import { KpiStrip, PageHeader, Panel } from '@/components/nx/layout';
+import { OsCard, OsKpiCard, OsPageHeader } from '@/components/os/os-ui';
 import { ApplicationStatus as ApplicationStatusLabel, Tag } from '@/components/nx/status';
 import type { ApplicationRow, ApplicationSummary } from './types';
 
@@ -73,18 +73,15 @@ export function ApplicationsRegister() {
 
   return (
     <>
-      <PageHeader eyebrow="Investors" title="Onboarding & KYC" description="Review submitted investor applications, request information and make approval decisions. Approvals are always a human decision." />
-      <KpiStrip
-        className="mb-4"
-        items={[
-          { label: 'Awaiting review', value: s ? s.byStatus.SUBMITTED + s.byStatus.RESUBMITTED : '—', hint: 'Submitted or resubmitted', loading: !s },
-          { label: 'Under review', value: s?.byStatus.UNDER_REVIEW ?? '—', hint: 'Assigned to a reviewer', loading: !s },
-          { label: 'Awaiting applicant', value: s?.byStatus.INFORMATION_REQUESTED ?? '—', hint: 'Information requested', loading: !s },
-          { label: 'Approved', value: s?.byStatus.APPROVED ?? '—', hint: 'Investor records created', loading: !s },
-          { label: 'Rejected', value: s?.byStatus.REJECTED ?? '—', hint: 'Can be reopened', loading: !s },
-        ]}
-      />
-      <Panel>
+      <OsPageHeader eyebrow="Investor service · Onboarding & KYC" title="Onboarding & KYC" description="Review submitted investor applications, request information and make approval decisions. Approvals are always a human decision." />
+      <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-5">
+        <OsKpiCard label="Awaiting review" value={s ? s.byStatus.SUBMITTED + s.byStatus.RESUBMITTED : '—'} sub="Submitted or resubmitted" loading={!s} />
+        <OsKpiCard label="Under review" value={s?.byStatus.UNDER_REVIEW ?? '—'} sub="Assigned to a reviewer" loading={!s} />
+        <OsKpiCard label="Awaiting applicant" value={s?.byStatus.INFORMATION_REQUESTED ?? '—'} sub="Information requested" loading={!s} />
+        <OsKpiCard label="Approved" value={s?.byStatus.APPROVED ?? '—'} sub="Investor records created" loading={!s} />
+        <OsKpiCard label="Rejected" value={s?.byStatus.REJECTED ?? '—'} sub="Can be reopened" loading={!s} tint="pink" />
+      </div>
+      <OsCard className="overflow-hidden">
         <FilterBar>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search reference, name, email, country…" />
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by status">
@@ -124,7 +121,7 @@ export function ApplicationsRegister() {
           emptyTitle="No applications"
           emptyDescription="No applications match the current search or status filter."
         />
-      </Panel>
+      </OsCard>
     </>
   );
 }

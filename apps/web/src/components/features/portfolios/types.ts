@@ -126,3 +126,44 @@ export interface PortfolioDetail {
 
 /** Query keys touched by any holding / transaction mutation. */
 export const PORTFOLIO_QUERY_KEYS = [['portfolio'], ['portfolios'], ['holdings'], ['transactions'], ['dashboard'], ['investor']] as const;
+
+/* ── GET /insights/portfolios (Whole Portfolio register) ─────────────────── */
+export type RegisterRisk = 'within' | 'amber' | 'breach';
+
+export interface RegisterRow {
+  id: string;
+  ref: string;
+  name: string;
+  type: PortfolioType;
+  baseCurrency: string;
+  status: PortfolioStatus;
+  benchmark: string | null;
+  manager: string | null;
+  investor: { id: string; legalName: string };
+  aum: string;
+  cash: string;
+  cashPct: number;
+  ytd: number | null;
+  benchmarkYtd: number | null;
+  active: number | null;
+  risk: { status: RegisterRisk; reasons: string[] };
+}
+
+export interface PortfolioRegister {
+  asOf: string;
+  currency: string;
+  kpis: {
+    totalAum: string;
+    aumMtdPct: number | null;
+    cash: string;
+    cashPct: number;
+    weightedReturn: number | null;
+    benchmarkReturn: number | null;
+    activeReturn: number | null;
+    activeCount: number;
+  };
+  portfolios: RegisterRow[];
+  /** `indicative` is only present while the policy block is still sample-based */
+  policy: { indicative?: true; openBreaches: number; hardBreaches: number; note: string; limits: Record<string, number> };
+  options: { currencies: string[]; investors: Array<{ id: string; name: string }> };
+}

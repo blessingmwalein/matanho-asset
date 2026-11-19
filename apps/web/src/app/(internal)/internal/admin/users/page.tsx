@@ -8,15 +8,16 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { KeyRound, Pencil, Plus, UserCheck, UserX } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
-import { createUserSchema, formatDateTime, ROLE_LABELS, type RoleKey } from '@nexus/shared';
-import { api, applyFieldErrors, type Paged } from '@/lib/api';
+import { formatDateTime, ROLE_LABELS, type RoleKey } from '@nexus/shared';
+import { api, type Paged } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useListState } from '@/lib/use-list-state';
 import { Button } from '@/components/ui/button';
+import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
+import { CreateUserDialog } from '@/components/features/admin/create-user-dialog';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
-import { PageHeader, Panel } from '@/components/nx/layout';
 import { SimpleStatus } from '@/components/nx/status';
 import { SelectField, TextField } from '@/components/form/fields';
 
@@ -29,45 +30,7 @@ interface UserRow {
   organisation: { id: string; name: string; type: string } | null;
   role: { id: string; key: string; name: string } | null;
 }
-interface Org { id: string; name: string; type: string }
 interface RoleRow { id: string; key: string; name: string; orgType: string }
-
-type CreateForm = z.infer<typeof createUserSchema>;
-
-function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const qc = useQueryClient();
-  const orgs = useQuery({ queryKey: ['admin-orgs'], queryFn: () => api<Org[]>('/admin/organisations'), enabled: open });
-  const roles = useQuery({ queryKey: ['admin-roles'], queryFn: () => api<RoleRow[]>('/admin/roles'), enabled: open });
-  const form = useForm<CreateForm>({ resolver: zodResolver(createUserSchema), defaultValues: { email: '', name: '', organisationId: '', roleKey: undefined, password: '' } });
-  const orgId = form.watch('organisationId');
-  const orgType = orgs.data?.find((o) => o.id === orgId)?.type;
-  const roleOptions = (roles.data ?? []).filter((r) => !orgType || r.orgType === orgType).map((r) => ({ value: r.key, label: r.name }));
-
-  const create = useMutation({
-    mutationFn: (v: CreateForm) => api('/admin/users', { method: 'POST', body: v }),
-    onSuccess: () => { toast.success('User created'); void qc.invalidateQueries({ queryKey: ['admin-users'] }); form.reset(); onOpenChange(false); },
-    onError: (e) => { if (!applyFieldErrors(e, form.setError)) toast.error((e as Error).message); },
-  });
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="Create user" description="Choose the organisation first; the available roles follow its type." size="md">
-        <FormProvider {...form}>
-          <form onSubmit={form.handleSubmit((v) => create.mutate(v))} className="grid gap-3.5">
-            <TextField<CreateForm> name="name" label="Full name" required />
-            <TextField<CreateForm> name="email" label="Email" type="email" required />
-            <SelectField<CreateForm> name="organisationId" label="Organisation" required options={(orgs.data ?? []).map((o) => ({ value: o.id, label: o.name }))} />
-            <SelectField<CreateForm> name="roleKey" label="Role" required options={roleOptions} placeholder={orgId ? 'Select role' : 'Choose an organisation first'} />
-            <TextField<CreateForm> name="password" label="Temporary password" type="password" required help="At least 10 characters. Share it securely; the user can be reset at any time." />
-            <DialogFooter>
-              <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-              <Button type="submit" variant="primary" loading={create.isPending}>Create user</Button>
-            </DialogFooter>
-          </form>
-        </FormProvider>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 const editSchema = z.object({ name: z.string().trim().min(2, 'Name is required'), roleKey: z.string().min(1) });
 type EditForm = z.infer<typeof editSchema>;
@@ -154,8 +117,8 @@ export default function UsersPage() {
 
   return (
     <>
-      <PageHeader eyebrow="Administration" title="Users" description="Create and manage user accounts across Matanho staff, investors, custodians and portfolio companies. Every change is audited." actions={<Button variant="primary" onClick={() => setCreateOpen(true)}><Plus /> Create user</Button>} />
-      <Panel>
+      <OsPageHeader eyebrow="User accounts · organisations · access status" title="Users" description="Create and manage user accounts across Matanho staff, investors, custodians and portfolio companies. Every change is audited." actions={<OsButton tone="primary" onClick={() => setCreateOpen(true)}><Plus /> Create user</OsButton>} />
+      <OsCard className="overflow-hidden">
         <FilterBar>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search name, email, organisation…" />
           <FilterSelect label="Portal" value={list.state.filters.orgType} onChange={(v) => list.setFilter('orgType', v)} options={[{ value: 'ASSET_MANAGER', label: 'Matanho staff' }, { value: 'INVESTOR', label: 'Investor' }, { value: 'CUSTODIAN', label: 'Custodian' }, { value: 'PORTFOLIO_COMPANY', label: 'Portfolio company' }]} />
@@ -180,7 +143,7 @@ export default function UsersPage() {
           ]}
           emptyTitle="No users match"
         />
-      </Panel>
+      </OsCard>
       <CreateUserDialog open={createOpen} onOpenChange={setCreateOpen} />
       <EditUserDialog user={editing} onClose={() => setEditing(null)} />
       <ResetPasswordDialog user={resetting} onClose={() => setResetting(null)} />

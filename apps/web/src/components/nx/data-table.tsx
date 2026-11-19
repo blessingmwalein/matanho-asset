@@ -182,7 +182,7 @@ export function DataTable<T>({
   return (
     <div className={cn('flex min-w-0 flex-col', className)}>
       <div className="nx-scroll min-w-0 overflow-auto" style={maxHeight ? { maxHeight } : undefined}>
-        <table className="w-full min-w-[640px] border-collapse text-[12.5px]">
+        <table data-nx-table className="w-full min-w-[640px] border-collapse text-[12.5px]">
           <thead className="sticky top-0 z-10 bg-surface-2">
             {table.getHeaderGroups().map((hg) => (
               <tr key={hg.id}>

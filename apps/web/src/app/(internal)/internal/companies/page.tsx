@@ -3,8 +3,7 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { FileCheck2 } from 'lucide-react';
-import { Button } from '@/components/ui/button';
-import { PageHeader, Panel } from '@/components/nx/layout';
+import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
 import { CompanyRegister, CompanySheet } from '@/components/features/company/company-register';
 import type { CompanyRow } from '@/components/features/company/internal-types';
 
@@ -12,21 +11,21 @@ export default function CompaniesPage() {
   const [open, setOpen] = React.useState<CompanyRow | null>(null);
   return (
     <div>
-      <PageHeader
-        eyebrow="Portfolio companies"
+      <OsPageHeader
+        eyebrow="Portfolio companies · reporting periods · pack progress"
         title="Company Register"
         description="Portfolio companies, their current reporting period and how far each monthly pack has progressed."
         actions={
-          <Button asChild variant="secondary">
+          <OsButton asChild>
             <Link href="/internal/companies/submissions">
               <FileCheck2 /> Reporting submissions
             </Link>
-          </Button>
+          </OsButton>
         }
       />
-      <Panel>
+      <OsCard className="overflow-hidden">
         <CompanyRegister onOpen={setOpen} activeId={open?.id} />
-      </Panel>
+      </OsCard>
       <CompanySheet company={open} onClose={() => setOpen(null)} />
     </div>
   );

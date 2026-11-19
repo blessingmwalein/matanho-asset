@@ -16,6 +16,29 @@ A deliberately narrowed, database-connected MVP for a stakeholder demonstration.
 | **Documents** | Shared service: real bytes + SHA-256 + versions, private storage (`local` / `s3` / `db` adapters), access-checked download, access audit |
 | **Reports** | Investor statement (generate → independent approval → publish), investor register, onboarding status, portfolio summary, holdings, custodian submissions, reconciliation exceptions, company reporting status; CSV export and printable view |
 
+## Investment OS workspace (UI clone) and indicative data
+
+The internal workspace was restyled to match a set of reference screenshots ("Investment OS"): light workspace sidebar, command-centre dashboard, and additional pages **Private Markets, Orders & Execution, Risk & Compliance, Performance, Investor Services, Reports & BI, Operations Control** (see `docs/UI_CLONE.md`). These pages mix **real data and labelled sample data**:
+
+- **Real (from the database):** AUM and portfolio values, NAV series and benchmark, holdings and allocation, cash, concentration, commitments / NAV / unfunded / IRR, capital calls, transactions, custodian submissions, reconciliation items and exceptions, applications, documents and statement workflow, notifications, roles / permissions / users, audit events.
+- **Indicative (sample, deterministic, shown with an "Indicative" tag):** one-day VaR and stress outputs, factor scores and heatmaps, liquidity-horizon forecasts, Brinson attribution and return bridge, OHLC candles and indicators, settlement exposure, workload by hour, corporate actions, forward private-market pacing, additional sample private vehicles. (Phase 3 is replacing these wave by wave; see the table below for what is already real.)
+- **Still not built (engines):** an official performance (TWR) engine, NAV and accounting. Nothing on these pages is an official return.
+
+### Phase 3: sample data replaced by real backend modules
+See `docs/PHASE3_WAVE_A.md` and `docs/ADDING_A_MODULE.md`. Status by wave:
+
+| Wave | Area | Status |
+|---|---|---|
+| A | **Limits:** versioned limit book (draft → submit → independent approval → active → retired), live evaluation against real holdings, pre-trade check; replaces the hard-coded policy constants on the dashboard, portfolios, risk and private-markets pages | **Real** |
+| A | **Settings:** audited system settings (presentation FX, market hours, session length, maker-checker switches, risk parameters), editable in Admin → Settings | **Real** |
+| A | **Maker-checker enforced by the API:** report approval, limit approval, optional onboarding approval (reviewer ≠ approver); session length applies at sign-in. Order approval and performance-lock switches exist but take effect when those modules ship | **Real** (partial) |
+| A | **Saved views, saved scenarios, price alerts** moved from browser storage to per-user records (price alerts raise a notification) | **Real** |
+| B | Market data (price history, CSV import, revalue), real VaR / expected shortfall, orders with approvals and manual fills, stress runs | In progress |
+| C | Liquidity forecast and funding sources, private funds as records, performance engine and official-return lock | Planned |
+| D | Operations tasks, settlements, corporate actions, compliance cases, two-way service desk, signatures, report schedules | Planned |
+
+Notes: house limits are measured per portfolio, except the liquidity-cover floor and the illiquid ceiling (firm-wide; illiquid includes private-fund NAV). The seeded thresholds are demo calibrations, editable in the limit book. Maker-checker for bank-detail dual verification and MFA remain "Not enforced in the MVP".
+
 ## Key definitions
 
 - **Portfolio value** = sum of holdings market value across portfolios. **AUM** = portfolio value + private-fund NAV (from commitments).

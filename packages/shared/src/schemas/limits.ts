@@ -1,0 +1,116 @@
+import { z } from 'zod';
+import {
+  ALERT_DIRECTIONS,
+  ASSET_CLASSES,
+  LIMIT_ACTIONS,
+  LIMIT_METRICS,
+  LIMIT_METRIC_UNITS,
+  LIMIT_SCOPES,
+  SAVED_ITEM_KINDS,
+  type LimitMetric,
+  type LimitState,
+  type TradeOutcome,
+} from '../enums';
+
+const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date');
+
+/** Threshold sanity per metric: exposure limits are percentages (0–100], liquidity cover is a multiple (> 0). */
+function thresholdError(metric: LimitMetric, threshold: number): string | null {
+  if (LIMIT_METRIC_UNITS[metric] === '%') return threshold > 0 && threshold <= 100 ? null : 'Enter a percentage between 0 and 100';
+  return threshold > 0 && threshold <= 20 ? null : 'Enter a cover multiple between 0 and 20';
+}
+
+const limitFields = {
+  name: z.string().trim().min(2, 'Name is required').max(80),
+  scope: z.enum(LIMIT_SCOPES).default('HOUSE'),
+  portfolioId: z.string().optional(),
+  metric: z.enum(LIMIT_METRICS, { error: 'Select a metric' }),
+  assetClass: z.enum(ASSET_CLASSES).optional(),
+  threshold: z.number({ error: 'Enter a threshold' }),
+  warnFraction: z.number().min(0.5, 'Between 50% and 99%').max(0.99, 'Between 50% and 99%').default(0.85),
+  action: z.enum(LIMIT_ACTIONS).default('WARN'),
+  effectiveFrom: isoDate,
+  note: z.string().trim().max(500).optional(),
+};
+
+export const createLimitSchema = z.object(limitFields).superRefine((v, ctx) => {
+  if (v.scope === 'PORTFOLIO' && !v.portfolioId) ctx.addIssue({ code: 'custom', path: ['portfolioId'], message: 'Select the portfolio this limit applies to' });
+  if (v.scope === 'HOUSE' && v.portfolioId) ctx.addIssue({ code: 'custom', path: ['portfolioId'], message: 'House limits do not belong to one portfolio' });
+  if (v.metric === 'ASSET_CLASS_MAX' && !v.assetClass) ctx.addIssue({ code: 'custom', path: ['assetClass'], message: 'Select the asset class' });
+  if (v.metric !== 'ASSET_CLASS_MAX' && v.assetClass) ctx.addIssue({ code: 'custom', path: ['assetClass'], message: 'Asset class only applies to the asset-class limit' });
+  const err = thresholdError(v.metric, v.threshold);
+  if (err) ctx.addIssue({ code: 'custom', path: ['threshold'], message: err });
+});
+export type CreateLimitInput = z.infer<typeof createLimitSchema>;
+
+/** Editing a DRAFT limit: scope / metric / asset class are fixed once created. */
+export const updateLimitSchema = z.object({
+  name: limitFields.name.optional(),
+  threshold: z.number().optional(),
+  warnFraction: limitFields.warnFraction.optional(),
+  action: z.enum(LIMIT_ACTIONS).optional(),
+  effectiveFrom: isoDate.optional(),
+  note: limitFields.note,
+});
+export type UpdateLimitInput = z.infer<typeof updateLimitSchema>;
+
+export const limitDecisionSchema = z.object({ note: z.string().trim().max(500).optional() });
+export const retireLimitSchema = z.object({ reason: z.string().trim().min(3, 'A reason is required').max(500) });
+
+/** One evaluated limit as returned by GET /limits/evaluate. */
+export interface LimitEvaluation {
+  limitId: string;
+  ref: string;
+  name: string;
+  scope: 'HOUSE' | 'PORTFOLIO';
+  portfolioId: string | null;
+  portfolioName: string | null;
+  metric: LimitMetric;
+  assetClass: string | null;
+  unit: '%' | '×';
+  threshold: number;
+  warnFraction: number;
+  action: 'WARN' | 'APPROVAL' | 'BLOCK';
+  current: number;
+  /** MAX metrics: threshold − current; MIN metrics: current − threshold (negative = breached) */
+  headroom: number;
+  /** current as a share of the threshold (MAX) or threshold as a share of current (MIN), 0–100+ */
+  usedPct: number;
+  state: LimitState;
+  /** for SINGLE_ISSUER: the issuer driving the number */
+  driver?: string | null;
+}
+
+/** One limit re-evaluated AFTER a proposed trade (POST /limits/pre-trade; stored on orders as `limitChecks`). */
+export interface PreTradeCheck extends LimitEvaluation {
+  before: number;
+  after: number;
+  /** true when this trade moves the metric in the unfavourable direction */
+  worsened: boolean;
+  /** true when this check triggers its action (post-trade breach that the trade made worse) */
+  triggered: boolean;
+}
+export interface PreTradeResult {
+  outcome: TradeOutcome;
+  blocked: boolean;
+  requiresApproval: boolean;
+  checks: PreTradeCheck[];
+  messages: string[];
+}
+
+// ── saved items & price alerts ───────────────────────────────────────────────
+export const saveItemSchema = z.object({
+  kind: z.enum(SAVED_ITEM_KINDS),
+  scope: z.string().trim().min(1).max(80),
+  name: z.string().trim().min(1, 'Name is required').max(80),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type SaveItemInput = z.infer<typeof saveItemSchema>;
+
+export const createPriceAlertSchema = z.object({
+  securityId: z.string().min(1, 'Select a security'),
+  direction: z.enum(ALERT_DIRECTIONS),
+  price: z.number({ error: 'Enter a price' }).positive('Price must be greater than zero'),
+  note: z.string().trim().max(200).optional(),
+});
+export type CreatePriceAlertInput = z.infer<typeof createPriceAlertSchema>;

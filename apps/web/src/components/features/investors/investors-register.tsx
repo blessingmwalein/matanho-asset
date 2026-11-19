@@ -9,15 +9,24 @@ import { api, type Paged } from '@/lib/api';
 import { useListState } from '@/lib/use-list-state';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { DataTable } from '@/components/nx/data-table';
-import { PageHeader, Panel } from '@/components/nx/layout';
+import { OsButton, OsCard, OsKpiCard, OsPageHeader } from '@/components/os/os-ui';
 import { KycStatus, SimpleStatus } from '@/components/nx/status';
 import { Button } from '@/components/ui/button';
 import type { InvestorRow } from './types';
 
 const COUNTRIES = ['Zimbabwe', 'South Africa', 'Zambia', 'Botswana', 'Mauritius', 'Kenya', 'United Kingdom', 'United States'];
 
+interface InvestorsSummary {
+  total: number;
+  active: number;
+  kycVerified: number;
+  kycAttention: number;
+  aum: string;
+}
+
 export function InvestorsRegister({ initialKyc }: { initialKyc?: string }) {
   const router = useRouter();
+  const summary = useQuery({ queryKey: ['investors', 'summary'], queryFn: () => api<InvestorsSummary>('/insights/service-desk/investors-summary'), staleTime: 30_000 });
   const list = useListState({ sort: 'createdAt', filters: { kycStatus: initialKyc } });
   const query = useQuery({
     queryKey: ['investors', list.params],
@@ -59,17 +68,19 @@ export function InvestorsRegister({ initialKyc }: { initialKyc?: string }) {
 
   return (
     <>
-      <PageHeader
-        eyebrow="Investors"
+      <OsPageHeader
+        eyebrow="Investor service · Investor register"
         title="Investor Register"
         description="Approved investor relationships with KYC status, mandates and relationship ownership."
-        actions={
-          <Button variant="secondary" onClick={() => router.push('/internal/onboarding')}>
-            Onboarding queue
-          </Button>
-        }
+        actions={<OsButton onClick={() => router.push('/internal/onboarding')}>Onboarding queue</OsButton>}
       />
-      <Panel>
+      <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
+        <OsKpiCard label="Investors" value={summary.data?.total ?? '—'} sub="Approved relationships" loading={summary.isLoading} />
+        <OsKpiCard label="Active" value={summary.data?.active ?? '—'} sub="Open for service" loading={summary.isLoading} />
+        <OsKpiCard label="KYC verified" value={summary.data?.kycVerified ?? '—'} sub="Evidence on file" loading={summary.isLoading} />
+        <OsKpiCard label="KYC attention" value={summary.data?.kycAttention ?? '—'} sub="Pending, expired or due ≤ 30 days" loading={summary.isLoading} tint="pink" href="/internal/investors?kycStatus=IN_REVIEW" />
+      </div>
+      <OsCard className="overflow-hidden">
         <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={list.reset}>Clear filters</Button> : undefined}>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search name, reference, email, country…" />
           <FilterSelect label="KYC" value={f.kycStatus} onChange={(v) => list.setFilter('kycStatus', v)} options={KYC_STATUSES.map((s) => ({ value: s, label: KYC_STATUS_LABELS[s] }))} />
@@ -93,7 +104,7 @@ export function InvestorsRegister({ initialKyc }: { initialKyc?: string }) {
           emptyTitle="No investors found"
           emptyDescription="No investors match the current search or filters. Approved onboarding applications appear here."
         />
-      </Panel>
+      </OsCard>
     </>
   );
 }

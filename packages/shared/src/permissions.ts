@@ -42,6 +42,26 @@ export const P = {
   ADMIN_SETTINGS: 'admin.settings',
   AUDIT_READ: 'audit.read',
 
+  // ── Phase 3 (real backend modules) ───────────────────────────────────────
+  LIMITS_READ: 'limits.read',
+  LIMITS_MANAGE: 'limits.manage', // draft / edit / submit limits
+  LIMITS_APPROVE: 'limits.approve', // approve / retire (approver must differ from the author)
+  ORDERS_READ: 'orders.read',
+  ORDERS_CREATE: 'orders.create', // create + submit orders (maker)
+  ORDERS_APPROVE: 'orders.approve', // approve / reject orders (checker; must differ from the maker)
+  ORDERS_EXECUTE: 'orders.execute', // record fills, cancel
+  MARKET_IMPORT: 'market.import', // import prices, revalue holdings
+  RISK_MANAGE: 'risk.manage', // save / delete shared stress scenarios, run stress
+  PERFORMANCE_LOCK: 'performance.lock', // prepare an official-return lock (maker)
+  PERFORMANCE_APPROVE: 'performance.approve', // approve a lock (checker)
+  OPERATIONS_READ: 'operations.read',
+  OPERATIONS_MANAGE: 'operations.manage', // tasks, settlements, corporate actions
+  CASES_READ: 'cases.read',
+  CASES_MANAGE: 'cases.manage', // compliance cases
+  SERVICEDESK_MANAGE: 'servicedesk.manage', // service requests, replies, signature requests
+  SCHEDULES_MANAGE: 'schedules.manage', // report schedules
+  PRIVATEMARKETS_MANAGE: 'privatemarkets.manage', // funds, cashflow forecast, funding sources
+
   PORTAL_INVESTOR: 'portal.investor',
   PORTAL_CUSTODIAN: 'portal.custodian',
   PORTAL_COMPANY: 'portal.company',
@@ -61,6 +81,32 @@ const STAFF_READ: Permission[] = [
   P.COMPANIES_READ,
   P.DOCUMENTS_READ,
   P.REPORTS_READ,
+  P.LIMITS_READ,
+  P.ORDERS_READ,
+  P.OPERATIONS_READ,
+  P.CASES_READ,
+];
+
+/** Permissions introduced in Phase 3. `npm run roles:sync` merges these into existing database roles. */
+export const PHASE3_PERMISSIONS: Permission[] = [
+  P.LIMITS_READ,
+  P.LIMITS_MANAGE,
+  P.LIMITS_APPROVE,
+  P.ORDERS_READ,
+  P.ORDERS_CREATE,
+  P.ORDERS_APPROVE,
+  P.ORDERS_EXECUTE,
+  P.MARKET_IMPORT,
+  P.RISK_MANAGE,
+  P.PERFORMANCE_LOCK,
+  P.PERFORMANCE_APPROVE,
+  P.OPERATIONS_READ,
+  P.OPERATIONS_MANAGE,
+  P.CASES_READ,
+  P.CASES_MANAGE,
+  P.SERVICEDESK_MANAGE,
+  P.SCHEDULES_MANAGE,
+  P.PRIVATEMARKETS_MANAGE,
 ];
 
 export interface RoleDefinition {
@@ -93,6 +139,14 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       P.DOCUMENTS_MANAGE,
       P.REPORTS_GENERATE,
       P.REPORTS_PUBLISH,
+      P.LIMITS_MANAGE,
+      P.ORDERS_CREATE,
+      P.ORDERS_EXECUTE,
+      P.RISK_MANAGE,
+      P.PERFORMANCE_LOCK,
+      P.PRIVATEMARKETS_MANAGE,
+      P.SERVICEDESK_MANAGE,
+      P.SCHEDULES_MANAGE,
     ],
   },
   {
@@ -107,6 +161,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       P.COMPANIES_REVIEW,
       P.DOCUMENTS_MANAGE,
       P.REPORTS_GENERATE,
+      P.ORDERS_EXECUTE,
+      P.MARKET_IMPORT,
+      P.OPERATIONS_MANAGE,
+      P.SERVICEDESK_MANAGE,
     ],
   },
   {
@@ -122,6 +180,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       P.REPORTS_APPROVE,
       P.REPORTS_PUBLISH,
       P.AUDIT_READ,
+      P.LIMITS_APPROVE,
+      P.ORDERS_APPROVE,
+      P.PERFORMANCE_APPROVE,
+      P.CASES_MANAGE,
     ],
   },
   {

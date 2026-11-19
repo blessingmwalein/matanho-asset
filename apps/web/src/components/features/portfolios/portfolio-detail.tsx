@@ -29,7 +29,8 @@ import { Button, IconButton } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/dialog';
 import { AllocationDonut, PerformanceChart } from '@/components/nx/charts';
 import { DataTable, type RowAction } from '@/components/nx/data-table';
-import { ErrorState, InfoList, InfoRow, KpiStrip, PageHeader, Panel, PanelBody, PanelHeader, PanelSkeleton } from '@/components/nx/layout';
+import { ErrorState, InfoList, InfoRow, KpiStrip, Panel, PanelBody, PanelHeader, PanelSkeleton } from '@/components/nx/layout';
+import { OsButton, OsPageHeader } from '@/components/os/os-ui';
 import { DocumentStatus, SimpleStatus, StatusIndicator, Tag, TransactionStatus } from '@/components/nx/status';
 import { DocumentPreviewSheet, type PreviewTarget } from '@/components/features/investors/document-preview-sheet';
 import { HoldingDialog } from './holding-dialog';
@@ -135,7 +136,7 @@ export function PortfolioDetailView() {
   if (query.isLoading) {
     return (
       <>
-        <PageHeader eyebrow="Portfolio" title="Loading…" />
+        <OsPageHeader eyebrow="Portfolio" title="Loading…" />
         <Panel>
           <PanelSkeleton rows={8} />
         </Panel>
@@ -206,12 +207,12 @@ export function PortfolioDetailView() {
 
   return (
     <>
-      <PageHeader
+      <OsPageHeader
         eyebrow={`Portfolio · ${p.ref}`}
         title={p.name}
         description={
           <>
-            <Link href={`/internal/investors/${p.investor.id}`} className="font-medium text-primary hover:underline">
+            <Link href={`/internal/investors/${p.investor.id}`} className="font-semibold text-[#245cff] hover:underline">
               {p.investor.legalName}
             </Link>
             {' · '}
@@ -219,18 +220,18 @@ export function PortfolioDetailView() {
             {p.benchmark ? ` · Benchmark: ${p.benchmark}` : ''}
           </>
         }
-        meta={<SimpleStatus value={p.status} />}
         actions={
           <>
+            <SimpleStatus value={p.status} />
             {canManageHoldings && (
-              <Button variant="secondary" onClick={() => setHoldingDialog({ open: true, holding: null })}>
+              <OsButton onClick={() => setHoldingDialog({ open: true, holding: null })}>
                 <Plus /> Add holding
-              </Button>
+              </OsButton>
             )}
             {canRecord && (
-              <Button variant="primary" onClick={() => setTxnOpen(true)} disabled={p.status !== 'ACTIVE'}>
+              <OsButton tone="primary" onClick={() => setTxnOpen(true)} disabled={p.status !== 'ACTIVE'}>
                 <ArrowLeftRight /> Record transaction
-              </Button>
+              </OsButton>
             )}
           </>
         }

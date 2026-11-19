@@ -7,3 +7,8 @@ export * from './schemas/investment';
 export * from './schemas/custodian';
 export * from './schemas/review';
 export * from './schemas/reporting-pack';
+export * from './schemas/limits';
+export * from './schemas/settings';
+export * from './schemas/market-orders';
+export * from './schemas/liquidity-performance';
+export * from './schemas/operations-service';

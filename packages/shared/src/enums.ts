@@ -328,12 +328,211 @@ export const QUESTION_STATUSES = def(['OPEN', 'ANSWERED', 'CLOSED'] as const);
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 
 // ── capital ─────────────────────────────────────────────────────────────────
-export const FUND_TYPES = def(['PRIVATE_EQUITY', 'PRIVATE_CREDIT'] as const);
+export const FUND_TYPES = def(['PRIVATE_EQUITY', 'PRIVATE_CREDIT', 'INFRASTRUCTURE', 'REAL_ESTATE', 'VENTURE', 'DIRECT_CREDIT', 'CO_INVESTMENT'] as const);
 export type FundType = (typeof FUND_TYPES)[number];
+export const FUND_TYPE_LABELS: Record<FundType, string> = {
+  PRIVATE_EQUITY: 'Private equity fund',
+  PRIVATE_CREDIT: 'Private credit fund',
+  INFRASTRUCTURE: 'Infrastructure',
+  REAL_ESTATE: 'Real estate',
+  VENTURE: 'Venture',
+  DIRECT_CREDIT: 'Direct credit',
+  CO_INVESTMENT: 'Co-investment',
+};
+/** How capital calls are spread over the drawdown period when a forecast is generated. */
+export const PACING_PROFILES = def(['FRONT', 'LINEAR', 'BACK'] as const);
+export type PacingProfile = (typeof PACING_PROFILES)[number];
+export const PACING_PROFILE_LABELS: Record<PacingProfile, string> = { FRONT: 'Front-loaded', LINEAR: 'Linear', BACK: 'Back-loaded' };
+
+// ── liquidity forecast and funding sources (Phase 3 · Wave C) ───────────────
+export const FORECAST_KINDS = def(['CALL', 'DISTRIBUTION', 'FEE', 'OTHER'] as const);
+export type ForecastKind = (typeof FORECAST_KINDS)[number];
+export const FORECAST_KIND_LABELS: Record<ForecastKind, string> = { CALL: 'Capital call', DISTRIBUTION: 'Distribution', FEE: 'Fee', OTHER: 'Other' };
+/** CALL / FEE / OTHER are outflows; DISTRIBUTION is an inflow. */
+export const FORECAST_INFLOW: Record<ForecastKind, boolean> = { CALL: false, DISTRIBUTION: true, FEE: false, OTHER: false };
+
+export const FORECAST_SCENARIOS = def(['BASE', 'DOWNSIDE', 'UPSIDE'] as const);
+export type ForecastScenario = (typeof FORECAST_SCENARIOS)[number];
+export const FORECAST_SCENARIO_LABELS: Record<ForecastScenario, string> = { BASE: 'Base', DOWNSIDE: 'Downside', UPSIDE: 'Upside' };
+
+export const FORECAST_STATUSES = def(['FORECAST', 'ISSUED', 'REALISED', 'CANCELLED'] as const);
+export type ForecastStatus = (typeof FORECAST_STATUSES)[number];
+export const FORECAST_STATUS_LABELS: Record<ForecastStatus, string> = { FORECAST: 'Forecast', ISSUED: 'Issued', REALISED: 'Realised', CANCELLED: 'Cancelled' };
+
+export const LIQUIDITY_SOURCE_KINDS = def(['CASH', 'TBILL_MMF', 'COMMITTED_LINE', 'RESERVED'] as const);
+export type LiquiditySourceKind = (typeof LIQUIDITY_SOURCE_KINDS)[number];
+export const LIQUIDITY_SOURCE_LABELS: Record<LiquiditySourceKind, string> = {
+  CASH: 'Cash',
+  TBILL_MMF: 'T-bills / money-market',
+  COMMITTED_LINE: 'Committed credit line',
+  RESERVED: 'Reserved (held back)',
+};
+
+// ── performance lock (Phase 3 · Wave C) ─────────────────────────────────────
+export const LOCK_STATUSES = def(['PENDING_APPROVAL', 'LOCKED', 'REJECTED', 'SUPERSEDED'] as const);
+export type LockStatus = (typeof LOCK_STATUSES)[number];
+export const LOCK_STATUS_LABELS: Record<LockStatus, string> = { PENDING_APPROVAL: 'Pending approval', LOCKED: 'Locked', REJECTED: 'Returned', SUPERSEDED: 'Superseded' };
+export const LOCK_STATUS_TONES: Record<LockStatus, Tone> = { PENDING_APPROVAL: 'warning', LOCKED: 'success', REJECTED: 'danger', SUPERSEDED: 'neutral' };
 export const CAPITAL_EVENT_KINDS = def(['CALL', 'DISTRIBUTION'] as const);
 export type CapitalEventKind = (typeof CAPITAL_EVENT_KINDS)[number];
 export const CAPITAL_EVENT_STATUSES = def(['ISSUED', 'FUNDED', 'PAID', 'OVERDUE', 'CANCELLED'] as const);
 export type CapitalEventStatus = (typeof CAPITAL_EVENT_STATUSES)[number];
+
+// ── limits & saved items (Phase 3, group A) ─────────────────────────────────
+export const LIMIT_SCOPES = def(['HOUSE', 'PORTFOLIO'] as const);
+export type LimitScope = (typeof LIMIT_SCOPES)[number];
+
+export const LIMIT_METRICS = def(['SINGLE_ISSUER', 'ASSET_CLASS_MAX', 'USD_EXPOSURE', 'ILLIQUID', 'LIQUIDITY_COVER_MIN'] as const);
+export type LimitMetric = (typeof LIMIT_METRICS)[number];
+export const LIMIT_METRIC_LABELS: Record<LimitMetric, string> = {
+  SINGLE_ISSUER: 'Single issuer',
+  ASSET_CLASS_MAX: 'Asset class maximum',
+  USD_EXPOSURE: 'USD exposure',
+  ILLIQUID: 'Illiquid assets',
+  LIQUIDITY_COVER_MIN: 'Liquidity cover (minimum)',
+};
+/** '%' for exposure limits (threshold 10 = 10%), '×' for the liquidity cover multiple. */
+export const LIMIT_METRIC_UNITS: Record<LimitMetric, '%' | '×'> = {
+  SINGLE_ISSUER: '%',
+  ASSET_CLASS_MAX: '%',
+  USD_EXPOSURE: '%',
+  ILLIQUID: '%',
+  LIQUIDITY_COVER_MIN: '×',
+};
+/** Whether the metric is breached when current is ABOVE the threshold (max) or BELOW it (min). */
+export const LIMIT_METRIC_DIRECTION: Record<LimitMetric, 'MAX' | 'MIN'> = {
+  SINGLE_ISSUER: 'MAX',
+  ASSET_CLASS_MAX: 'MAX',
+  USD_EXPOSURE: 'MAX',
+  ILLIQUID: 'MAX',
+  LIQUIDITY_COVER_MIN: 'MIN',
+};
+
+export const LIMIT_ACTIONS = def(['WARN', 'APPROVAL', 'BLOCK'] as const);
+export type LimitAction = (typeof LIMIT_ACTIONS)[number];
+export const LIMIT_ACTION_LABELS: Record<LimitAction, string> = { WARN: 'Warn', APPROVAL: 'Approval', BLOCK: 'Block' };
+
+export const LIMIT_STATUSES = def(['DRAFT', 'PENDING_APPROVAL', 'ACTIVE', 'RETIRED'] as const);
+export type LimitStatus = (typeof LIMIT_STATUSES)[number];
+export const LIMIT_STATUS_LABELS: Record<LimitStatus, string> = { DRAFT: 'Draft', PENDING_APPROVAL: 'Pending approval', ACTIVE: 'Active', RETIRED: 'Retired' };
+export const LIMIT_STATUS_TONES: Record<LimitStatus, Tone> = { DRAFT: 'neutral', PENDING_APPROVAL: 'warning', ACTIVE: 'success', RETIRED: 'neutral' };
+
+/** Evaluation state of a limit against current exposure. */
+export const LIMIT_STATES = def(['within', 'amber', 'breach'] as const);
+export type LimitState = (typeof LIMIT_STATES)[number];
+
+export const SAVED_ITEM_KINDS = def(['VIEW', 'SCENARIO'] as const);
+export type SavedItemKind = (typeof SAVED_ITEM_KINDS)[number];
+
+export const ALERT_DIRECTIONS = def(['ABOVE', 'BELOW'] as const);
+export type AlertDirection = (typeof ALERT_DIRECTIONS)[number];
+export const ALERT_STATUSES = def(['ACTIVE', 'TRIGGERED', 'CANCELLED'] as const);
+export type AlertStatus = (typeof ALERT_STATUSES)[number];
+
+// ── orders (Phase 3 · Wave B) ───────────────────────────────────────────────
+export const ORDER_TYPES = def(['MARKET', 'LIMIT'] as const);
+export type OrderType = (typeof ORDER_TYPES)[number];
+export const ORDER_TYPE_LABELS: Record<OrderType, string> = { MARKET: 'Market', LIMIT: 'Limit' };
+
+export const ORDER_TIFS = def(['DAY', 'GTC'] as const);
+export type OrderTif = (typeof ORDER_TIFS)[number];
+export const ORDER_TIF_LABELS: Record<OrderTif, string> = { DAY: 'Day', GTC: 'Good till cancelled' };
+
+export const ORDER_STATUSES = def(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIALLY_FILLED', 'FILLED', 'REJECTED', 'CANCELLED'] as const);
+export type OrderStatus = (typeof ORDER_STATUSES)[number];
+export const ORDER_STATUS_LABELS: Record<OrderStatus, string> = {
+  DRAFT: 'Draft',
+  PENDING_APPROVAL: 'Pending approval',
+  APPROVED: 'Approved',
+  PARTIALLY_FILLED: 'Partially filled',
+  FILLED: 'Filled',
+  REJECTED: 'Rejected',
+  CANCELLED: 'Cancelled',
+};
+export const ORDER_STATUS_TONES: Record<OrderStatus, Tone> = {
+  DRAFT: 'neutral',
+  PENDING_APPROVAL: 'warning',
+  APPROVED: 'info',
+  PARTIALLY_FILLED: 'info',
+  FILLED: 'success',
+  REJECTED: 'danger',
+  CANCELLED: 'neutral',
+};
+/** Orders in these states can still be acted on (approve / fill / cancel). */
+export const ORDER_OPEN_STATUSES: OrderStatus[] = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PARTIALLY_FILLED'];
+
+/** Outcome of the pre-trade limit check, worst first. */
+export const TRADE_OUTCOMES = def(['BLOCK', 'APPROVAL', 'WARN', 'OK'] as const);
+export type TradeOutcome = (typeof TRADE_OUTCOMES)[number];
+
+// ── operations, compliance, service desk (Phase 3 · Wave D) ─────────────────
+export const OPS_PRIORITIES = def(['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const);
+export type OpsPriority = (typeof OPS_PRIORITIES)[number];
+export const OPS_PRIORITY_LABELS: Record<OpsPriority, string> = { LOW: 'Low', NORMAL: 'Normal', HIGH: 'High', URGENT: 'Urgent' };
+export const OPS_PRIORITY_TONES: Record<OpsPriority, Tone> = { LOW: 'neutral', NORMAL: 'info', HIGH: 'warning', URGENT: 'danger' };
+
+export const OPS_CATEGORIES = def(['RECONCILIATION', 'SETTLEMENT', 'CORPORATE_ACTION', 'CAPITAL_CALL', 'REPORTING', 'KYC', 'ACCOUNTING', 'OTHER'] as const);
+export type OpsCategory = (typeof OPS_CATEGORIES)[number];
+export const OPS_CATEGORY_LABELS: Record<OpsCategory, string> = {
+  RECONCILIATION: 'Reconciliation',
+  SETTLEMENT: 'Settlement',
+  CORPORATE_ACTION: 'Corporate action',
+  CAPITAL_CALL: 'Capital call',
+  REPORTING: 'Reporting',
+  KYC: 'KYC',
+  ACCOUNTING: 'Accounting',
+  OTHER: 'Other',
+};
+
+export const OPS_TASK_STATUSES = def(['OPEN', 'IN_PROGRESS', 'BLOCKED', 'DONE', 'CANCELLED'] as const);
+export type OpsTaskStatus = (typeof OPS_TASK_STATUSES)[number];
+export const OPS_TASK_STATUS_LABELS: Record<OpsTaskStatus, string> = { OPEN: 'Open', IN_PROGRESS: 'In progress', BLOCKED: 'Blocked', DONE: 'Done', CANCELLED: 'Cancelled' };
+export const OPS_TASK_STATUS_TONES: Record<OpsTaskStatus, Tone> = { OPEN: 'info', IN_PROGRESS: 'info', BLOCKED: 'danger', DONE: 'success', CANCELLED: 'neutral' };
+
+export const SETTLEMENT_STATUSES = def(['PENDING', 'INSTRUCTED', 'SETTLED', 'FAILED'] as const);
+export type SettlementStatus = (typeof SETTLEMENT_STATUSES)[number];
+export const SETTLEMENT_STATUS_LABELS: Record<SettlementStatus, string> = { PENDING: 'Pending', INSTRUCTED: 'Instructed', SETTLED: 'Settled', FAILED: 'Failed' };
+export const SETTLEMENT_STATUS_TONES: Record<SettlementStatus, Tone> = { PENDING: 'warning', INSTRUCTED: 'info', SETTLED: 'success', FAILED: 'danger' };
+
+export const CORPORATE_ACTION_TYPES = def(['DIVIDEND', 'SPLIT', 'RIGHTS', 'MERGER', 'OTHER'] as const);
+export type CorporateActionType = (typeof CORPORATE_ACTION_TYPES)[number];
+export const CORPORATE_ACTION_TYPE_LABELS: Record<CorporateActionType, string> = { DIVIDEND: 'Dividend', SPLIT: 'Split', RIGHTS: 'Rights issue', MERGER: 'Merger', OTHER: 'Other' };
+/** Only dividends can be processed automatically (cash to portfolios); other types are tracked only. */
+export const CORPORATE_ACTION_PROCESSABLE: CorporateActionType[] = ['DIVIDEND'];
+export const CORPORATE_ACTION_STATUSES = def(['ANNOUNCED', 'PROCESSED', 'CANCELLED'] as const);
+export type CorporateActionStatus = (typeof CORPORATE_ACTION_STATUSES)[number];
+export const CORPORATE_ACTION_STATUS_LABELS: Record<CorporateActionStatus, string> = { ANNOUNCED: 'Announced', PROCESSED: 'Processed', CANCELLED: 'Cancelled' };
+export const ENTITLEMENT_STATUSES = def(['PENDING', 'PAID', 'CANCELLED'] as const);
+export type EntitlementStatus = (typeof ENTITLEMENT_STATUSES)[number];
+
+export const CASE_TYPES = def(['LIMIT_BREACH', 'KYC_EXPIRY', 'AML_ALERT', 'COMPLAINT', 'OTHER'] as const);
+export type CaseType = (typeof CASE_TYPES)[number];
+export const CASE_TYPE_LABELS: Record<CaseType, string> = { LIMIT_BREACH: 'Limit breach', KYC_EXPIRY: 'KYC expiry', AML_ALERT: 'AML alert', COMPLAINT: 'Complaint', OTHER: 'Other' };
+export const CASE_SEVERITIES = def(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'] as const);
+export type CaseSeverity = (typeof CASE_SEVERITIES)[number];
+export const CASE_SEVERITY_LABELS: Record<CaseSeverity, string> = { LOW: 'Low', MEDIUM: 'Medium', HIGH: 'High', CRITICAL: 'Critical' };
+export const CASE_SEVERITY_TONES: Record<CaseSeverity, Tone> = { LOW: 'neutral', MEDIUM: 'info', HIGH: 'warning', CRITICAL: 'danger' };
+export const CASE_STATUSES = def(['OPEN', 'IN_REVIEW', 'ESCALATED', 'CLOSED'] as const);
+export type CaseStatus = (typeof CASE_STATUSES)[number];
+export const CASE_STATUS_LABELS: Record<CaseStatus, string> = { OPEN: 'Open', IN_REVIEW: 'In review', ESCALATED: 'Escalated', CLOSED: 'Closed' };
+export const CASE_STATUS_TONES: Record<CaseStatus, Tone> = { OPEN: 'info', IN_REVIEW: 'info', ESCALATED: 'danger', CLOSED: 'neutral' };
+
+export const SERVICE_REQUEST_STATUSES = def(['OPEN', 'IN_PROGRESS', 'WAITING_CLIENT', 'RESOLVED', 'CLOSED'] as const);
+export type ServiceRequestStatus = (typeof SERVICE_REQUEST_STATUSES)[number];
+export const SERVICE_REQUEST_STATUS_LABELS: Record<ServiceRequestStatus, string> = { OPEN: 'Open', IN_PROGRESS: 'In progress', WAITING_CLIENT: 'Waiting for client', RESOLVED: 'Resolved', CLOSED: 'Closed' };
+export const SERVICE_REQUEST_STATUS_TONES: Record<ServiceRequestStatus, Tone> = { OPEN: 'info', IN_PROGRESS: 'info', WAITING_CLIENT: 'warning', RESOLVED: 'success', CLOSED: 'neutral' };
+export const SERVICE_REQUEST_CATEGORIES = def(['General', 'Statement or report', 'Capital call', 'Account details', 'Documents', 'Other'] as const);
+
+export const SIGNATURE_STATUSES = def(['PENDING', 'SIGNED', 'DECLINED', 'EXPIRED', 'CANCELLED'] as const);
+export type SignatureStatus = (typeof SIGNATURE_STATUSES)[number];
+export const SIGNATURE_STATUS_LABELS: Record<SignatureStatus, string> = { PENDING: 'Awaiting signature', SIGNED: 'Signed', DECLINED: 'Declined', EXPIRED: 'Expired', CANCELLED: 'Cancelled' };
+export const SIGNATURE_STATUS_TONES: Record<SignatureStatus, Tone> = { PENDING: 'warning', SIGNED: 'success', DECLINED: 'danger', EXPIRED: 'neutral', CANCELLED: 'neutral' };
+
+export const SCHEDULE_FREQUENCIES = def(['WEEKLY', 'MONTHLY', 'QUARTERLY'] as const);
+export type ScheduleFrequency = (typeof SCHEDULE_FREQUENCIES)[number];
+export const SCHEDULE_FREQUENCY_LABELS: Record<ScheduleFrequency, string> = { WEEKLY: 'Weekly', MONTHLY: 'Monthly', QUARTERLY: 'Quarterly' };
+export const REPORT_RUN_STATUSES = def(['SUCCEEDED', 'FAILED', 'SKIPPED'] as const);
+export type ReportRunStatus = (typeof REPORT_RUN_STATUSES)[number];
 
 // ── currencies ──────────────────────────────────────────────────────────────
 export const CURRENCIES = def(['USD', 'ZWG', 'ZAR', 'GBP', 'EUR'] as const);

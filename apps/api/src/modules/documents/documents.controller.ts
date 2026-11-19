@@ -24,6 +24,7 @@ import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ApiListQuery, ZodPipe } from '../../common/zod/zod.pipe';
 import { NotificationsService } from '../notifications/notifications.service';
+import { SettingsService } from '../settings/settings.service';
 import { DocumentsService } from './documents.service';
 
 const listSchema = listQuerySchema.extend({
@@ -53,6 +54,7 @@ export class DocumentsController {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly settings: SettingsService,
   ) {}
 
   @Get()
@@ -130,7 +132,7 @@ export class DocumentsController {
 
   /**
    * Maker–checker (UAT RPT-004 / IAM-004): the approver must be a different user than the
-   * document's creator. Publication is only possible after approval.
+   * document's creator while `policy.makerChecker.reports` is on (Admin → Settings). Publication is only possible after approval.
    */
   @Post(':id/approve')
   @Perms(P.REPORTS_APPROVE)
@@ -138,7 +140,7 @@ export class DocumentsController {
     const doc = await this.prisma.document.findUnique({ where: { id } });
     if (!doc) throw new BadRequestException('Document not found');
     if (doc.status !== 'DRAFT' && doc.status !== 'UNDER_REVIEW') throw new ConflictException(`Only draft documents can be approved (current status: ${doc.status})`);
-    if (doc.createdById && doc.createdById === ctx.userId) {
+    if (doc.createdById && doc.createdById === ctx.userId && (await this.settings.makerChecker('reports'))) {
       throw new ForbiddenException('Independent approval required: you generated this document and cannot approve it.');
     }
     const updated = await this.prisma.document.update({ where: { id }, data: { status: 'APPROVED', approvedById: ctx.userId, approvedAt: new Date() } });

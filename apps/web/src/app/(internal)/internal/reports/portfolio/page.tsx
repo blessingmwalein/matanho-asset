@@ -2,7 +2,8 @@
 
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/lib/api';
-import { PageHeader, PanelSkeleton } from '@/components/nx/layout';
+import { PanelSkeleton } from '@/components/nx/layout';
+import { OsPageHeader } from '@/components/os/os-ui';
 import { ReportRunner, type ReportCatalogueItem } from '@/components/features/reports/report-runner';
 
 export default function PortfolioReportsPage() {
@@ -10,8 +11,8 @@ export default function PortfolioReportsPage() {
   const reports = (catalogue.data ?? []).filter((r) => r.group === 'portfolio');
   return (
     <>
-      <PageHeader
-        eyebrow="Reports"
+      <OsPageHeader
+        eyebrow="Reports · Portfolio reports"
         title="Portfolio Reports"
         description="Portfolio, holdings, custodian and reporting-status reports generated from live records. Export operational registers to CSV or open a printable view."
       />

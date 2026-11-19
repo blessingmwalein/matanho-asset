@@ -18,12 +18,12 @@ export function Monogram({ className, tone = 'light' }: { className?: string; to
   );
 }
 
-export function Wordmark({ className, inverted, subtitle }: { className?: string; inverted?: boolean; subtitle?: string }) {
+export function Wordmark({ className, inverted, subtitle, large }: { className?: string; inverted?: boolean; subtitle?: string; large?: boolean }) {
   return (
     <span className={cn('inline-flex items-center gap-2.5', className)}>
-      <Monogram className="size-7" />
+      {!large && <Monogram className="size-7" />}
       <span className="leading-none">
-        <span className={cn('block text-[19px] font-extrabold tracking-[-0.055em]', inverted ? 'text-white' : 'text-foreground')}>matanho</span>
+        <span className={cn('block font-extrabold tracking-[-0.055em]', large ? 'text-[32px] text-[#1b2f5e]' : 'text-[19px]', !large && (inverted ? 'text-white' : 'text-foreground'))}>matanho</span>
         {subtitle && (
           <span className={cn('mt-1 block text-[9px] font-bold uppercase tracking-[0.14em]', inverted ? 'text-nav-muted' : 'text-ink-3')}>{subtitle}</span>
         )}

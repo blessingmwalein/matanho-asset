@@ -8,7 +8,10 @@ import { ApiListQuery, ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
 import { ReconciliationEngine } from './reconciliation.engine';
 import { ReconciliationService, type ItemListQuery } from './reconciliation.service';
 
+const queryCounterpartySchema = z.object({ message: z.string().trim().min(5, 'Write the question for the counterparty (at least 5 characters)').max(1000) });
+
 const itemListSchema = listQuerySchema.extend({
+  bucket: z.enum(['open', 'action', 'waiting', 'resolved', 'matched']).optional(),
   status: z.enum(RECON_STATUSES).optional(),
   kind: z.enum(RECON_ITEM_KINDS).optional(),
   portfolioId: z.string().optional(),
@@ -28,6 +31,13 @@ export class ReconciliationController {
   @Perms(P.RECON_READ)
   summary() {
     return this.svc.summary();
+  }
+
+  /** Custodian feeds: latest submission and how many current records still wait for matching. */
+  @Get('source-health')
+  @Perms(P.RECON_READ)
+  sourceHealth() {
+    return this.svc.sourceHealth();
   }
 
   @Get('items')
@@ -56,6 +66,14 @@ export class ReconciliationController {
   @ApiZodBody(resolveExceptionSchema)
   resolve(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(resolveExceptionSchema)) body: z.infer<typeof resolveExceptionSchema>) {
     return this.svc.resolveException(ctx, id, body.note);
+  }
+
+  /** Raises a question with the custodian that holds the account: a notification to that organisation plus an audit event. */
+  @Post('items/:id/query-counterparty')
+  @Perms(P.RECON_RESOLVE)
+  @ApiZodBody(queryCounterpartySchema)
+  queryCounterparty(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(queryCounterpartySchema)) body: z.infer<typeof queryCounterpartySchema>) {
+    return this.svc.queryCounterparty(ctx, id, body.message);
   }
 
   @Post('items/:id/notes')

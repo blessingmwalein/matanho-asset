@@ -42,7 +42,7 @@ export function PageHeader({
 /* ── Panels ─────────────────────────────────────────────────────────────────── */
 export function Panel({ className, children, ...props }: React.ComponentProps<'section'>) {
   return (
-    <section className={cn('min-w-0 overflow-hidden rounded-lg border border-border bg-surface', className)} {...props}>
+    <section className={cn('min-w-0 overflow-hidden rounded-lg border border-border bg-surface shadow-[var(--shadow-card)]', className)} {...props}>
       {children}
     </section>
   );
@@ -141,7 +141,7 @@ export function KpiStrip({ items, className, columns }: { items: MetricProps[]; 
   const cols = columns ?? items.length;
   return (
     <div
-      className={cn('grid overflow-hidden rounded-lg border border-border bg-surface', className)}
+      className={cn('grid overflow-hidden rounded-lg border border-border bg-surface shadow-[var(--shadow-card)]', className)}
       style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${cols > 4 ? 150 : 190}px, 1fr))` }}
     >
       {items.map((m, i) => {

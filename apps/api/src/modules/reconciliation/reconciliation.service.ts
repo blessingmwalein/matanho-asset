@@ -1,13 +1,18 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RECON_STATUS_LABELS, RECON_STATUS_TONES, type ListQuery, type ReconItemKind, type ReconStatus } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
-import { dateOnly, toISODate } from '../../common/decimal';
+import { D, dateOnly, marketValue, toISODate } from '../../common/decimal';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { NotificationsService } from '../notifications/notifications.service';
+
+/** Work-queue buckets: open = needs a person (any kind); action = a true break; waiting = internal trade with no counterparty record yet. */
+export type ItemBucket = 'open' | 'action' | 'waiting' | 'resolved' | 'matched';
 
 export interface ItemListQuery extends ListQuery {
+  bucket?: ItemBucket;
   status?: ReconStatus;
   kind?: ReconItemKind;
   portfolioId?: string;
@@ -19,6 +24,44 @@ export interface ItemListQuery extends ListQuery {
 const LIVE_ITEM: Prisma.ReconciliationItemWhereInput = {
   AND: [{ OR: [{ executionId: null }, { execution: { isCurrent: true } }] }, { OR: [{ dayEndId: null }, { dayEnd: { isCurrent: true } }] }],
 };
+
+const OPEN_STATUSES: ReconStatus[] = ['DIFFERENCE', 'UNMATCHED', 'PENDING_REVIEW'];
+
+function bucketWhere(b: ItemBucket): Prisma.ReconciliationItemWhereInput {
+  switch (b) {
+    case 'open':
+      return { status: { in: OPEN_STATUSES } };
+    case 'action':
+      return { status: { in: OPEN_STATUSES }, kind: { not: 'INTERNAL_ORPHAN' } };
+    case 'waiting':
+      return { status: { in: OPEN_STATUSES }, kind: 'INTERNAL_ORPHAN' };
+    case 'resolved':
+      return { status: 'RESOLVED' };
+    case 'matched':
+      return { status: 'MATCHED' };
+  }
+}
+
+interface StoredDiff {
+  field: string;
+  label: string;
+  custodian: string | null;
+  internal: string | null;
+  differs: boolean;
+}
+
+/** The first differing numeric field as a signed Decimal string (custodian minus internal). Used for the headline difference. */
+function primaryDifference(differences: Prisma.JsonValue | null | undefined): { field: string; label: string; custodian: string; internal: string; delta: string } | null {
+  if (!Array.isArray(differences)) return null;
+  for (const raw of differences as unknown as StoredDiff[]) {
+    if (!raw?.differs || raw.custodian == null || raw.internal == null) continue;
+    const c = String(raw.custodian).replace(/,/g, '');
+    const i = String(raw.internal).replace(/,/g, '');
+    if (!/^-?\d+(\.\d+)?$/.test(c) || !/^-?\d+(\.\d+)?$/.test(i)) continue;
+    return { field: raw.field, label: raw.label, custodian: c, internal: i, delta: D(c).minus(D(i)).toFixed() };
+  }
+  return null;
+}
 
 const LIST_INCLUDE = {
   batch: { select: { id: true, ref: true, businessDate: true } },
@@ -50,6 +93,8 @@ function mapRow(i: ListRow) {
     custodian: sub?.custodianAccount.custodianOrg.name ?? null,
     accountNumber: sub?.custodianAccount.accountNumber ?? null,
     transactionRef: i.transaction?.ref ?? null,
+    amount: i.quantity && i.price ? marketValue(i.quantity, i.price).toFixed(2) : null,
+    difference: primaryDifference(i.differences),
     exceptionCount: i.exceptions.length,
     openExceptions: open.length,
     openExceptionTypes: [...new Set(open.map((e) => e.type))],
@@ -67,6 +112,7 @@ const TIMELINE_TITLES: Record<string, { title: string; tone: 'neutral' | 'info' 
   RECON_EXCEPTION_RESOLVED: { title: 'Exception resolved', tone: 'success' },
   RECON_NOTE_ADDED: { title: 'Note added', tone: 'neutral' },
   RECON_ORPHAN_CLEARED: { title: 'Internal-only item cleared', tone: 'neutral' },
+  RECON_COUNTERPARTY_QUERIED: { title: 'Query sent to the counterparty', tone: 'info' },
 };
 
 @Injectable()
@@ -74,16 +120,19 @@ export class ReconciliationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ── summary ─────────────────────────────────────────────────────────────────
   async summary() {
-    const [grouped, openExceptions, notStartedEx, notStartedDe, lastRunEvent] = await Promise.all([
+    const [grouped, openExceptions, notStartedEx, notStartedDe, lastRunEvent, needsAction, waitingSource] = await Promise.all([
       this.prisma.reconciliationItem.groupBy({ by: ['status'], where: LIVE_ITEM, _count: { _all: true } }),
       this.prisma.reconciliationException.count({ where: { status: 'OPEN', item: LIVE_ITEM } }),
       this.prisma.custodianExecution.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
       this.prisma.custodianDayEndSubmission.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
       this.prisma.auditEvent.findFirst({ where: { action: 'RECONCILIATION_RUN' }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.reconciliationItem.count({ where: { AND: [LIVE_ITEM, bucketWhere('action')] } }),
+      this.prisma.reconciliationItem.count({ where: { AND: [LIVE_ITEM, bucketWhere('waiting')] } }),
     ]);
     const counts: Record<ReconStatus, number> = { NOT_STARTED: notStartedEx + notStartedDe, MATCHED: 0, UNMATCHED: 0, DIFFERENCE: 0, PENDING_REVIEW: 0, RESOLVED: 0 };
     for (const g of grouped) counts[g.status as ReconStatus] = g._count._all;
@@ -103,6 +152,10 @@ export class ReconciliationService {
       counts,
       totalItems: Object.entries(counts).filter(([k]) => k !== 'NOT_STARTED').reduce((a, [, v]) => a + v, 0),
       openExceptions,
+      /** true breaks that need a person (open items that have a custodian record) */
+      needsAction,
+      /** internal trades still waiting for the counterparty's record */
+      waitingSource,
       unreconciledSubmissions: { executions: notStartedEx, dayEnds: notStartedDe, total: notStartedEx + notStartedDe },
       lastRun,
     };
@@ -114,6 +167,7 @@ export class ReconciliationService {
     const where: Prisma.ReconciliationItemWhereInput = {
       AND: [
         q.includeSuperseded === 'true' ? {} : LIVE_ITEM,
+        ...(q.bucket ? [bucketWhere(q.bucket)] : []),
         ...(q.status ? [{ status: q.status }] : []),
         ...(q.kind ? [{ kind: q.kind }] : []),
         ...(q.portfolioId ? [{ portfolioId: q.portfolioId }] : []),
@@ -256,6 +310,7 @@ export class ReconciliationService {
       source: item.sourceSnapshot,
       internal: item.internalSnapshot,
       differences: item.differences ?? [],
+      primaryDifference: primaryDifference(item.differences),
       exceptions: item.exceptions.map((x) => ({
         id: x.id,
         type: x.type,
@@ -342,5 +397,85 @@ export class ReconciliationService {
     if (!item) throw new NotFoundException('Reconciliation item not found');
     await this.audit.record({ ctx, entityType: 'ReconciliationItem', entityId: itemId, action: 'RECON_NOTE_ADDED', metadata: { note, actorName: ctx.name } });
     return { ok: true };
+  }
+
+  // ── counterparty query ──────────────────────────────────────────────────────
+  /** Notifies the custodian organisation that holds the item's account and records the query in the audit trail. */
+  async queryCounterparty(ctx: RequestContext, itemId: string, message: string) {
+    const accountSelect = { custodianOrgId: true, accountNumber: true, custodianOrg: { select: { name: true } } } as const;
+    const item = await this.prisma.reconciliationItem.findUnique({
+      where: { id: itemId },
+      include: {
+        batch: { select: { ref: true } },
+        execution: { select: { custodianAccount: { select: accountSelect } } },
+        dayEnd: { select: { custodianAccount: { select: accountSelect } } },
+      },
+    });
+    if (!item) throw new NotFoundException('Reconciliation item not found');
+
+    let account = (item.execution ?? item.dayEnd)?.custodianAccount ?? null;
+    if (!account && item.portfolioId) {
+      // internal-only item: the custodian that holds this portfolio's account is the counterparty
+      account = await this.prisma.custodianAccount.findUnique({ where: { portfolioId: item.portfolioId }, select: accountSelect });
+    }
+    if (!account) throw new BadRequestException('No counterparty is linked to this item, so there is nobody to query.');
+    const target = account;
+
+    const subject = item.tradeReference ?? item.ticker ?? item.kind;
+    await this.prisma.$transaction(async (tx) => {
+      await this.notifications.notify(
+        {
+          organisationId: target.custodianOrgId,
+          type: 'RECON_QUERY',
+          title: `Query from Matanho: ${subject}`,
+          body: message,
+          link: '/custodian',
+          entityType: 'ReconciliationItem',
+          entityId: item.id,
+        },
+        tx,
+      );
+      await this.audit.record(
+        { ctx, entityType: 'ReconciliationItem', entityId: item.id, action: 'RECON_COUNTERPARTY_QUERIED', metadata: { actorName: ctx.name, message, custodian: target.custodianOrg.name, account: target.accountNumber, batchRef: item.batch.ref } },
+        tx,
+      );
+    });
+    return { ok: true };
+  }
+
+  // ── source health ───────────────────────────────────────────────────────────
+  /** Per custodian feed: accounts, latest submission time and how many current records still wait for matching. */
+  async sourceHealth() {
+    const [accounts, execMax, dayMax, execPending, dayPending] = await Promise.all([
+      this.prisma.custodianAccount.findMany({ select: { id: true, accountNumber: true, custodianOrgId: true, custodianOrg: { select: { name: true } } }, orderBy: { accountNumber: 'asc' } }),
+      this.prisma.custodianExecution.groupBy({ by: ['custodianAccountId'], where: { isCurrent: true }, _max: { createdAt: true } }),
+      this.prisma.custodianDayEndSubmission.groupBy({ by: ['custodianAccountId'], where: { isCurrent: true }, _max: { createdAt: true } }),
+      this.prisma.custodianExecution.groupBy({ by: ['custodianAccountId'], where: { isCurrent: true, reconStatus: 'NOT_STARTED' }, _count: { _all: true } }),
+      this.prisma.custodianDayEndSubmission.groupBy({ by: ['custodianAccountId'], where: { isCurrent: true, reconStatus: 'NOT_STARTED' }, _count: { _all: true } }),
+    ]);
+    const lastBy = new Map<string, Date>();
+    for (const r of [...execMax, ...dayMax]) {
+      const at = r._max.createdAt;
+      if (!at) continue;
+      const cur = lastBy.get(r.custodianAccountId);
+      if (!cur || at > cur) lastBy.set(r.custodianAccountId, at);
+    }
+    const pendingBy = new Map<string, number>();
+    for (const r of [...execPending, ...dayPending]) pendingBy.set(r.custodianAccountId, (pendingBy.get(r.custodianAccountId) ?? 0) + r._count._all);
+
+    const FEED_FRESH_MS = 3 * 24 * 3600 * 1000;
+    const now = Date.now();
+    const byOrg = new Map<string, { custodianId: string; name: string; accounts: Array<{ accountNumber: string; lastSubmissionAt: string | null; pending: number }> }>();
+    for (const a of accounts) {
+      const row = byOrg.get(a.custodianOrgId) ?? { custodianId: a.custodianOrgId, name: a.custodianOrg.name, accounts: [] };
+      row.accounts.push({ accountNumber: a.accountNumber, lastSubmissionAt: lastBy.get(a.id)?.toISOString() ?? null, pending: pendingBy.get(a.id) ?? 0 });
+      byOrg.set(a.custodianOrgId, row);
+    }
+    const feeds = [...byOrg.values()].map((o) => {
+      const last = o.accounts.map((a) => a.lastSubmissionAt).filter((x): x is string => !!x).sort().pop() ?? null;
+      const status: 'LIVE' | 'STALE' | 'NONE' = !last ? 'NONE' : now - Date.parse(last) <= FEED_FRESH_MS ? 'LIVE' : 'STALE';
+      return { ...o, lastSubmissionAt: last, pending: o.accounts.reduce((a, x) => a + x.pending, 0), status };
+    });
+    return { feeds, live: feeds.filter((f) => f.status === 'LIVE').length, total: feeds.length };
   }
 }

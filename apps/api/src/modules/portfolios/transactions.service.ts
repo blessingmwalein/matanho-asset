@@ -124,9 +124,13 @@ export class TransactionsService {
    *   SELL → holding quantity down (overselling rejected); cash up by quantity × price
    *   CASH_IN / DIVIDEND → cash up · CASH_OUT / FEE → cash down (rejected if cash would go negative)
    * then today's PortfolioValuation point is upserted. Everything happens in one DB transaction with the portfolio row locked.
+   *
+   * Pass `outerTx` to post inside the caller's transaction instead of opening a new one (orders use this so a fill, its
+   * transaction, the holding / cash movement and the order update commit or roll back as one unit). Behaviour is otherwise identical.
    */
-  async record(ctx: RequestContext, input: RecordTransactionInput) {
-    const portfolio = await this.prisma.portfolio.findUnique({ where: { id: input.portfolioId } });
+  async record(ctx: RequestContext, input: RecordTransactionInput, outerTx?: Prisma.TransactionClient) {
+    const db = outerTx ?? this.prisma;
+    const portfolio = await db.portfolio.findUnique({ where: { id: input.portfolioId } });
     if (!portfolio) throw fail('Portfolio not found', { portfolioId: 'Select a portfolio' });
     if (portfolio.status !== 'ACTIVE') throw new ConflictException(`${portfolio.ref} is ${portfolio.status.toLowerCase().replace('_', ' ')}; transactions can only be recorded on active portfolios.`);
     if (input.currency !== portfolio.baseCurrency) {
@@ -136,99 +140,98 @@ export class TransactionsService {
     }
     const tradeReference = input.tradeReference?.trim() || null;
     if (tradeReference) {
-      const dup = await this.prisma.investmentTransaction.findUnique({ where: { portfolioId_tradeReference: { portfolioId: portfolio.id, tradeReference } }, select: { ref: true } });
+      const dup = await db.investmentTransaction.findUnique({ where: { portfolioId_tradeReference: { portfolioId: portfolio.id, tradeReference } }, select: { ref: true } });
       if (dup) throw new ConflictException(`Trade reference ${tradeReference} has already been recorded for ${portfolio.ref} (${dup.ref}).`);
     }
 
     try {
-      return await this.prisma.$transaction(
-        async (tx) => {
-          // serialise concurrent postings against the same portfolio (cash / oversell checks must see committed state)
-          await tx.$queryRaw`SELECT id FROM "Portfolio" WHERE id = ${portfolio.id} FOR UPDATE`;
+      const post = async (tx: Prisma.TransactionClient) => {
+        // serialise concurrent postings against the same portfolio (cash / oversell checks must see committed state)
+        await tx.$queryRaw`SELECT id FROM "Portfolio" WHERE id = ${portfolio.id} FOR UPDATE`;
 
-          const isTrade = input.type === 'TRADE';
-          const security = input.securityId ? await tx.security.findUnique({ where: { id: input.securityId } }) : null;
-          if (isTrade) {
-            if (!security) throw fail('Security not found', { securityId: 'Select a security' });
-            if (security.assetClass === 'CASH') throw fail('Cash lines are not traded. Record a cash event instead.', { securityId: 'Select a non-cash security' });
-            if (security.currency !== portfolio.baseCurrency) {
-              throw fail(`${security.ticker} is priced in ${security.currency}; ${portfolio.ref} is in ${portfolio.baseCurrency}. FX translation is outside the MVP valuation model.`, { securityId: `Security currency (${security.currency}) differs from the portfolio` });
-            }
+        const isTrade = input.type === 'TRADE';
+        const security = input.securityId ? await tx.security.findUnique({ where: { id: input.securityId } }) : null;
+        if (isTrade) {
+          if (!security) throw fail('Security not found', { securityId: 'Select a security' });
+          if (security.assetClass === 'CASH') throw fail('Cash lines are not traded. Record a cash event instead.', { securityId: 'Select a non-cash security' });
+          if (security.currency !== portfolio.baseCurrency) {
+            throw fail(`${security.ticker} is priced in ${security.currency}; ${portfolio.ref} is in ${portfolio.baseCurrency}. FX translation is outside the MVP valuation model.`, { securityId: `Security currency (${security.currency}) differs from the portfolio` });
           }
+        }
 
-          const quantity = isTrade ? D(input.quantity) : D(0);
-          const price = isTrade ? D(input.price) : D(0);
-          const amount = isTrade ? money(quantity.mul(price)) : money(D(input.amount));
-          const tradeDate = dateOnly(input.tradeDate);
+        const quantity = isTrade ? D(input.quantity) : D(0);
+        const price = isTrade ? D(input.price) : D(0);
+        const amount = isTrade ? money(quantity.mul(price)) : money(D(input.amount));
+        const tradeDate = dateOnly(input.tradeDate);
 
-          const ref = await this.refs.transaction(tx);
-          const txn = await tx.investmentTransaction.create({
-            data: {
-              ref,
-              tradeReference,
-              portfolioId: portfolio.id,
-              securityId: security?.id ?? null,
-              type: input.type,
-              side: isTrade ? input.side : null,
-              quantity,
-              price,
-              amount,
-              currency: input.currency,
-              tradeDate,
-              settlementDate: input.settlementDate ? dateOnly(input.settlementDate) : null,
-              broker: input.broker || null,
-              notes: input.notes || null,
-              status: input.status,
-              createdById: ctx.userId,
-            },
-            include: TXN_INCLUDE,
-          });
+        const ref = await this.refs.transaction(tx);
+        const txn = await tx.investmentTransaction.create({
+          data: {
+            ref,
+            tradeReference,
+            portfolioId: portfolio.id,
+            securityId: security?.id ?? null,
+            type: input.type,
+            side: isTrade ? input.side : null,
+            quantity,
+            price,
+            amount,
+            currency: input.currency,
+            tradeDate,
+            settlementDate: input.settlementDate ? dateOnly(input.settlementDate) : null,
+            broker: input.broker || null,
+            notes: input.notes || null,
+            status: input.status,
+            createdById: ctx.userId,
+          },
+          include: TXN_INCLUDE,
+        });
 
-          const changes: HoldingChange[] = [];
-          if (input.status === 'COMPLETED') {
-            if (isTrade && security) {
-              if (input.side === 'BUY') {
-                await this.moveCash(tx, portfolio, amount.neg(), changes);
-                await this.applyBuy(tx, portfolio.id, security, quantity, price, tradeDate, ref, changes);
-              } else {
-                await this.applySell(tx, portfolio.id, security, quantity, price, tradeDate, ref, changes);
-                await this.moveCash(tx, portfolio, amount, changes);
-              }
-            } else if (input.type === 'CASH_IN' || input.type === 'DIVIDEND') {
-              await this.moveCash(tx, portfolio, amount, changes);
-            } else {
+        const changes: HoldingChange[] = [];
+        if (input.status === 'COMPLETED') {
+          if (isTrade && security) {
+            if (input.side === 'BUY') {
               await this.moveCash(tx, portfolio, amount.neg(), changes);
+              await this.applyBuy(tx, portfolio.id, security, quantity, price, tradeDate, ref, changes);
+            } else {
+              await this.applySell(tx, portfolio.id, security, quantity, price, tradeDate, ref, changes);
+              await this.moveCash(tx, portfolio, amount, changes);
             }
-            await syncValuation(tx, portfolio.id, 'Transaction');
+          } else if (input.type === 'CASH_IN' || input.type === 'DIVIDEND') {
+            await this.moveCash(tx, portfolio, amount, changes);
+          } else {
+            await this.moveCash(tx, portfolio, amount.neg(), changes);
           }
+          await syncValuation(tx, portfolio.id, 'Transaction');
+        }
 
-          await this.audit.record(
-            {
-              ctx,
-              entityType: 'InvestmentTransaction',
-              entityId: txn.id,
-              action: 'TRANSACTION_RECORDED',
-              after: {
-                ref,
-                portfolio: portfolio.ref,
-                type: input.type,
-                side: txn.side,
-                ticker: security?.ticker ?? null,
-                quantity: quantity.toString(),
-                price: price.toString(),
-                amount: amount.toString(),
-                currency: input.currency,
-                status: input.status,
-                tradeReference,
-              },
-              metadata: { holdingChanges: changes },
+        await this.audit.record(
+          {
+            ctx,
+            entityType: 'InvestmentTransaction',
+            entityId: txn.id,
+            action: 'TRANSACTION_RECORDED',
+            after: {
+              ref,
+              portfolio: portfolio.ref,
+              type: input.type,
+              side: txn.side,
+              ticker: security?.ticker ?? null,
+              quantity: quantity.toString(),
+              price: price.toString(),
+              amount: amount.toString(),
+              currency: input.currency,
+              status: input.status,
+              tradeReference,
             },
-            tx,
-          );
-          return { ...mapTxn(txn), holdingChanges: changes };
-        },
-        { maxWait: 10_000, timeout: 30_000 },
-      );
+            metadata: { holdingChanges: changes },
+          },
+          tx,
+        );
+        return { ...mapTxn(txn), holdingChanges: changes };
+      };
+      // inside a caller's transaction a unique-violation aborts that transaction: the 409 below propagates and the caller rolls back
+      return outerTx ? await post(outerTx) : await this.prisma.$transaction(post, { maxWait: 10_000, timeout: 30_000 });
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException(`Trade reference ${tradeReference ?? ''} has already been recorded for ${portfolio.ref}.`.replace('  ', ' '));
