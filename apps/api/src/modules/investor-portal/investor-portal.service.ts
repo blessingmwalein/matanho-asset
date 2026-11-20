@@ -1,11 +1,12 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { ASSET_CLASS_LABELS, PORTFOLIO_TYPE_LABELS, type DocumentCategory } from '@nexus/shared';
+import { ASSET_CLASS_LABELS, PORTFOLIO_TYPE_LABELS, type CreateServiceRequestInput, type DocumentCategory } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, sum, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ServiceDeskService } from '../service-desk/service-desk.service';
 
 type Dec = Prisma.Decimal;
 
@@ -59,6 +60,7 @@ export class InvestorPortalService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly serviceDesk: ServiceDeskService,
   ) {}
 
   // ── scoping ─────────────────────────────────────────────────────────────
@@ -694,25 +696,11 @@ export class InvestorPortalService {
   }
 
   // ── service request (Contact IR) ────────────────────────────────────────
-  async serviceRequest(ctx: RequestContext, input: { subject: string; message: string }) {
-    const investorId = this.investorOf(ctx);
-    await this.prisma.$transaction(async (tx) => {
-      const n = await this.notifications.notifyStaff(
-        {
-          type: 'SERVICE_REQUEST',
-          title: `Service request: ${input.subject}`,
-          body: `${ctx.name} (${ctx.orgName}): ${input.message}`.slice(0, 1500),
-          link: `/internal/investors/${investorId}`,
-          entityType: 'Investor',
-          entityId: investorId,
-        },
-        tx,
-      );
-      await this.audit.record(
-        { ctx, entityType: 'Investor', entityId: investorId, action: 'SERVICE_REQUEST_SUBMITTED', after: { subject: input.subject, notificationId: n?.id ?? null } },
-        tx,
-      );
-    });
-    return { ok: true };
+  /**
+   * Thin wrapper kept for the existing POST /investor-portal/service-requests contract: it now creates a real ServiceRequest
+   * (with its first message, an SLA clock and a staff notification). The response keeps `ok: true` and adds id, ref and status.
+   */
+  async serviceRequest(ctx: RequestContext, input: CreateServiceRequestInput) {
+    return this.serviceDesk.createFromInvestor(ctx, input);
   }
 }

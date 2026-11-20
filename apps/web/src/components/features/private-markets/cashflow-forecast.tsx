@@ -3,11 +3,11 @@
 import * as React from 'react';
 import { Skeleton } from '@/components/ui/controls';
 import { Button } from '@/components/ui/button';
-import { OsButton, OsCard, OsSegmented, IndicativeTag } from '@/components/os/os-ui';
+import { OsButton, OsCard, OsSegmented } from '@/components/os/os-ui';
 import { cn } from '@/lib/utils';
 import { CashflowChart, CF_COLORS } from './cashflow-chart';
 import { usdM } from './format';
-import { CardLabel, MiniTag } from './ui-bits';
+import { CardLabel } from './ui-bits';
 import type { FlowMode, Horizon, PmEvent, PmOverview, Scenario } from './types';
 
 const SCENARIOS = [
@@ -58,11 +58,11 @@ export function CashflowForecastCard(p: ForecastCardProps) {
           <div className="os-eyebrow">Liquidity planning · private markets</div>
           <h2 className="mt-2 flex flex-wrap items-center gap-2.5 text-[22px] font-extrabold leading-tight tracking-[-0.02em]">
             Private-market cashflow forecast
-            <IndicativeTag />
           </h2>
           <p className="mt-2 text-[13.5px] leading-snug text-[#5a677c]">
             See the timing of calls and distributions without compressing the runway. The chart separates monthly flow from liquid-asset capacity, and every month can be inspected.
           </p>
+          <ScenarioNote data={p.data} scenario={p.scenario} />
         </div>
         <div className="flex flex-col items-end gap-2.5">
           <div className="flex flex-wrap items-center justify-end gap-2.5">
@@ -79,11 +79,10 @@ export function CashflowForecastCard(p: ForecastCardProps) {
         <MiniCard
           label="Projected calls"
           value={f ? usdM(f.projectedCalls) : undefined}
-          sub={f ? `${scenarioWord} pacing${f.realCallsInWindow > 0 ? ` · ${usdM(f.realCallsInWindow)} issued` : ''}` : undefined}
+          sub={f ? `${scenarioWord} forecast${f.realCallsInWindow > 0 ? ` · ${usdM(f.realCallsInWindow)} issued` : ''}` : undefined}
           loading={p.loading && !p.data}
-          indicative
         />
-        <MiniCard label="Distributions" value={f ? usdM(f.projectedDistributions) : undefined} sub="Probability weighted" loading={p.loading && !p.data} indicative />
+        <MiniCard label="Distributions" value={f ? usdM(f.projectedDistributions) : undefined} sub="Probability weighted" loading={p.loading && !p.data} />
       </div>
 
       {/* chart + side column */}
@@ -140,18 +139,17 @@ export function CashflowForecastCard(p: ForecastCardProps) {
         <LineKey color={CF_COLORS.dist} label="Distributions" />
         <LineKey color={CF_COLORS.liquidity} label="Closing liquidity" />
         <LineKey color={CF_COLORS.floor} label="House floor" />
-        <span className="ml-auto text-[12px]">Issued notices are real; the remaining flows are an indicative pacing model.</span>
+        <span className="ml-auto text-[12px]">Issued notices plus the forecast items you maintain. Distributions are shown but not counted in the cover.</span>
       </div>
     </OsCard>
   );
 }
 
-function MiniCard({ label, value, sub, loading, indicative }: { label: string; value?: string; sub?: string; loading?: boolean; indicative?: boolean }) {
+function MiniCard({ label, value, sub, loading }: { label: string; value?: string; sub?: string; loading?: boolean }) {
   return (
     <div className="rounded-[12px] border border-[#e1e7f0] bg-white px-4 py-3.5">
       <div className="flex items-start justify-between gap-2">
         <CardLabel>{label}</CardLabel>
-        {indicative && <MiniTag />}
       </div>
       {loading ? <Skeleton className="mt-2.5 h-7 w-28" /> : <div className="num mt-2 text-[24px] font-extrabold leading-none tracking-[-0.02em]">{value ?? '—'}</div>}
       <div className="mt-2 text-[13.5px] text-[#6d7a8f]">{sub ?? ' '}</div>
@@ -199,7 +197,7 @@ function EventCard({ e }: { e: PmEvent }) {
       <div className="mt-1 text-[13px] text-[#8a98aa]">{e.plan}</div>
       <div className="mt-auto flex items-end justify-between gap-2 pt-3">
         <div className={cn('num text-[14px] font-extrabold', e.net >= 0 ? 'text-[#087f5b]' : 'text-foreground')}>{usdM(e.net, 'USD', { signed: true })} net</div>
-        {e.source === 'indicative' ? <MiniTag /> : <span className="rounded-[6px] border border-[#c9d9ff] bg-[#eef3ff] px-1.5 py-[1px] text-[9px] font-extrabold uppercase tracking-[0.06em] text-[#2052dc]">Real</span>}
+        <span className="rounded-[6px] border border-[#c9d9ff] bg-[#eef3ff] px-1.5 py-[1px] text-[9px] font-extrabold uppercase tracking-[0.06em] text-[#2052dc]">{e.confidence === null ? 'Notice' : 'Forecast'}</span>
       </div>
     </div>
   );
@@ -233,24 +231,22 @@ function SideColumn({ data, loading, onFundingPlan }: { data: PmOverview | undef
             </div>
           </div>
           <div className="min-w-0">
-            <div className="text-[15px] font-extrabold leading-snug">Minimum liquidity cover</div>
+            <div className="text-[15px] font-extrabold leading-snug">30-day liquidity cover</div>
             <p className="mt-1.5 text-[12.5px] leading-snug text-[#6d7a8f]">
-              {cover === null ? 'No projected outflows in this horizon.' : above ? `Above the ${f?.minCover.toFixed(2)}× house floor. Capacity remains available, subject to settlement and margin reserves.` : `Below the ${f?.minCover.toFixed(2)}× house floor. Review the funding plan before new commitments.`}
+              {cover === null ? 'Nothing falls due in the next 30 days.' : above ? `Above the ${f?.minCover.toFixed(2)}× house floor. The same figure as the limit book, dashboard and risk page.` : `Below the ${f?.minCover.toFixed(2)}× house floor. Review the funding plan before new commitments.`}
+              {f?.coverHorizon != null ? ` ${f.horizonDays ?? 90}-day cover with no inflows counted: ${f.coverHorizon.toFixed(2)}×.` : ''}
             </p>
-            <IndicativeTag className="mt-2 h-[18px] px-1.5 text-[9px]" />
           </div>
         </div>
       )}
 
       <div className="mt-5 flex items-center justify-between gap-2 border-t border-[#eef1f6] pt-4">
         <div className="os-eyebrow">Funding waterfall</div>
-        <MiniTag />
       </div>
       <ul className="mt-1.5">
         {(data?.waterfall ?? []).map((w) => (
           <li key={w.key} className="flex items-center justify-between gap-3 border-b border-[#eef1f6] py-[13px] text-[13px] last:border-b-0">
             <span className="flex min-w-0 items-center gap-1.5 text-[#5a677c]">
-              {w.source === 'indicative' && <i className="size-1.5 shrink-0 rounded-full bg-[#e49719]" title="Indicative sample value" />}
               <span className="truncate">{w.label}</span>
             </span>
             <b className="num shrink-0 text-[13.5px] font-extrabold">{usdM(w.value)}</b>
@@ -258,10 +254,23 @@ function SideColumn({ data, loading, onFundingPlan }: { data: PmOverview | undef
         ))}
         {loading && !data && Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="my-3 h-4 w-full" />)}
       </ul>
-      <p className="mt-1 text-[11.5px] leading-snug text-[#8a98aa]">Amber dot: indicative sample value. Cash and short-term paper come from confirmed holdings.</p>
+      <p className="mt-1 text-[11.5px] leading-snug text-[#8a98aa]">Portfolio cash and fixed income come from confirmed holdings; the other rows are the funding-plan sources. Reserved amounts subtract from what is available.</p>
       <Button variant="secondary" className="mt-4 h-[44px] w-full rounded-[12px] border-[#dde4ed] text-[14px] font-semibold" onClick={onFundingPlan} disabled={!data}>
         Open funding plan
       </Button>
     </div>
+  );
+}
+
+/** The selected scenario's levers, read from the liquidity.scenarios setting (Administration, Settings). */
+function ScenarioNote({ data, scenario }: { data: PmOverview | undefined; scenario: Scenario }) {
+  const sp = data?.scenarios?.[scenario === 'base' ? 'BASE' : scenario === 'downside' ? 'DOWNSIDE' : 'UPSIDE'];
+  if (!sp) return null;
+  const delay = sp.distributionDelayDays > 0 ? `, ${sp.distributionDelayDays} days later` : '';
+  return (
+    <p className="mt-2 text-[12.5px] leading-snug text-[#4a5568]">
+      <b className="font-extrabold">{data?.scenarioLabel}:</b> forecast calls and fees ×{sp.callMultiplier}, distributions ×{sp.distributionMultiplier}
+      {delay}. Set by an administrator in Settings.
+    </p>
   );
 }

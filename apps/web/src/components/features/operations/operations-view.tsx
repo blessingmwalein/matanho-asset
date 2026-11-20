@@ -2,6 +2,7 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { formatCompactMoney, formatDate } from '@nexus/shared';
@@ -10,9 +11,13 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/controls';
-import { IndicativeTag, OsButton, OsCard, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip } from '@/components/os/os-ui';
+import { IndicativeTag, OsButton, OsCard, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip, UnderlineTabs } from '@/components/os/os-ui';
 import { ErrorState } from '@/components/nx/layout';
 import { downloadCsv } from './csv';
+import { CorporateActionsTab } from './corporate-actions-tab';
+import { SettlementsTab } from './settlements-tab';
+import { TaskFormDialog } from './task-dialogs';
+import { TasksTab } from './tasks-tab';
 import { CashChart, WorkloadChart } from './ops-charts';
 import type { HealthDetail, OperationsInsight, RunState, RunbookItem } from './types';
 
@@ -168,13 +173,23 @@ function Tile({ label, pct, note, indicative, loading }: { label: string; pct: n
   );
 }
 
+type OpsTab = 'overview' | 'tasks' | 'settlements' | 'actions';
+const TAB_KEYS: OpsTab[] = ['overview', 'tasks', 'settlements', 'actions'];
+
 export function OperationsView() {
   const q = useQuery({ queryKey: ['insights', 'operations'], queryFn: () => api<OperationsInsight>('/insights/operations'), refetchInterval: 60_000 });
   const health = useQuery({ queryKey: ['os-health', 'detail'], queryFn: () => api<HealthDetail>('/health'), refetchInterval: 60_000, retry: false });
   const d = q.data;
   const [calendar, setCalendar] = React.useState(false);
-  const [task, setTask] = React.useState(false);
-  const [info, setInfo] = React.useState<null | 'valuation' | 'corporate'>(null);
+  const [taskOpen, setTaskOpen] = React.useState(false);
+  const [caCreate, setCaCreate] = React.useState(false);
+  const [info, setInfo] = React.useState<null | 'valuation'>(null);
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const tabParam = params.get('tab') as OpsTab | null;
+  const tab: OpsTab = tabParam && TAB_KEYS.includes(tabParam) ? tabParam : 'overview';
+  const setTab = (t: OpsTab) => router.replace(t === 'overview' ? pathname : `${pathname}?tab=${t}`, { scroll: false });
 
   const exportRunbook = () => {
     if (!d) return;
@@ -188,6 +203,12 @@ export function OperationsView() {
   const healthy = h?.status === 'ok';
   const k = d?.kpis;
   const dep = d?.closeDependencies;
+  const tabs = [
+    { key: 'overview' as const, label: 'Control tower' },
+    { key: 'tasks' as const, label: 'Tasks' },
+    { key: 'settlements' as const, label: 'Settlements', count: k?.settlementExposure.unsettled },
+    { key: 'actions' as const, label: 'Corporate actions', count: k?.corporateActions.count },
+  ];
 
   return (
     <div>
@@ -201,14 +222,20 @@ export function OperationsView() {
             <OsButton onClick={exportRunbook} disabled={!d}>
               Export runbook
             </OsButton>
-            <OsButton tone="primary" onClick={() => setTask(true)}>
+            <OsButton tone="primary" onClick={() => setTaskOpen(true)}>
               <Plus /> Operations task
             </OsButton>
           </>
         }
       />
 
-      {q.error ? (
+      <UnderlineTabs tabs={tabs} value={tab} onChange={setTab} className="mb-4" />
+
+      {tab === 'tasks' && <TasksTab onNew={() => setTaskOpen(true)} />}
+      {tab === 'settlements' && <SettlementsTab />}
+      {tab === 'actions' && <CorporateActionsTab createOpen={caCreate} onCreateOpenChange={setCaCreate} />}
+
+      {tab !== 'overview' ? null : q.error ? (
         <OsCard>
           <ErrorState message={(q.error as Error).message} onRetry={() => void q.refetch()} />
         </OsCard>
@@ -216,10 +243,10 @@ export function OperationsView() {
         <>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-3 xl:grid-cols-6">
             <OsKpiCard className="[&>div]:min-h-[100px]" label="Due today" value={k?.dueToday.value ?? '–'} sub={k ? `${k.dueToday.blocked} blocked · ${k.dueToday.due} due` : ''} loading={q.isLoading} />
-            <OsKpiCard className="[&>div]:min-h-[100px]" label="Settlement exposure" indicative value={k ? formatCompactMoney(k.settlementExposure.amount, k.settlementExposure.currency, { digits: 0 }) : '–'} sub={k ? `${k.settlementExposure.unsettled} unsettled instructions` : ''} loading={q.isLoading} />
+            <OsKpiCard className="[&>div]:min-h-[100px]" label="Settlement exposure" value={k ? formatCompactMoney(k.settlementExposure.amount, k.settlementExposure.currency, { digits: 0 }) : '–'} sub={k ? `${k.settlementExposure.unsettled} unsettled trade${k.settlementExposure.unsettled === 1 ? '' : 's'}${k.settlementExposure.failed ? ` · ${k.settlementExposure.failed} failed` : ''}${k.settlementExposure.overdue ? ` · ${k.settlementExposure.overdue} overdue` : ''}` : ''} loading={q.isLoading} href="/internal/operations?tab=settlements" />
             <OsKpiCard className="[&>div]:min-h-[100px]" label="Cash deadlines" value={k?.cashDeadlines.count ?? '–'} sub={k ? `${formatCompactMoney(k.cashDeadlines.gross, k.cashDeadlines.currency, { digits: 1 })} gross flows${k.cashDeadlines.overdue ? ` · ${k.cashDeadlines.overdue} overdue` : ''}` : ''} loading={q.isLoading} href="/internal/portfolios" />
-            <OsKpiCard className="[&>div]:min-h-[100px]" label="Corporate actions" indicative value={k?.corporateActions.count ?? '–'} sub={k ? `${k.corporateActions.due} elections due` : ''} loading={q.isLoading} />
-            <OsKpiCard className="[&>div]:min-h-[100px]" label="Close blockers" value={k?.closeBlockers.value ?? '–'} sub={k ? `${k.closeBlockers.openExceptions} recon · ${k.closeBlockers.packsToReview} pack review` : ''} loading={q.isLoading} href="/internal/operations/reconciliation" />
+            <OsKpiCard className="[&>div]:min-h-[100px]" label="Corporate actions" value={k?.corporateActions.count ?? '–'} sub={k ? `${k.corporateActions.due} payable now` : ''} loading={q.isLoading} href="/internal/operations?tab=actions" />
+            <OsKpiCard className="[&>div]:min-h-[100px]" label="Close blockers" value={k?.closeBlockers.value ?? '–'} sub={k ? `${k.closeBlockers.openExceptions} recon · ${k.closeBlockers.packsToReview} pack review${k.closeBlockers.failedSettlements ? ` · ${k.closeBlockers.failedSettlements} failed settlement${k.closeBlockers.failedSettlements === 1 ? '' : 's'}` : ''}` : ''} loading={q.isLoading} href="/internal/operations/reconciliation" />
             <OsKpiCard className="[&>div]:min-h-[100px]" label="Service health" value={health.isLoading ? '–' : healthy ? 'Operational' : 'Degraded'} sub={healthy ? `Database ${h?.database ?? 'up'} · storage ${h?.storage ?? 'ok'}` : 'Check the API and database'} loading={health.isLoading} />
           </div>
 
@@ -254,14 +281,12 @@ export function OperationsView() {
                   </button>
                 </li>
                 <li className="border-t border-[#eceff4] pt-3.5">
-                  <button type="button" onClick={() => setInfo('corporate')} className="group flex w-full items-start justify-between gap-3 text-left">
+                  <button type="button" onClick={() => setTab('actions')} className="group flex w-full items-start justify-between gap-3 text-left">
                     <span>
-                      <span className="flex items-center gap-2 text-[14px] font-extrabold group-hover:text-[#245cff]">
-                        Corporate Actions <IndicativeTag />
-                      </span>
+                      <span className="block text-[14px] font-extrabold group-hover:text-[#245cff]">Corporate Actions</span>
                       <span className="block text-[13px] text-[#6d7a8f]">Complete elections and entitlements</span>
                     </span>
-                    <span className="shrink-0 whitespace-nowrap text-[12.5px] font-extrabold text-[#245cff]">{k ? `${k.corporateActions.due} due →` : ''}</span>
+                    <span className="shrink-0 whitespace-nowrap text-[12.5px] font-extrabold text-[#245cff]">{k ? `${k.corporateActions.due} payable →` : ''}</span>
                   </button>
                 </li>
               </ul>
@@ -270,11 +295,11 @@ export function OperationsView() {
 
           <div className="mt-4 grid items-start gap-4 xl:grid-cols-2">
             <OsCard className="overflow-hidden">
-              <OsCardHeader eyebrow="Workload profile" title="Operating workload by hour" indicative description="Labels show operating hour; vertical axis is task count." actions={<StatusChip tone="blue">Today · CAT</StatusChip>} />
+              <OsCardHeader eyebrow="Workload profile" title="Operating workload by hour" description="Task counts at the end of each operating hour, from task timestamps and staff actions in the audit log. Hours still to come are empty." actions={<StatusChip tone="blue">Today · CAT</StatusChip>} />
               {d ? <WorkloadChart hours={d.workload.hours} /> : <Skeleton className="m-5 h-[360px]" />}
             </OsCard>
             <OsCard className="overflow-hidden">
-              <OsCardHeader eyebrow="Cash deadlines" title="Cash movement by event" indicative description="Capital calls and distributions come from your records; broker settlement and fees are indicative." actions={<StatusChip tone="blue">{d?.cashChart.currency === 'USD' ? 'US$ m' : (d?.cashChart.currency ?? 'US$ m')}</StatusChip>} />
+              <OsCardHeader eyebrow="Cash deadlines" title="Cash movement by event" indicative={!!d && (!!d.cashChart.indicative || d.cashChart.events.some((e) => e.indicative))} description="Capital events, unsettled trades and forecast fees, all from your records (next 14 days and anything overdue)." actions={<StatusChip tone="blue">{d?.cashChart.currency === 'USD' ? 'US$ m' : (d?.cashChart.currency ?? 'US$ m')}</StatusChip>} />
               {d ? <CashChart events={d.cashChart.events} currency={d.cashChart.currency} /> : <Skeleton className="m-5 h-[360px]" />}
             </OsCard>
           </div>
@@ -283,18 +308,12 @@ export function OperationsView() {
 
       <CalendarDialog open={calendar} onOpenChange={setCalendar} data={d} />
 
-      <InfoDialog open={task} onOpenChange={setTask} title="Operations task" description="Tasks are derived from live work in this release.">
-        <p>The runbook is built automatically from custodian submissions awaiting matching, open reconciliation exceptions, portfolio-company reporting packs awaiting review, capital calls and distributions due, draft reports awaiting approval and onboarding applications to review.</p>
-        <p>Manually created tasks, assignment and SLA timers are not part of the MVP. To add work, record the underlying item (for example a custodian submission or a capital call) and it appears here.</p>
-      </InfoDialog>
+      <TaskFormDialog open={taskOpen} onOpenChange={setTaskOpen} />
       <InfoDialog open={info === 'valuation'} onOpenChange={(o) => !o && setInfo(null)} title="NAV & valuation" description="Informational: there is no NAV workflow in this release.">
         <p>Valuations in the MVP are simplified (quantity times price) and there is no pricing exception or NAV release workflow. The valuation readiness figure on this page reflects portfolio-company reporting packs that have been accepted.</p>
         <Link href="/internal/companies/submissions" onClick={() => setInfo(null)} className="font-bold text-[#245cff] hover:underline">
           Open company reporting →
         </Link>
-      </InfoDialog>
-      <InfoDialog open={info === 'corporate'} onOpenChange={(o) => !o && setInfo(null)} title="Corporate actions" description="Informational: indicative figures only.">
-        <p>The MVP has no corporate-action engine, so the count of elections shown on this page is indicative and is not calculated from your records. Elections and entitlements are handled outside the platform for now.</p>
       </InfoDialog>
     </div>
   );

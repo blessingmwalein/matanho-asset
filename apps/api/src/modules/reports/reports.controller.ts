@@ -53,7 +53,7 @@ export class ReportsController {
   @Perms(P.REPORTS_READ)
   async options() {
     const [investors, portfolios] = await Promise.all([
-      this.prisma.investor.findMany({ select: { id: true, ref: true, legalName: true }, orderBy: { legalName: 'asc' } }),
+      this.prisma.investor.findMany({ where: { isHouse: false }, select: { id: true, ref: true, legalName: true }, orderBy: { legalName: 'asc' } }),
       this.prisma.portfolio.findMany({ select: { id: true, ref: true, name: true, investorId: true, investor: { select: { legalName: true } } }, orderBy: { ref: 'asc' } }),
     ]);
     return {

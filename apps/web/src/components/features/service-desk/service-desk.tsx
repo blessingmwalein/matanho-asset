@@ -2,27 +2,29 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
-import { toast } from 'sonner';
 import { P, formatCompactMoney } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { useCan } from '@/lib/session';
 import { Skeleton } from '@/components/ui/controls';
 import { ErrorState, EmptyState } from '@/components/nx/layout';
-import { OsButton, OsCard, OsCardHeader, OsKpiCard, OsLink, OsPageHeader } from '@/components/os/os-ui';
+import { OsButton, OsCard, OsCardHeader, OsKpiCard, OsLink, OsPageHeader, PillTabs } from '@/components/os/os-ui';
+import { RequestsPanel } from './requests-panel';
+import { SignaturesPanel } from './signatures-panel';
 import { CapitalEventDialog, SecureMessageDialog, ServiceRequestDialog } from './service-dialogs';
 import type { ServiceDeskData, WorkCategory, WorkItem } from './types';
 
 const DOT: Record<WorkItem['dot'], string> = { red: 'bg-[#d23d54]', amber: 'bg-[#d88c16]', blue: 'bg-[#315feb]', grey: 'bg-[#8a98aa]' };
-const CATEGORY_LABEL: Record<WorkCategory, string> = { money: 'Money', publications: 'Publication', requests: 'Request', kyc: 'KYC / access' };
+const CATEGORY_LABEL: Record<WorkCategory, string> = { money: 'Money', publications: 'Publication', requests: 'Request', signatures: 'Signature', kyc: 'KYC / access' };
 const FILTERS: Array<{ key: 'all' | WorkCategory; label: string }> = [
   { key: 'all', label: 'All' },
   { key: 'money', label: 'Money' },
   { key: 'publications', label: 'Publications' },
   { key: 'requests', label: 'Requests' },
+  { key: 'signatures', label: 'Signatures' },
   { key: 'kyc', label: 'KYC / access' },
 ];
 
@@ -41,20 +43,10 @@ function Chip({ active, onClick, children }: { active: boolean; onClick: () => v
   );
 }
 
-function WorkQueue({ items, canAct }: { items: WorkItem[]; canAct: boolean }) {
-  const qc = useQueryClient();
+function WorkQueue({ items }: { items: WorkItem[] }) {
   const router = useRouter();
   const [filter, setFilter] = React.useState<'all' | WorkCategory>('all');
   const [q, setQ] = React.useState('');
-
-  const resolve = useMutation({
-    mutationFn: (id: string) => api(`/notifications/${id}/read`, { method: 'POST', body: {} }),
-    onSuccess: () => {
-      toast.success('Request marked as resolved');
-      void qc.invalidateQueries({ queryKey: ['service-desk'] });
-    },
-    onError: (e) => toast.error((e as Error).message),
-  });
 
   const counts = React.useMemo(() => {
     const c: Record<string, number> = { all: items.length };
@@ -73,7 +65,7 @@ function WorkQueue({ items, canAct }: { items: WorkItem[]; canAct: boolean }) {
         <div className="min-w-0">
           <div className="os-eyebrow">My work</div>
           <h2 className="mt-1.5 text-[20px] font-extrabold leading-tight tracking-[-0.02em]">What needs attention next</h2>
-          <p className="mt-1.5 text-[14px] text-[#5a677c]">One prioritised queue across capital activity, requests, publications and access.</p>
+          <p className="mt-1.5 text-[14px] text-[#5a677c]">One prioritised queue across capital activity, requests, signatures, publications and access.</p>
         </div>
         <div className="relative w-full max-w-[330px]">
           <Search className="pointer-events-none absolute left-4 top-1/2 size-[16px] -translate-y-1/2 text-[#6d7a8f]" />
@@ -108,11 +100,6 @@ function WorkQueue({ items, canAct }: { items: WorkItem[]; canAct: boolean }) {
               <div className="shrink-0 text-right">
                 <div className="num text-[13.5px] font-bold">{w.due}</div>
                 <div className="text-[13px] text-[#6d7a8f]">{CATEGORY_LABEL[w.category]}</div>
-                {w.notificationId && canAct && (
-                  <button onClick={() => resolve.mutate(w.notificationId!)} disabled={resolve.isPending} className="mt-0.5 text-[12.5px] font-bold text-[#245cff] hover:underline disabled:opacity-50">
-                    Mark resolved
-                  </button>
-                )}
               </div>
             </li>
           ))}
@@ -127,8 +114,14 @@ function WorkQueue({ items, canAct }: { items: WorkItem[]; canAct: boolean }) {
   );
 }
 
-function QuickActions({ onCapital }: { onCapital: () => void }) {
+function QuickActions({ onCapital, onGo }: { onCapital: () => void; onGo?: (t: Tab) => void }) {
   const rows: Array<{ title: string; sub: string; cta: string; href?: string; onClick?: () => void }> = [
+    ...(onGo
+      ? [
+          { title: 'Answer investor requests', sub: 'Threads, internal notes, SLA clock', cta: 'Open', onClick: () => onGo('requests') },
+          { title: 'Request a signature', sub: 'Typed-name acknowledgement of a document', cta: 'Start', onClick: () => onGo('signatures') },
+        ]
+      : []),
     { title: 'Review KYC / access restriction', sub: 'Client evidence, screening and activation', cta: 'Open', href: '/internal/onboarding' },
     { title: 'Publish investor report', sub: 'Approved report → entitled recipients', cta: 'Open', href: '/internal/reports/investor' },
     { title: 'Create capital call / distribution', sub: 'Amount, LP allocation, notice, cash matching', cta: 'Start', onClick: onCapital },
@@ -220,13 +213,28 @@ function Investor360({ data }: { data: ServiceDeskData['investors'] }) {
   );
 }
 
+type Tab = 'overview' | 'requests' | 'signatures';
+
 export function ServiceDesk() {
+  return (
+    <React.Suspense fallback={null}>
+      <Desk />
+    </React.Suspense>
+  );
+}
+
+function Desk() {
   const can = useCan();
+  const params = useSearchParams();
+  const canDesk = can(P.SERVICEDESK_MANAGE);
+  const initialTab = params.get('tab');
+  const [tab, setTab] = React.useState<Tab>(canDesk && (initialTab === 'requests' || initialTab === 'signatures') ? initialTab : 'overview');
   const [dialog, setDialog] = React.useState<'message' | 'request' | 'capital' | null>(null);
-  const query = useQuery({ queryKey: ['service-desk'], queryFn: () => api<ServiceDeskData>('/insights/service-desk'), refetchInterval: 60_000 });
-  const d = query.data;
-  const k = d?.kpis;
   const canManage = can(P.INVESTORS_MANAGE);
+  const tabs = [
+    { key: 'overview' as const, label: 'Overview' },
+    ...(canDesk ? [{ key: 'requests' as const, label: 'Requests' }, { key: 'signatures' as const, label: 'Signatures' }] : []),
+  ];
 
   return (
     <>
@@ -240,7 +248,7 @@ export function ServiceDesk() {
               <Link href="/internal/investors">Investor portal</Link>
             </OsButton>
             {canManage && <OsButton onClick={() => setDialog('message')}>New secure message</OsButton>}
-            {canManage && (
+            {canDesk && (
               <OsButton tone="primary" onClick={() => setDialog('request')}>
                 + Service request
               </OsButton>
@@ -249,46 +257,75 @@ export function ServiceDesk() {
         }
       />
 
-      {query.isLoading ? (
-        <div className="grid gap-4">
-          <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Skeleton key={i} className="h-[112px] rounded-[14px]" />
-            ))}
-          </div>
-          <Skeleton className="h-[480px] rounded-[14px]" />
-        </div>
-      ) : query.error || !d || !k ? (
-        <OsCard>
-          <ErrorState message={(query.error as Error | null)?.message} onRetry={() => query.refetch()} />
-        </OsCard>
-      ) : (
-        <div className="grid gap-4">
-          <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
-            <OsKpiCard
-              label="Needs action today"
-              value={k.needsAction.total}
-              sub={`${k.needsAction.money} money · ${k.needsAction.docs} docs · ${k.needsAction.kyc} KYC/access${k.needsAction.requests ? ` · ${k.needsAction.requests} requests` : ''}`}
-            />
-            <OsKpiCard label="Money due in" value={formatCompactMoney(k.moneyIn.amount)} sub={`${k.moneyIn.count} investor obligation${k.moneyIn.count === 1 ? '' : 's'}`} />
-            <OsKpiCard label="Money due out" value={formatCompactMoney(k.moneyOut.amount)} sub={`${k.moneyOut.count} distribution${k.moneyOut.count === 1 ? '' : 's'} pending`} />
-            <OsKpiCard label="Publication queue" value={k.publicationQueue.count} sub={`${k.publicationQueue.draft} draft · ${k.publicationQueue.approved} approved`} />
-            <OsKpiCard label="Open requests" value={k.openRequests.count} sub={k.openRequests.count ? `Oldest ${k.openRequests.oldestAge?.replace(' old', '')}` : 'No unread requests'} />
-            <OsKpiCard label="Service risk" value={k.serviceRisk.count} sub={`${k.serviceRisk.overdue} overdue · ${k.serviceRisk.expiring} expiring KYC`} tint="pink" />
-          </div>
+      {tabs.length > 1 && <PillTabs tabs={tabs} value={tab} onChange={setTab} className="mb-4" />}
 
-          <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,2.14fr)_minmax(0,1fr)]">
-            <WorkQueue items={d.work} canAct={canManage} />
-            <QuickActions onCapital={() => setDialog('capital')} />
-          </div>
-
-          <Investor360 data={d.investors} />
-        </div>
-      )}
+      {tab === 'overview' && <Overview onCapital={() => setDialog('capital')} canTabs={canDesk} onGo={setTab} />}
+      {tab === 'requests' && canDesk && <RequestsPanel initialId={params.get('request')} />}
+      {tab === 'signatures' && canDesk && <SignaturesPanel canManage={canDesk} />}
 
       <SecureMessageDialog open={dialog === 'message'} onOpenChange={(o) => !o && setDialog(null)} />
       <ServiceRequestDialog open={dialog === 'request'} onOpenChange={(o) => !o && setDialog(null)} />
       <CapitalEventDialog open={dialog === 'capital'} onOpenChange={(o) => !o && setDialog(null)} />
     </>
+  );
+}
+
+function Overview({ onCapital, canTabs, onGo }: { onCapital: () => void; canTabs: boolean; onGo: (t: Tab) => void }) {
+  const query = useQuery({ queryKey: ['service-desk'], queryFn: () => api<ServiceDeskData>('/insights/service-desk'), refetchInterval: 60_000 });
+  const d = query.data;
+  const k = d?.kpis;
+
+  if (query.isLoading) {
+    return (
+      <div className="grid gap-4">
+        <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-[112px] rounded-[14px]" />
+          ))}
+        </div>
+        <Skeleton className="h-[480px] rounded-[14px]" />
+      </div>
+    );
+  }
+  if (query.error || !d || !k) {
+    return (
+      <OsCard>
+        <ErrorState message={(query.error as Error | null)?.message} onRetry={() => query.refetch()} />
+      </OsCard>
+    );
+  }
+  const hours = k.sla.medianFirstResponseHours;
+  return (
+    <div className="grid gap-4">
+      <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
+        <OsKpiCard
+          label="Needs action today"
+          value={k.needsAction.total}
+          sub={`${k.needsAction.money} money · ${k.needsAction.docs} docs · ${k.needsAction.kyc} KYC/access${k.needsAction.requests ? ` · ${k.needsAction.requests} requests` : ''}${k.needsAction.signatures ? ` · ${k.needsAction.signatures} signatures` : ''}`}
+        />
+        <OsKpiCard label="Money due in" value={formatCompactMoney(k.moneyIn.amount)} sub={`${k.moneyIn.count} investor obligation${k.moneyIn.count === 1 ? '' : 's'}`} />
+        <OsKpiCard label="Money due out" value={formatCompactMoney(k.moneyOut.amount)} sub={`${k.moneyOut.count} distribution${k.moneyOut.count === 1 ? '' : 's'} pending`} />
+        <OsKpiCard label="Publication queue" value={k.publicationQueue.count} sub={`${k.publicationQueue.draft} draft · ${k.publicationQueue.approved} approved`} />
+        <OsKpiCard
+          label="Open requests"
+          value={k.openRequests.count}
+          sub={k.openRequests.count ? `${k.openRequests.breached} SLA breached · ${k.openRequests.dueSoon} due soon · oldest ${k.openRequests.oldestAge?.replace(' old', '')}` : 'No open requests'}
+        />
+        <OsKpiCard label="Service risk" value={k.serviceRisk.count} sub={`${k.serviceRisk.overdue} overdue · ${k.serviceRisk.expiring} expiring KYC`} tint="pink" />
+      </div>
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <OsKpiCard label="Answered within SLA" value={k.sla.withinSlaPct === null ? '—' : `${k.sla.withinSlaPct}%`} sub={k.sla.judged ? `${k.sla.judged} request${k.sla.judged === 1 ? '' : 's'} · last ${k.sla.windowDays} days` : 'No requests to judge yet'} />
+        <OsKpiCard label="Median first response" value={hours === null ? '—' : hours < 1 ? `${Math.round(hours * 60)} min` : `${hours} h`} sub="Request to first staff reply, from message timestamps" />
+        <OsKpiCard label="Signatures awaiting" value={k.signatures.pending} sub={`${k.signatures.dueSoon} due within 2 days · typed-name acknowledgements`} />
+      </div>
+
+      <div className="grid items-stretch gap-4 xl:grid-cols-[minmax(0,2.14fr)_minmax(0,1fr)]">
+        <WorkQueue items={d.work} />
+        <QuickActions onCapital={onCapital} onGo={canTabs ? onGo : undefined} />
+      </div>
+
+      <Investor360 data={d.investors} />
+    </div>
   );
 }

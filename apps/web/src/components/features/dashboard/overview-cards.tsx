@@ -71,13 +71,13 @@ export function RiskCapacity({ data }: { data: InsightsDashboard['headroom'] }) 
   );
 }
 
-/** Liquidity horizon: stressed cover from now to T+30 against the policy floor (indicative stress). */
+/** Liquidity horizon: rolling 30-day cover from now to T+30 against the policy floor (liquidity engine, distributions not counted). */
 export function LiquidityHorizon({ data }: { data: InsightsDashboard['liquidityHorizon'] }) {
   const max = Math.max(...data.points.map((p) => p.cover), data.floor, 1);
   const top = Math.ceil(max + 0.4);
   return (
     <OsCard>
-      <OsCardHeader eyebrow="Liquidity horizon" title="Near-term cash capacity" indicative link={{ label: 'Cash ledger', href: '/internal/activity' }} />
+      <OsCardHeader eyebrow="Liquidity horizon" title="Near-term cash capacity" link={{ label: 'Cash ledger', href: '/internal/activity' }} />
       <OsCardBody className="pt-3">
         <div className="h-[230px] w-full">
           <ResponsiveContainer width="100%" height="100%">
@@ -101,9 +101,9 @@ export function LiquidityHorizon({ data }: { data: InsightsDashboard['liquidityH
                     <div className="rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-2.5 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
                       <div className="font-extrabold">{p.label === 'Now' ? 'Today' : p.label}</div>
                       <div className="mt-1 text-[#5a677c]">
-                        Stressed cover <b className="num text-foreground">{p.cover.toFixed(2)}×</b>
+                        30-day cover <b className="num text-foreground">{p.cover.toFixed(2)}×</b>
                       </div>
-                      <div className="text-[#6d7a8f]">Floor {data.floor.toFixed(2)}× (indicative)</div>
+                      <div className="text-[#6d7a8f]">Floor {data.floor.toFixed(2)}×{data.floorRef ? ` (${data.floorRef})` : ''}</div>
                     </div>
                   );
                 }}
@@ -115,7 +115,7 @@ export function LiquidityHorizon({ data }: { data: InsightsDashboard['liquidityH
         </div>
         <div className="mt-3 flex items-end justify-between border-t border-[#e8edf4] pt-3.5">
           <div>
-            <div className="text-[13.5px] text-[#5a677c]">Minimum stressed cover</div>
+            <div className="text-[13.5px] text-[#5a677c]">Minimum cover (house floor)</div>
             <div className="num mt-1 text-[16px] font-extrabold text-[#c4820f]">{data.floor.toFixed(2)}×</div>
           </div>
           <div className="num text-[15px] font-extrabold text-[#0a97a8]">Current {data.current.toFixed(2)}×</div>

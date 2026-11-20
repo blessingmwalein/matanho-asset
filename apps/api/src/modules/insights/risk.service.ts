@@ -1,10 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { LIMIT_METRIC_DIRECTION, LIMIT_METRIC_UNITS, formatCompactMoney, titleCase, type AssetClass, type LimitEvaluation, type LimitMetric } from '@nexus/shared';
+import { CASE_SEVERITY_LABELS, CASE_STATUS_LABELS, LIMIT_METRIC_DIRECTION, LIMIT_METRIC_UNITS, formatCompactMoney, titleCase, type AssetClass, type LimitEvaluation, type LimitMetric } from '@nexus/shared';
 import { D, money, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { CaseGenerator, OPEN_CASE } from '../cases/case-generator.service';
 import { LimitEngine } from '../limits/limit-engine.service';
 import { LimitsService } from '../limits/limits.service';
+import { LiquidityService } from '../liquidity/liquidity.service';
 import { compareLimits, isoDate, issuerShortName, latestEffective, limitKey, limitLabel, liquidityFloor } from './limit-view';
 import { RiskCalcService, SLEEVES, bookExposure, sleeveOf, type Sleeve, type VarBook, type VarPosition } from './risk-calc';
 import { indicative, seeded } from './sample-data';
@@ -18,8 +20,10 @@ import { indicative, seeded } from './sample-data';
  * state come from `LimitEngine` / `LimitsService`, including drafts pending approval) and the one-day VaR / expected
  * shortfall (historical simulation from stored price returns x current holdings, see risk-calc.ts; it returns `null` plus a
  * reason when there is not enough price history, never an estimate).
- * What is INDICATIVE (wrapped with `indicative()`): the forward liquidity path, risk budget (its tracking-error row), factor
- * scores, the heatmap, stress sensitivities, the risk-model label, and the per-limit stress column.
+ * The liquidity KPI, the forward liquidity path and the stress cover come from LiquidityService (one engine for the limit book,
+ * dashboard, risk page and private markets).
+ * What is INDICATIVE (wrapped with `indicative()`): risk budget (its tracking-error row), factor scores, the heatmap, stress
+ * sensitivities, the risk-model label, and the per-limit stress column.
  */
 
 /** Indicative sensitivities and assumptions. Shown to the user as such; never presented as a calibrated model. */
@@ -128,16 +132,20 @@ export class RiskInsightsService {
     private readonly limitEngine: LimitEngine,
     private readonly limitsService: LimitsService,
     private readonly riskCalc: RiskCalcService,
+    private readonly liquidity: LiquidityService,
+    private readonly caseGenerator: CaseGenerator,
   ) {}
 
   async overview() {
+    // keep the auto-opened compliance cases fresh without making this page wait for them (the generator is throttled to once a minute)
+    void this.caseGenerator.syncThrottled();
     const today = todayUtc();
     const in30 = new Date(today.getTime() + 30 * DAY);
     const staleBefore = new Date(today.getTime() - STALE_DAYS * DAY);
     const openApps = { status: { in: ['SUBMITTED', 'UNDER_REVIEW', 'INFORMATION_REQUESTED', 'RESUBMITTED'] }, riskFlags: { isEmpty: false } } satisfies Prisma.InvestorApplicationWhereInput;
-    const kycWhere = { status: 'ACTIVE', OR: [{ kycStatus: 'EXPIRED' }, { kycNextReviewAt: { lte: in30 } }] } satisfies Prisma.InvestorWhereInput;
+    const kycWhere = { status: 'ACTIVE', isHouse: false, OR: [{ kycStatus: 'EXPIRED' }, { kycNextReviewAt: { lte: in30 } }] } satisfies Prisma.InvestorWhereInput;
 
-    const [holdings, commitments, calls, heldSecurities, apps, appCount, kyc, kycCount, exceptions, exceptionCount, limitEval, activeLimits, limitViews] = await Promise.all([
+    const [holdings, commitments, calls, heldSecurities, apps, appCount, kyc, kycCount, exceptions, exceptionCount, limitEval, activeLimits, limitViews, liqInputs, openCases] = await Promise.all([
       this.prisma.holding.findMany({
         where: { portfolio: { status: { not: 'CLOSED' } } },
         select: {
@@ -173,6 +181,13 @@ export class RiskInsightsService {
       this.limitEngine.evaluate(),
       this.limitEngine.activeLimits(),
       this.limitsService.list({}),
+      this.liquidity.load(),
+      this.prisma.complianceCase.findMany({
+        where: { status: { in: OPEN_CASE } },
+        orderBy: [{ severity: 'desc' }, { createdAt: 'asc' }],
+        take: 200,
+        select: { id: true, ref: true, type: true, severity: true, status: true, subject: true, sourceKey: true, dueAt: true },
+      }),
     ]);
 
     // ── REAL exposures ───────────────────────────────────────────────────────
@@ -190,37 +205,17 @@ export class RiskInsightsService {
       if (!issuer || pct > issuer.pct) issuer = { ticker: h.security.ticker, name: h.security.name, portfolioId: h.portfolio.id, portfolioName: h.portfolio.name, pct };
     }
 
-    // ── liquidity (real balances + calls, indicative assumptions) ────────────
+    // ── liquidity: ONE engine (LiquidityService), shared with the limit book, the dashboard and private markets ────────────
+    // Base = the 30-day cover the limit book measures; stress = the downside scenario of the liquidity.scenarios setting.
     const m = RISK_MODEL;
+    const liqBase = this.liquidity.compute(liqInputs, { days: 90, scenario: 'BASE', step: 5 });
+    const liqDown = this.liquidity.compute(liqInputs, { days: 90, scenario: 'DOWNSIDE', step: 5 });
+    const cover = liqBase.cover30 ?? 0;
+    const stressCover = liqDown.cover30 ?? 0;
+    const callsDue30 = liqBase.outflows30.issuedCalls + liqBase.outflows30.forecastCalls;
     const fixedValue = bySleeve.get('fixed')!;
-    const liquid = cashValue.add(fixedValue.mul(m.fixedIncomeLiquidityFactor));
-    const liquidN = liquid.toNumber();
-    const baseline = total.mul(m.baselineOutflowPct).div(100).toNumber();
-    const callAmount = (c: (typeof calls)[number]) => c.amount.toNumber();
-    const callsDueBy = (limit: Date) => calls.filter((c) => c.dueDate && c.dueDate <= limit).reduce((a, c) => a + callAmount(c), 0);
-    const callsIn = (from: Date, to: Date) => calls.filter((c) => c.dueDate && c.dueDate > from && c.dueDate <= to).reduce((a, c) => a + callAmount(c), 0);
-    const calls30 = callsDueBy(in30);
-    const outflow30 = calls30 + baseline;
-    const cover = ratio(liquidN, outflow30);
-    const sm = m.stress;
-    const stressCover = ratio(liquidN * (1 - sm.liquidHaircut), outflow30 * sm.outflowMultiplier);
-
-    // forward path D0..D90 every 5 days (indicative; D0 is anchored on the real current cover)
-    const rnd = seeded('risk:forward');
-    const model = (d: number) => {
-      const at = new Date(today.getTime() + d * DAY);
-      const net = liquidN - callsDueBy(at) - baseline * (d / 30) * (1 - m.inflowOffset);
-      const win = callsIn(at, new Date(at.getTime() + 30 * DAY)) + baseline;
-      return ratio(Math.max(net, 0), win);
-    };
-    const m0 = model(0) || 1;
-    const stressFull = (1 - sm.liquidHaircut) / sm.outflowMultiplier;
-    const points = Array.from({ length: 19 }, (_, i) => {
-      const d = i * 5;
-      const cur = i === 0 ? cover : cover * (model(d) / m0) * (1 + (rnd() - 0.5) * 0.03);
-      const s = 1 - (1 - stressFull) * Math.min(1, 0.4 + (0.6 * d) / 30);
-      return { day: d, label: d === 0 ? 'Now' : `D${d}`, current: r2(cur), stress: r2(cur * s) };
-    });
+    // forward path D0..D90 every 5 days: the conservative rolling cover, base and downside (distributions are not counted)
+    const points = liqBase.points.map((p, i) => ({ day: p.day, label: p.label, current: r2(p.cover ?? 0), stress: r2(liqDown.points[i]?.cover ?? 0) }));
 
     // ── limit book (REAL: thresholds, actions, versions, usage and state come from LimitEngine / LimitsService) ──
     const floor = liquidityFloor(activeLimits);
@@ -322,7 +317,23 @@ export class RiskInsightsService {
 
     // ── compliance queue (REAL) ──────────────────────────────────────────────
     const daysUntil = (d: Date) => Math.round((d.getTime() - today.getTime()) / DAY);
+    // REAL compliance cases (CASE-####): auto-opened limit breaches and overdue KYC reviews plus manual cases. A KYC review that already has a
+    // case is shown as that case, not twice; limit-breach cases are counted under `limits` (humanAction), not again under compliance.
+    const kycCaseKeys = new Set(openCases.filter((c) => c.sourceKey?.startsWith('kyc:')).map((c) => c.sourceKey as string));
+    const rank = { CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3 } as const;
+    const caseItems = [...openCases]
+      .sort((a, b) => rank[a.severity] - rank[b.severity])
+      .slice(0, 4)
+      .map((c) => ({
+        id: `case-${c.id}`,
+        kind: 'CASE' as const,
+        title: c.subject,
+        sub: `${c.ref} · ${CASE_SEVERITY_LABELS[c.severity]} · ${CASE_STATUS_LABELS[c.status]}${c.dueAt ? ` · due ${toISODate(c.dueAt)}` : ''}`,
+        badge: CASE_SEVERITY_LABELS[c.severity],
+        href: '/internal/risk?tab=cases',
+      }));
     const cases = [
+      ...caseItems,
       ...apps.map((a) => ({
         id: `app-${a.id}`,
         kind: 'APPLICATION' as const,
@@ -331,7 +342,7 @@ export class RiskInsightsService {
         badge: a.submittedAt ? (daysUntil(a.submittedAt) === 0 ? 'Today' : `${Math.abs(daysUntil(a.submittedAt))} d open`) : 'Draft',
         href: `/internal/onboarding/${a.id}`,
       })),
-      ...kyc.map((k) => {
+      ...kyc.filter((k) => !kycCaseKeys.has(`kyc:${k.id}`)).map((k) => {
         const due = k.kycNextReviewAt ? daysUntil(k.kycNextReviewAt) : null;
         const expired = k.kycStatus === 'EXPIRED' || (due !== null && due < 0);
         return {
@@ -352,7 +363,8 @@ export class RiskInsightsService {
         href: '/internal/operations/reconciliation',
       })),
     ].slice(0, 8);
-    const complianceTotal = appCount + kycCount + exceptionCount;
+    const casesCounted = openCases.filter((c) => c.type !== 'LIMIT_BREACH').length;
+    const complianceTotal = appCount + Math.max(0, kycCount - kycCaseKeys.size) + exceptionCount + casesCounted;
 
     // ── early-warning signals ────────────────────────────────────────────────
     const stale = heldSecurities.filter((s) => s.priceDate < staleBefore).sort((a, b) => a.priceDate.getTime() - b.priceDate.getTime());
@@ -368,6 +380,18 @@ export class RiskInsightsService {
           badge: `${Math.round(r.utilisationPct)}%`,
           tone: r.state === 'breach' ? ('red' as const) : ('amber' as const),
           href: r.href,
+        })),
+      // serious cases a person opened (limit breaches already appear above as limit signals; overdue KYC is in the compliance queue)
+      ...openCases
+        .filter((c) => (c.severity === 'CRITICAL' || c.severity === 'HIGH') && c.type !== 'LIMIT_BREACH' && c.type !== 'KYC_EXPIRY')
+        .slice(0, 2)
+        .map((c) => ({
+          id: `case-${c.id}`,
+          title: `${c.ref}: ${c.subject}`,
+          sub: `Compliance case · ${CASE_SEVERITY_LABELS[c.severity]} · ${CASE_STATUS_LABELS[c.status]}`,
+          badge: CASE_SEVERITY_LABELS[c.severity],
+          tone: c.severity === 'CRITICAL' || c.status === 'ESCALATED' ? ('red' as const) : ('amber' as const),
+          href: '/internal/risk?tab=cases',
         })),
       ...calls
         .filter((c) => c.dueDate && c.dueDate <= in30)
@@ -463,7 +487,21 @@ export class RiskInsightsService {
       note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is sample data.',
     });
 
-    const forward = indicative({ floor: floor.threshold, floorRef: floor.ref, points, assumptions: { baselineOutflowPct: m.baselineOutflowPct, fixedIncomeLiquidityFactor: m.fixedIncomeLiquidityFactor, inflowOffset: m.inflowOffset, ...m.stress } });
+    // REAL: the forward liquidity path from LiquidityService (stored calls, forecast items, funding-plan sources and the scenario settings)
+    const forward = {
+      floor: floor.threshold,
+      floorRef: floor.ref,
+      points,
+      assumptions: {
+        baselineOutflowPct: liqBase.baseline.pct,
+        fixedIncomeLiquidityFactor: liqBase.resources.fixedIncomeFactor,
+        callMultiplier: liqDown.scenarioParams.callMultiplier,
+        distributionMultiplier: liqDown.scenarioParams.distributionMultiplier,
+        distributionDelayDays: liqDown.scenarioParams.distributionDelayDays,
+      },
+      basis: liqBase.basis,
+      stressScenario: 'DOWNSIDE' as const,
+    };
 
     // ── source populations ───────────────────────────────────────────────────
     const latestValuation = holdings.reduce<Date | null>((a, h) => (!a || h.valuationDate > a ? h.valuationDate : a), null);
@@ -507,16 +545,23 @@ export class RiskInsightsService {
       exposure,
       singleIssuer: issuer ? { ticker: issuer.ticker, name: issuer.name, portfolioId: issuer.portfolioId, portfolioName: issuer.portfolioName, pct: r2(issuer.pct) } : null,
       liquidity: {
-        liquid: money(liquid).toFixed(2),
-        callsDue30d: money(calls30).toFixed(2),
-        baselineOutflow: money(baseline).toFixed(2),
+        liquid: money(D(liqBase.resources.total)).toFixed(2),
+        callsDue30d: money(D(callsDue30)).toFixed(2),
+        baselineOutflow: money(D(liqBase.baseline.amount30)).toFixed(2),
         cover: r2(cover),
-        basis: `Cash plus ${Math.round(m.fixedIncomeLiquidityFactor * 100)}% of fixed income, divided by capital calls due within 30 days plus a ${m.baselineOutflowPct}% of NAV baseline outflow assumption.`,
+        basis: liqBase.basis,
+        // additive: the engine summary behind the cover
+        resources: liqBase.resources,
+        outflows30: liqBase.outflows30,
+        coverHorizon: liqBase.coverHorizon,
+        horizonDays: 90,
+        inflowsCounted: false as const,
         upcomingCalls: calls.slice(0, 5).map((c) => ({ ref: c.ref, amount: c.amount.toFixed(2), dueDate: c.dueDate ? toISODate(c.dueDate) : null, status: c.status, fund: c.commitment.fund.name })),
       },
-      stressCover: indicative({ cover: r2(stressCover) }),
+      // REAL: the downside-scenario 30-day cover from the same engine
+      stressCover: { cover: r2(stressCover), scenario: 'DOWNSIDE' as const, basis: 'Downside scenario of the liquidity engine: base forecast calls and fees flexed by the downside call multiplier, distributions not counted.' },
       posture,
-      compliance: { total: complianceTotal, enhancedReviews: appCount, kycReviews: kycCount, exceptions: exceptionCount },
+      compliance: { total: complianceTotal, enhancedReviews: appCount, kycReviews: Math.max(0, kycCount - kycCaseKeys.size), exceptions: exceptionCount, openCases: openCases.length, criticalCases: openCases.filter((c) => c.severity === 'CRITICAL').length, caseReviews: casesCounted },
       humanAction: { total: breaches.length + ambers.length + complianceTotal, limits: breaches.length + ambers.length, compliance: complianceTotal },
       riskMeasures,
       forward,
@@ -529,7 +574,7 @@ export class RiskInsightsService {
           navUsd: totalN,
           cashUsd: cashValue.toNumber(),
           fixedIncomeUsd: fixedValue.toNumber(),
-          callsDue30dUsd: calls30,
+          callsDue30dUsd: liqBase.outflows30.issuedCalls,
           equityPct: exposure.equityPct,
           fixedIncomePct: exposure.fixedIncomePct,
           privatePct: exposure.privatePct,

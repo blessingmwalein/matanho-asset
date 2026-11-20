@@ -20,16 +20,23 @@ import { InsightsModule } from './modules/insights/insights.module';
 import { InvestorPortalModule } from './modules/investor-portal/investor-portal.module';
 import { InvestorsModule } from './modules/investors/investors.module';
 import { LimitsModule } from './modules/limits/limits.module';
+import { LiquidityModule } from './modules/liquidity/liquidity.module';
 import { MarketDataModule } from './modules/market-data/market-data.module';
 import { NotificationsModule } from './modules/notifications/notifications.service';
 import { OrdersModule } from './modules/orders/orders.module';
+import { OperationsModule } from './modules/operations/operations.module';
+import { CasesModule } from './modules/cases/cases.module';
 import { PortfoliosModule } from './modules/portfolios/portfolios.module';
+import { PrivateMarketsModule } from './modules/private-markets/private-markets.module';
 import { PublicOnboardingModule } from './modules/public-onboarding/public-onboarding.module';
 import { ReconciliationModule } from './modules/reconciliation/reconciliation.module';
 import { ReportsModule } from './modules/reports/reports.module';
 import { SavedItemsModule } from './modules/saved-items/saved-items.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { StressModule } from './modules/stress/stress.module';
+import { PerformanceModule } from './modules/performance/performance.module';
+import { ServiceDeskModule } from './modules/service-desk/service-desk.module';
+import { SchedulesModule } from './modules/schedules/schedules.module';
 
 @Module({
   imports: [
@@ -41,10 +48,14 @@ import { StressModule } from './modules/stress/stress.module';
     StorageModule,
     NotificationsModule,
     SettingsModule,
+    LiquidityModule,
     LimitsModule,
     SavedItemsModule,
     MarketDataModule,
     StressModule,
+    PerformanceModule,
+    ServiceDeskModule,
+    SchedulesModule,
     DocumentsModule,
     AuthModule,
     // feature modules
@@ -52,7 +63,10 @@ import { StressModule } from './modules/stress/stress.module';
     ApplicationsModule,
     InvestorsModule,
     PortfoliosModule,
+    PrivateMarketsModule,
     OrdersModule,
+    OperationsModule,
+    CasesModule,
     DashboardModule,
     InvestorPortalModule,
     CustodianModule,

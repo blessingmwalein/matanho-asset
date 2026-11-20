@@ -94,7 +94,7 @@ function KpiRow({ d }: { d: InsightsDashboard }) {
         sub={k.oneDayRisk.varPct === null ? 'Not enough price history' : `${k.oneDayRisk.confidence}% VaR${k.oneDayRisk.observations ? ` · ${k.oneDayRisk.observations} obs` : ''}`}
         indicative={!!k.oneDayRisk.indicative}
       />
-      <OsKpiCard label="Liquidity cover" value={`${k.liquidityCover.cover.toFixed(2)}×`} sub={k.liquidityCover.sub} spark={d.liquidityHorizon.points.map((p) => p.cover)} sparkColor={OS_COLORS.teal} indicative />
+      <OsKpiCard label="Liquidity cover" value={`${k.liquidityCover.cover.toFixed(2)}×`} sub={k.liquidityCover.sub} spark={d.liquidityHorizon.points.map((p) => p.cover)} sparkColor={OS_COLORS.teal} />
       <OsKpiCard label="Private NAV" value={`${k.privateNav.pct.toFixed(1)}%`} sub={k.privateNav.sub} spark={waveFrom(31 + Math.round(k.privateNav.pct), 14, 0.2)} sparkColor={OS_COLORS.amber} href="/internal/private-markets" />
       <OsKpiCard
         label="Approval queue"

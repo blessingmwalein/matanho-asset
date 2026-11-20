@@ -8,7 +8,6 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/nx/layout';
 import { IndicativeTag, OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
-import { InfoDialog } from './info-dialog';
 import { LimitFormDialog } from './limit-form-dialog';
 import { LimitRegisterSheet, type LimitFocus } from './limit-register';
 import { SECTION_IDS } from './posture-section';
@@ -236,33 +235,31 @@ export function SignalsCard({ signals }: { signals: Signal[] }) {
   );
 }
 
-export function CasesCard({ cases, total }: { cases: CaseRow[]; total: number }) {
-  const [open, setOpen] = React.useState(false);
+export function CasesCard({ cases, total, canManage, onNew, onOpenAll }: { cases: CaseRow[]; total: number; canManage: boolean; onNew: () => void; onOpenAll?: () => void }) {
   return (
     <OsCard className="overflow-hidden">
       <OsCardHeader
         eyebrow="Compliance cases"
         title="Human decision queue"
+        link={onOpenAll ? { label: 'All cases', onClick: onOpenAll } : undefined}
         actions={
-          <Button variant="osSecondary" className="h-[44px] rounded-[12px] px-[18px] text-[14px] font-bold" onClick={() => setOpen(true)}>
-            + Case
-          </Button>
+          canManage ? (
+            <Button variant="osSecondary" className="h-[44px] rounded-[12px] px-[18px] text-[14px] font-bold" onClick={onNew}>
+              + Case
+            </Button>
+          ) : undefined
         }
       />
       <ul className="mt-4 divide-y divide-[#eceff4] border-t border-[#eceff4]">
         {cases.length === 0 ? (
           <li>
-            <EmptyState title="No open cases" description="No applications with risk flags, KYC reviews or reconciliation exceptions are waiting." className="py-10" />
+            <EmptyState title="No open cases" description="No compliance cases, applications with risk flags, KYC reviews or reconciliation exceptions are waiting." className="py-10" />
           </li>
         ) : (
           cases.map((c) => <Row key={c.id} title={c.title} sub={c.sub} badge={c.badge} href={c.href} />)
         )}
       </ul>
       {total > cases.length && <div className="border-t border-[#eceff4] px-[22px] py-3 text-[12.5px] text-[#6d7a8f]">Showing {cases.length} of {total} open items.</div>}
-      <InfoDialog open={open} onOpenChange={setOpen} title="New compliance case" description="Manual case creation is deferred.">
-        <p>The MVP has no case-management table. This queue is read from the real records: applications with risk flags awaiting review, investors whose KYC has expired or is due within 30 days, and open reconciliation exceptions.</p>
-        <p>To act on an item, open it from the list and record the decision there. Every decision is written to the audit trail.</p>
-      </InfoDialog>
     </OsCard>
   );
 }

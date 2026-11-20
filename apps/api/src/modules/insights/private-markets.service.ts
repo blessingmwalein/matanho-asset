@@ -1,12 +1,12 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { z } from 'zod';
-import { certificateStatus } from '@nexus/shared';
+import { FUND_TYPE_LABELS, PACING_PROFILE_LABELS, certificateStatus, type ForecastScenario, type PacingProfile } from '@nexus/shared';
 import { D, sum, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { LimitEngine } from '../limits/limit-engine.service';
+import { LiquidityService } from '../liquidity/liquidity.service';
 import { liquidityFloor } from './limit-view';
-import { indicative, seeded } from './sample-data';
 
 export const SCENARIOS = ['base', 'downside', 'upside'] as const;
 export const HORIZONS = ['90D', '6M', '12M'] as const;
@@ -23,85 +23,61 @@ const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', '
 const HORIZON_MONTHS: Record<Horizon, number> = { '90D': 3, '6M': 6, '12M': 12 };
 const FORECAST_MONTHS = 12;
 const STALE_DAYS = 60;
+/** The headline cover and the 90-day net cash flow always use this window, whichever chart horizon is selected. */
+const COVER_DAYS = 90;
+const SCENARIO_LABEL: Record<ForecastScenario, string> = { BASE: 'Base case', DOWNSIDE: 'Downside', UPSIDE: 'Upside' };
 
-/** Scenario levers (INDICATIVE): multipliers on pacing and timing shifts (days) of sample events. */
-const SCENARIO: Record<Scenario, { label: string; calls: number; dist: number; shiftCall: number; shiftDist: number }> = {
-  base: { label: 'Base case', calls: 1, dist: 1, shiftCall: 0, shiftDist: 0 },
-  downside: { label: 'Downside', calls: 1.3, dist: 0.5, shiftCall: -10, shiftDist: 30 },
-  upside: { label: 'Upside', calls: 0.85, dist: 1.4, shiftCall: 7, shiftDist: -10 },
-};
-
-/** Sample vehicles (INDICATIVE): no schema for them in the MVP. */
-const SAMPLE_VEHICLES = [
-  { key: 'sample-inf-ii', name: 'Infrastructure Fund II', ref: 'INF-014', typeKey: 'INFRASTRUCTURE', type: 'Infrastructure fund', commitment: 3_100_000, nav: 2_380_000, unfunded: 1_240_000, irr: 15.3 },
-  { key: 'sample-vc-iii', name: 'Africa Digital Ventures III', ref: 'VC-023', typeKey: 'VC', type: 'VC fund', commitment: 1_150_000, nav: 1_220_000, unfunded: 310_000, irr: 11.8 },
-  { key: 'sample-re-007', name: 'Eastgate Logistics Park', ref: 'RE-007', typeKey: 'REAL_ESTATE', type: 'Direct real estate', commitment: 2_100_000, nav: 2_640_000, unfunded: null, irr: 17.6 },
-  { key: 'sample-inf-011', name: 'Solar Platform II', ref: 'INF-011', typeKey: 'CO_INVEST', type: 'Co-investment', commitment: 1_840_000, nav: 2_030_000, unfunded: 580_000, irr: 19.4 },
-] as const;
-
-/** Sample cash events (INDICATIVE): days from today, confidence %, base amount. */
-const SAMPLE_EVENTS = [
-  { vehicle: 'Infrastructure Fund II', ref: 'INF-014', kind: 'CALL', offset: 21, confidence: 85, amount: 340_000 },
-  { vehicle: 'Africa Digital Ventures III', ref: 'VC-023', kind: 'DISTRIBUTION', offset: 44, confidence: 70, amount: 210_000 },
-  { vehicle: 'Solar Platform II', ref: 'INF-011', kind: 'CALL', offset: 76, confidence: 75, amount: 240_000 },
-  { vehicle: 'Eastgate Logistics Park', ref: 'RE-007', kind: 'DISTRIBUTION', offset: 112, confidence: 65, amount: 160_000 },
-  { vehicle: 'Infrastructure Fund II', ref: 'INF-014', kind: 'CALL', offset: 158, confidence: 60, amount: 290_000 },
-  { vehicle: 'Solar Platform II', ref: 'INF-011', kind: 'CALL', offset: 204, confidence: 55, amount: 180_000 },
-  { vehicle: 'Africa Digital Ventures III', ref: 'VC-023', kind: 'DISTRIBUTION', offset: 247, confidence: 55, amount: 140_000 },
-  { vehicle: 'Eastgate Logistics Park', ref: 'RE-007', kind: 'DISTRIBUTION', offset: 301, confidence: 50, amount: 220_000 },
-] as const;
-
-const TYPE_LABEL: Record<string, string> = { PRIVATE_EQUITY: 'PE fund', PRIVATE_CREDIT: 'Credit fund' };
-
-const addDays = (d: Date, n: number): Date => new Date(d.getTime() + n * 86400000);
 const daysBetween = (a: Date, b: Date): number => Math.round((b.getTime() - a.getTime()) / 86400000);
-const r100 = (n: number): number => Math.round(n / 100) * 100;
 const r1 = (n: number): number => Math.round(n * 10) / 10;
+const r2 = (n: number): number => Math.round(n * 100) / 100;
 const dec = (v: Prisma.Decimal): string => v.toFixed(2);
 const monthName = (d: Date): string => MONTHS[d.getUTCMonth()]!;
-
-/** Short-term fixed income that can be turned into same-day cash (T-bills / money-market style paper). */
-const isShortTerm = (ticker: string, name: string): boolean => /-TB-|TBILL|MMF/i.test(ticker) || /treasury bill|t-bill|money market/i.test(name);
 
 interface MonthRow {
   key: string;
   label: string;
   fullLabel: string;
   callsReal: number;
+  /** kept for response compatibility: always 0 now that forecast items are stored data (see callsForecast) */
   callsIndicative: number;
+  callsForecast: number;
   calls: number;
   distReal: number;
   distIndicative: number;
+  distForecast: number;
   dist: number;
   fees: number;
   net: number;
   closing: number;
 }
 
+/**
+ * Private Markets page. Everything here is computed from stored records: commitments and capital-call notices, the forecast items
+ * (CashflowForecastItem), the funding-plan sources (LiquiditySource) and the scenario multipliers (setting liquidity.scenarios).
+ * The liquidity cover is not calculated here: it comes from LiquidityService, the same engine the limit book, the dashboard and the
+ * risk page use, so every page shows one number.
+ */
 @Injectable()
 export class PrivateMarketsInsightsService {
   constructor(
     protected readonly prisma: PrismaService,
     private readonly limits: LimitEngine,
+    private readonly liquidity: LiquidityService,
   ) {}
 
   async overview(q: PrivateMarketsQuery) {
     const today = todayUtc();
-    const scen = SCENARIO[q.scenario];
+    const scenario = q.scenario.toUpperCase() as ForecastScenario;
     const nMonths = HORIZON_MONTHS[q.horizon];
 
-    const [commitments, events, holdings, openQuestions, certValues, activeLimits] = await Promise.all([
+    const [commitments, events, openQuestions, certValues, activeLimits, inputs, forecastByFund] = await Promise.all([
       this.prisma.commitment.findMany({
-        include: { fund: true, investor: { select: { id: true, ref: true, legalName: true } } },
+        include: { fund: true, investor: { select: { id: true, ref: true, legalName: true, isHouse: true } } },
         orderBy: [{ fund: { name: 'asc' } }, { createdAt: 'asc' }],
       }),
       this.prisma.capitalCall.findMany({
         include: { commitment: { select: { fund: { select: { id: true, ref: true, name: true } }, investor: { select: { legalName: true } } } } },
         orderBy: [{ issueDate: 'desc' }, { createdAt: 'desc' }],
-      }),
-      this.prisma.holding.findMany({
-        where: { status: 'CONFIRMED', portfolio: { status: 'ACTIVE' } },
-        select: { marketValue: true, security: { select: { ticker: true, name: true, assetClass: true } } },
       }),
       this.prisma.companyReportingQuestion.findMany({
         where: { status: 'OPEN' },
@@ -116,82 +92,92 @@ export class PrivateMarketsInsightsService {
         take: 60,
       }),
       this.limits.activeLimits(),
+      this.liquidity.load(),
+      this.prisma.cashflowForecastItem.groupBy({ by: ['fundId'], where: { status: 'FORECAST', kind: 'CALL', scenario: 'BASE' }, _sum: { amount: true }, _count: { _all: true } }),
     ]);
     // the house liquidity-cover floor is the ACTIVE liquidity-cover limit (maker-checked), not a constant
     const floor = liquidityFloor(activeLimits);
 
-    /* ── REAL: headline numbers ───────────────────────────────────────────── */
+    // one engine, two views of the same inputs: the 90-day cover / flows, and a year of events for the monthly chart
+    const h = this.liquidity.compute(inputs, { days: COVER_DAYS, scenario, step: 0 });
+    const hLong = this.liquidity.compute(inputs, { days: 366, scenario, step: 0 });
+    const res = h.resources;
+
+    /* ── headline numbers (stored data) ───────────────────────────────────── */
     const privateNav = sum(commitments.map((c) => c.nav));
     const unfunded = commitments.reduce((a, c) => a.add(Prisma.Decimal.max(D(0), D(c.amount).sub(D(c.calledAmount)))), D(0));
-    const holdingsTotal = sum(holdings.map((h) => h.marketValue));
+    const holdingsTotal = inputs.book.total;
     const totalAum = holdingsTotal.add(privateNav);
     const pctOfWhole = totalAum.isZero() ? 0 : r1(privateNav.div(totalAum).mul(100).toNumber());
     const vehicleCount = new Set(commitments.map((c) => c.fundId)).size;
 
-    /* ── REAL: liquidity sources ──────────────────────────────────────────── */
-    const freeCash = sum(holdings.filter((h) => h.security.assetClass === 'CASH').map((h) => h.marketValue));
-    const shortTermReal = sum(holdings.filter((h) => h.security.assetClass === 'FIXED_INCOME' && isShortTerm(h.security.ticker, h.security.name)).map((h) => h.marketValue));
-    const shortTermIsReal = shortTermReal.gt(0);
-    const cashNum = freeCash.toNumber();
-    const tbills = shortTermIsReal ? shortTermReal.toNumber() : r100(cashNum * 0.35);
-    const opening = cashNum + (shortTermIsReal ? tbills : 0);
-    const committedLine = Math.round((cashNum * 0.45) / 10_000) * 10_000;
-    const reserved = Math.round((cashNum * 0.12) / 10_000) * 10_000;
-
-    /* ── Monthly forecast: real issued items + INDICATIVE pacing ───────────── */
-    const rows = this.buildMonths({ today, scen, opening, privateNav: privateNav.toNumber(), unfunded: unfunded.toNumber(), events });
+    /* ── monthly plan: issued notices plus stored forecast items (scenario-adjusted) ── */
+    const opening = res.total;
+    const idxOf = (d: Date): number => (d.getUTCFullYear() - today.getUTCFullYear()) * 12 + d.getUTCMonth() - today.getUTCMonth();
+    const rows: MonthRow[] = Array.from({ length: FORECAST_MONTHS }, (_, i) => {
+      const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + i, 1));
+      return { key: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`, label: monthName(d), fullLabel: `${monthName(d)} ${d.getUTCFullYear()}`, callsReal: 0, callsIndicative: 0, callsForecast: 0, calls: 0, distReal: 0, distIndicative: 0, distForecast: 0, dist: 0, fees: 0, net: 0, closing: 0 };
+    });
+    for (const e of hLong.events) {
+      const i = idxOf(dateOf(e.date));
+      if (i < 0 || i >= FORECAST_MONTHS) continue;
+      const m = rows[i]!;
+      if (e.kind === 'CALL') {
+        if (e.source === 'NOTICE') m.callsReal += e.amount;
+        else m.callsForecast += e.amount;
+      } else if (e.kind === 'DISTRIBUTION') {
+        if (e.source === 'NOTICE') m.distReal += e.amount;
+        else m.distForecast += e.amount;
+      } else m.fees += e.amount;
+    }
+    let closing = opening;
+    for (const m of rows) {
+      m.callsReal = r2(m.callsReal);
+      m.callsForecast = r2(m.callsForecast);
+      m.distReal = r2(m.distReal);
+      m.distForecast = r2(m.distForecast);
+      m.fees = r2(m.fees);
+      m.calls = r2(m.callsReal + m.callsForecast);
+      m.dist = r2(m.distReal + m.distForecast);
+      m.net = r2(m.dist - m.calls - m.fees);
+      closing += m.net;
+      m.closing = Math.round(closing);
+    }
     const slice = rows.slice(0, nMonths);
-    const outflows = slice.reduce((a, m) => a + m.calls + m.fees, 0);
-    const available = opening + committedLine - reserved;
-    const cover = outflows > 0 ? r1(available / outflows) : null;
-    const avgOut = nMonths ? outflows / nMonths : 0;
-    const houseFloor = Math.round((reserved + floor.threshold * avgOut * 3) / 1000) * 1000;
     const projectedCalls = slice.reduce((a, m) => a + m.calls, 0);
     const projectedDist = slice.reduce((a, m) => a + m.dist, 0);
-    const net90 = rows.slice(0, 3).reduce((a, m) => a + m.net, 0);
+    const projectedFees = slice.reduce((a, m) => a + m.fees, 0);
     const worstMonth = [...slice].filter((m) => m.net < 0).sort((a, b) => a.net - b.net)[0];
+    // 90-day net cash flow of private-market events only (distributions less calls, fees and other outflows)
+    const net90 = h.events.filter((e) => e.day <= COVER_DAYS).reduce((a, e) => a + (e.inflow ? e.amount : -e.amount), 0);
+    // resources needed to keep the 30-day cover at the floor, given what falls due in the next 30 days
+    const houseFloor = Math.round((floor.threshold * h.outflows30.total) / 1000) * 1000;
+    const cover = h.cover30;
 
-    /* ── Next material cash events: real upcoming first, indicative fill ───── */
-    const upcomingReal = events
-      .filter((e) => e.status === 'ISSUED' || e.status === 'OVERDUE')
+    /* ── next material cash events: notices and stored forecast items ─────── */
+    const nextEvents = hLong.events
+      .filter((e) => e.kind === 'CALL' || e.kind === 'DISTRIBUTION')
+      .slice(0, 4)
       .map((e) => {
-        const due = e.dueDate ?? e.issueDate;
-        return { e, date: due < today ? today : due };
-      })
-      .sort((a, b) => a.date.getTime() - b.date.getTime())
-      .slice(0, 4);
-    const eventCards: Array<{ id: string; date: string; confidence: number | null; confidenceLabel: string; title: string; plan: string; net: number; kind: string; source: 'real' | 'indicative' }> = upcomingReal.map(({ e, date }) => ({
-      id: e.ref,
-      date: toISODate(date),
-      confidence: null,
-      confidenceLabel: e.status === 'OVERDUE' ? 'Overdue notice' : e.kind === 'CALL' ? 'Issued notice' : 'Announced',
-      title: `${e.commitment.fund.name} · ${e.kind === 'CALL' ? 'capital call' : 'distribution'}`,
-      plan: `${monthName(date)} liquidity plan`,
-      net: (e.kind === 'CALL' ? -1 : 1) * D(e.amount).toNumber(),
-      kind: e.kind,
-      source: 'real' as const,
-    }));
-    const sampleEvents = SAMPLE_EVENTS.map((s, i) => {
-      const shift = s.kind === 'CALL' ? scen.shiftCall : scen.shiftDist;
-      const date = addDays(today, Math.max(1, s.offset + shift));
-      const amount = r100(s.amount * (s.kind === 'CALL' ? scen.calls : scen.dist));
-      return {
-        id: `sample-event-${i}`,
-        date: toISODate(date),
-        confidence: s.confidence,
-        confidenceLabel: `${s.confidence}% confidence`,
-        title: `${s.vehicle} · ${s.kind === 'CALL' ? 'call' : 'distribution'}`,
-        plan: `${monthName(date)} liquidity plan`,
-        net: (s.kind === 'CALL' ? -1 : 1) * amount,
-        kind: s.kind,
-        source: 'indicative' as const,
-      };
-    }).sort((a, b) => a.date.localeCompare(b.date));
-    const nextEvents = [...eventCards, ...sampleEvents.slice(0, Math.max(0, 4 - eventCards.length))].sort((a, b) => a.date.localeCompare(b.date));
+        const date = dateOf(e.date);
+        const pct = Math.round(e.probability * 100);
+        return {
+          id: e.key,
+          date: e.date,
+          confidence: e.source === 'FORECAST' ? pct : null,
+          confidenceLabel: e.source === 'NOTICE' ? (e.status === 'OVERDUE' ? 'Overdue notice' : e.kind === 'CALL' ? 'Issued notice' : 'Announced') : `${pct}% probability`,
+          title: `${e.fund?.name ?? e.label ?? 'Firm'} · ${e.kind === 'CALL' ? 'capital call' : 'distribution'}`,
+          plan: `${monthName(date)} liquidity plan`,
+          net: r2((e.inflow ? 1 : -1) * e.amount),
+          kind: e.kind,
+          source: 'real' as const,
+        };
+      });
 
-    /* ── Inventory: real fund rows + 4 indicative vehicles ─────────────────── */
+    /* ── inventory: every fund with a commitment ───────────────────────────── */
     const byFund = new Map<string, typeof commitments>();
     for (const c of commitments) byFund.set(c.fundId, [...(byFund.get(c.fundId) ?? []), c]);
+    const forecastFor = new Map(forecastByFund.filter((g) => g.fundId).map((g) => [g.fundId!, { amount: D(g._sum.amount ?? 0), count: g._count._all }]));
     const realRows = Array.from(byFund.values()).map((cs) => {
       const fund = cs[0]!.fund;
       const commitment = sum(cs.map((c) => c.amount));
@@ -206,13 +192,14 @@ export class PrivateMarketsInsightsService {
         return r1(have.reduce((a, c) => a.add(D(pick(c)).mul(weightBase(c))), D(0)).div(w).toNumber());
       };
       const fundEvents = events.filter((e) => e.commitment.fund.id === fund.id);
+      const fc = forecastFor.get(fund.id);
       return {
         key: fund.id,
         kind: 'real' as const,
         name: fund.name,
         ref: fund.ref,
         typeKey: fund.type,
-        type: TYPE_LABEL[fund.type] ?? fund.type,
+        type: FUND_TYPE_LABELS[fund.type] ?? fund.type,
         vintage: fund.vintage,
         commitment: dec(commitment),
         called: dec(called),
@@ -223,10 +210,17 @@ export class PrivateMarketsInsightsService {
         tvpi: wavg((c) => c.tvpi),
         dpi: wavg((c) => c.dpi),
         asOf: toISODate(cs.reduce((a, c) => (c.asOf < a ? c.asOf : a), cs[0]!.asOf)),
+        // additive
+        holder: cs.every((c) => c.investor.isHouse) ? ('house' as const) : cs.some((c) => c.investor.isHouse) ? ('mixed' as const) : ('clients' as const),
+        pacingProfile: (fund.pacingProfile as PacingProfile | null) ?? null,
+        pacingLabel: fund.pacingProfile ? (PACING_PROFILE_LABELS[fund.pacingProfile as PacingProfile] ?? fund.pacingProfile) : null,
+        forecastCalls: dec(fc?.amount ?? D(0)),
+        forecastCallItems: fc?.count ?? 0,
         commitments: cs.map((c) => ({
           id: c.id,
           investor: c.investor.legalName,
           investorRef: c.investor.ref,
+          isHouse: c.investor.isHouse,
           amount: dec(D(c.amount)),
           called: dec(D(c.calledAmount)),
           distributed: dec(D(c.distributedAmount)),
@@ -248,27 +242,24 @@ export class PrivateMarketsInsightsService {
         })),
       };
     });
-    const sampleRows = SAMPLE_VEHICLES.map((v) => ({
-      key: v.key,
-      kind: 'indicative' as const,
-      name: v.name,
-      ref: v.ref,
-      typeKey: v.typeKey,
-      type: v.type,
-      commitment: String(v.commitment),
-      nav: String(v.nav),
-      unfunded: v.unfunded === null ? null : String(v.unfunded),
-      irr: v.irr,
-    }));
 
-    /* ── Exceptions: real first, indicative top-up ─────────────────────────── */
+    /* ── exceptions: all computed from records ─────────────────────────────── */
     type Exc = { id: string; severity: 'red' | 'amber' | 'blue'; title: string; detail: string; action: string; target: { kind: 'vehicle' | 'link' | 'model' | 'info'; ref?: string; href?: string }; indicative: boolean };
     const exceptions: Exc[] = [];
+    if (cover !== null && cover < floor.threshold) {
+      exceptions.push({ id: 'cover-below-floor', severity: 'red', title: 'Liquidity cover below the house floor', detail: `${cover.toFixed(2)}× against a ${floor.threshold.toFixed(2)}× floor${floor.ref ? ` (${floor.ref})` : ''} · ${SCENARIO_LABEL[scenario].toLowerCase()}`, action: 'Model', target: { kind: 'model' }, indicative: false });
+    }
     for (const row of realRows) {
       const age = daysBetween(dateOf(row.asOf), today);
       if (age > STALE_DAYS) {
         exceptions.push({ id: `stale-${row.key}`, severity: 'red', title: `${row.name} valuation stale`, detail: `${age} days since valuation · ${compactUsd(Number(row.nav))} NAV`, action: 'Review', target: { kind: 'vehicle', ref: row.key }, indicative: false });
       }
+      if (row.holder !== 'clients' && Number(row.unfunded) > 0 && row.forecastCallItems === 0) {
+        exceptions.push({ id: `nosched-${row.key}`, severity: 'amber', title: `${row.name} has no forecast calls`, detail: `${compactUsd(Number(row.unfunded))} unfunded and no capital calls in the forecast`, action: 'Model', target: { kind: 'vehicle', ref: row.key }, indicative: false });
+      }
+    }
+    if (h.excluded.pastDueForecast > 0) {
+      exceptions.push({ id: 'forecast-past-due', severity: 'amber', title: `${h.excluded.pastDueForecast} forecast item${h.excluded.pastDueForecast === 1 ? ' is' : 's are'} past their date`, detail: 'Still marked Forecast, so they count as due today. Mark them realised or move the date.', action: 'Model', target: { kind: 'model' }, indicative: false });
     }
     const seenCert = new Set<string>();
     for (const v of certValues) {
@@ -297,40 +288,33 @@ export class PrivateMarketsInsightsService {
         id: 'calls-exceed-distributions',
         severity: 'blue',
         title: `${MONTHS[Number(worstMonth.key.slice(5)) - 1]} calls exceed distributions`,
-        detail: `${compactUsd(Math.abs(worstMonth.net))} projected net outflow · ${scen.label.toLowerCase()}`,
+        detail: `${compactUsd(Math.abs(worstMonth.net))} projected net outflow · ${SCENARIO_LABEL[scenario].toLowerCase()}`,
         action: 'Model',
         target: { kind: 'model' },
-        indicative: worstMonth.callsIndicative > 0 || worstMonth.fees > 0,
+        indicative: false,
       });
     }
-    const sampleExceptions: Exc[] = [
-      { id: 'sample-eastgate', severity: 'amber', title: 'Eastgate Logistics Park cap-rate evidence', detail: 'Independent valuation evidence incomplete', action: '2d', target: { kind: 'info' }, indicative: true },
-      { id: 'sample-adv', severity: 'amber', title: 'Africa Digital Ventures III valuation stale', detail: `74 days · ${compactUsd(1_220_000)} NAV`, action: 'Review', target: { kind: 'info' }, indicative: true },
-      { id: 'sample-solar', severity: 'blue', title: 'Solar Platform II capex draw timing', detail: 'Sponsor has not confirmed the draw date', action: 'Model', target: { kind: 'model' }, indicative: true },
-    ];
-    for (const s of sampleExceptions) if (exceptions.length < 4) exceptions.push(s);
     const sevOrder = { red: 0, amber: 1, blue: 2 } as const;
     exceptions.sort((a, b) => sevOrder[a.severity] - sevOrder[b.severity]);
 
-    /* ── Lineage: which numbers are real vs indicative ─────────────────────── */
+    /* ── lineage: where each number comes from (all stored; nothing here is sample data) ── */
     const lineage = [
-      { item: 'Private NAV, unfunded commitments, vehicle count', source: 'real', basis: `${commitments.length} commitment row${commitments.length === 1 ? '' : 's'} across ${vehicleCount} fund${vehicleCount === 1 ? '' : 's'}. NAV is administrator-reported (Commitment.nav); unfunded = commitment less called.` },
-      { item: '% of whole portfolio', source: 'real', basis: 'Private NAV divided by confirmed holdings of active portfolios plus private NAV.' },
-      { item: 'Opening liquidity', source: 'real', basis: `Cash holdings plus ${shortTermIsReal ? 'short-term fixed income (T-bill style paper)' : 'short-term fixed income (none found, so excluded)'} across active portfolios (confirmed holdings, simplified MVP valuation).` },
-      { item: 'Issued capital calls and distributions', source: 'real', basis: 'CapitalCall rows with status Issued or Overdue are placed in the month they fall due.' },
-      { item: 'Investment inventory (Matanho Growth Fund I, Private Credit Fund I)', source: 'real', basis: 'Commitments summed across investors; IRR is NAV-weighted administrator-reported IRR.' },
-      { item: 'Valuation staleness and company reporting items', source: 'real', basis: `Commitment.asOf older than ${STALE_DAYS} days; open company questions and certificate expiry dates from company reporting packs.` },
-      { item: 'Future call pacing, distributions and fees', source: 'indicative', basis: 'Deterministic pacing model on real unfunded commitments and NAV, scaled by the selected scenario. Not a manager forecast.' },
-      { item: 'Committed liquidity line, reserved margin, house floor, liquidity cover', source: 'indicative', basis: `Sample values derived from cash. House floor = reserved margin plus ${floor.threshold}x three months of projected outflows; the multiple is ${floor.ref ? `the active liquidity-cover limit (${floor.ref})` : 'a default because no liquidity-cover limit is active'}.` },
-      ...(shortTermIsReal ? [] : [{ item: 'T-bills / MMF same-day line', source: 'indicative', basis: 'No short-term fixed income found, so a sample amount is shown in the funding waterfall only.' }]),
-      { item: 'Four sample vehicles, their events and exceptions', source: 'indicative', basis: 'Infrastructure Fund II, Africa Digital Ventures III, Eastgate Logistics Park and Solar Platform II are demonstration rows. They are not in the KPI strip.' },
+      { item: 'Private NAV, unfunded commitments, vehicle count', source: 'real', basis: `${commitments.length} commitment row${commitments.length === 1 ? '' : 's'} across ${vehicleCount} fund${vehicleCount === 1 ? '' : 's'}, including the firm's own house account. NAV is administrator-reported (Commitment.nav); unfunded = commitment less called.` },
+      { item: '% of whole portfolio', source: 'real', basis: 'Private NAV divided by the holdings of active portfolios plus private NAV.' },
+      { item: 'Opening liquidity, funding waterfall', source: 'real', basis: `Portfolio cash plus ${Math.round(res.fixedIncomeFactor * 100)}% of fixed income (setting risk.params) plus the active funding-plan sources: cash, T-bills / money-market and committed lines add, reserved amounts subtract.` },
+      { item: 'Issued capital calls and distributions', source: 'real', basis: 'CapitalCall rows with status Issued or Overdue sit on their due date, as entered (not flexed by the scenario).' },
+      { item: 'Forecast calls, distributions and fees', source: 'real', basis: `Stored forecast items (private-markets forecast editor), weighted by their probability. The ${SCENARIO_LABEL[scenario].toLowerCase()} scenario multiplies base calls and fees by ${h.scenarioParams.callMultiplier}, base distributions by ${h.scenarioParams.distributionMultiplier} and delays them ${h.scenarioParams.distributionDelayDays} days (setting liquidity.scenarios). Generated call schedules follow each fund's pacing profile.` },
+      { item: 'Liquidity cover, house floor', source: 'real', basis: `One engine (LiquidityService) for the limit book, dashboard, risk page and this page: resources divided by the next 30 days of issued calls, forecast outflows and a ${h.baseline.pct}% of book value baseline outflow. Distributions are not counted. The floor is ${floor.ref ? `the active liquidity-cover limit (${floor.ref}, ${floor.threshold}×)` : `a default of ${floor.threshold}× because no liquidity-cover limit is active`}.` },
+      { item: 'Investment inventory, valuation staleness, company reporting items', source: 'real', basis: `Commitments summed across investors (IRR is NAV-weighted administrator-reported IRR); Commitment.asOf older than ${STALE_DAYS} days is flagged; open company questions and certificate expiry come from company reporting packs.` },
     ];
+
+    const { points: _p, events: _e, ...liquiditySummary } = h;
 
     return {
       asOf: toISODate(today),
       currency: 'USD',
       scenario: q.scenario,
-      scenarioLabel: scen.label,
+      scenarioLabel: SCENARIO_LABEL[scenario],
       horizon: q.horizon,
       kpis: {
         privateNav: dec(privateNav),
@@ -338,32 +322,48 @@ export class PrivateMarketsInsightsService {
         totalAum: dec(totalAum),
         unfunded: dec(unfunded),
         vehicles: vehicleCount,
-        // 90-day net cashflow mixes real issued items with indicative pacing, so the cell is flagged
-        netCashflow90d: indicative({ value: net90, scenarioLabel: scen.label }),
+        netCashflow90d: { value: r2(net90), scenarioLabel: SCENARIO_LABEL[scenario] },
       },
-      openingLiquidity: { value: dec(D(opening)), cash: dec(freeCash), shortTerm: dec(D(shortTermIsReal ? tbills : 0)), basis: 'Cash + eligible short term' },
-      forecast: indicative({
+      openingLiquidity: {
+        value: dec(D(opening)),
+        cash: dec(D(res.bookCash + res.houseCash)),
+        shortTerm: dec(D(res.bookFixedLiquid + res.tbillMmf)),
+        basis: 'Cash, liquid fixed income and funding-plan sources, net of reserved',
+        // additive
+        committedLine: dec(D(res.committedLine)),
+        reserved: dec(D(res.reserved)),
+      },
+      forecast: {
         months: slice,
-        projectedCalls,
-        projectedDistributions: projectedDist,
-        netTotal: projectedDist - projectedCalls - slice.reduce((a, m) => a + m.fees, 0),
+        projectedCalls: r2(projectedCalls),
+        projectedDistributions: r2(projectedDist),
+        netTotal: r2(projectedDist - projectedCalls - projectedFees),
         openingLiquidity: opening,
         houseFloor,
         cover,
         minCover: floor.threshold,
         minCoverRef: floor.ref,
-        coverState: cover === null ? 'none' : cover >= floor.threshold ? 'above' : 'below',
-        realCallsInWindow: slice.reduce((a, m) => a + m.callsReal, 0),
-      }),
+        coverState: cover === null ? ('none' as const) : cover >= floor.threshold ? ('above' as const) : ('below' as const),
+        realCallsInWindow: r2(slice.reduce((a, m) => a + m.callsReal, 0)),
+        // additive
+        coverHorizon: h.coverHorizon,
+        horizonDays: COVER_DAYS,
+        basis: h.basis,
+      },
+      // additive: the engine summary behind every cover figure, and the scenario levers from the settings
+      liquidity: liquiditySummary,
+      scenarios: inputs.scenarios,
       waterfall: [
-        { key: 'cash', label: 'Free USD operating cash', value: cashNum, source: 'real' },
-        { key: 'tbills', label: 'T-bills / MMF same-day', value: tbills, source: shortTermIsReal ? 'real' : 'indicative' },
-        { key: 'line', label: 'Committed liquidity line', value: committedLine, source: 'indicative' },
-        { key: 'reserved', label: 'Reserved for settlement / margin', value: reserved, source: 'indicative' },
+        { key: 'cash', label: 'Portfolio cash (confirmed holdings)', value: res.bookCash, source: 'real' as const },
+        { key: 'fixed', label: `Fixed income at ${Math.round(res.fixedIncomeFactor * 100)}% liquidity`, value: res.bookFixedLiquid, source: 'real' as const },
+        { key: 'housecash', label: 'House cash (funding plan)', value: res.houseCash, source: 'real' as const },
+        { key: 'tbills', label: 'T-bills / money-market (funding plan)', value: res.tbillMmf, source: 'real' as const },
+        { key: 'line', label: 'Committed liquidity line', value: res.committedLine, source: 'real' as const },
+        { key: 'reserved', label: 'Reserved for settlement / margin', value: res.reserved, source: 'real' as const },
       ],
       nextEvents,
       exceptions,
-      inventory: { real: realRows, samples: indicative({ rows: sampleRows }) },
+      inventory: { real: realRows, samples: { rows: [] as never[] } },
       valuations: commitments.map((c) => {
         const age = daysBetween(c.asOf, today);
         return { id: c.id, fund: c.fund.name, fundRef: c.fund.ref, investor: c.investor.legalName, nav: dec(D(c.nav)), asOf: toISODate(c.asOf), ageDays: age, stale: age > STALE_DAYS };
@@ -380,65 +380,6 @@ export class PrivateMarketsInsightsService {
       })),
       lineage,
     };
-  }
-
-  /** 12 month buckets starting at the current month. Real issued items land in their due month; the rest is pacing. */
-  private buildMonths(a: {
-    today: Date;
-    scen: (typeof SCENARIO)[Scenario];
-    opening: number;
-    privateNav: number;
-    unfunded: number;
-    events: Array<{ kind: string; status: string; amount: Prisma.Decimal; issueDate: Date; dueDate: Date | null }>;
-  }): MonthRow[] {
-    const { today, scen } = a;
-    const idxOf = (d: Date): number => (d.getUTCFullYear() - today.getUTCFullYear()) * 12 + d.getUTCMonth() - today.getUTCMonth();
-    const shape = seeded('private-markets:pacing');
-    const rows: MonthRow[] = [];
-    for (let i = 0; i < FORECAST_MONTHS; i++) {
-      const d = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + i, 1));
-      rows.push({ key: `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`, label: monthName(d), fullLabel: `${monthName(d)} ${d.getUTCFullYear()}`, callsReal: 0, callsIndicative: 0, calls: 0, distReal: 0, distIndicative: 0, dist: 0, fees: 0, net: 0, closing: 0 });
-    }
-
-    // REAL: issued / overdue notices
-    for (const e of a.events) {
-      if (e.status !== 'ISSUED' && e.status !== 'OVERDUE') continue;
-      const due = e.dueDate ?? e.issueDate;
-      const eff = due < today ? today : due;
-      const i = idxOf(eff);
-      if (i < 0 || i >= FORECAST_MONTHS) continue;
-      if (e.kind === 'CALL') rows[i]!.callsReal += D(e.amount).toNumber();
-      else rows[i]!.distReal += D(e.amount).toNumber();
-    }
-
-    // INDICATIVE: sample vehicle events, scenario-adjusted
-    for (const s of SAMPLE_EVENTS) {
-      const shift = s.kind === 'CALL' ? scen.shiftCall : scen.shiftDist;
-      const i = idxOf(addDays(today, Math.max(1, s.offset + shift)));
-      if (i < 0 || i >= FORECAST_MONTHS) continue;
-      const amount = r100(s.amount * (s.kind === 'CALL' ? scen.calls : scen.dist));
-      if (s.kind === 'CALL') rows[i]!.callsIndicative += amount;
-      else rows[i]!.distIndicative += amount;
-    }
-
-    // INDICATIVE: pacing on real unfunded commitments / NAV, and fee drag on real NAV
-    const dim = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 0)).getUTCDate();
-    const frac0 = Math.min(1, Math.max(0.25, (dim - today.getUTCDate() + 1) / dim));
-    let closing = a.opening;
-    rows.forEach((m, i) => {
-      const f = i === 0 ? frac0 : 1;
-      const sc = 0.55 + shape() * 0.9;
-      const sd = 0.55 + shape() * 0.9;
-      m.callsIndicative += r100(a.unfunded * 0.032 * sc * scen.calls * f);
-      m.distIndicative += r100(a.privateNav * 0.011 * sd * scen.dist * f);
-      m.fees = r100(Math.max(8_000, a.privateNav * 0.0035) * f);
-      m.calls = m.callsReal + m.callsIndicative;
-      m.dist = m.distReal + m.distIndicative;
-      m.net = m.dist - m.calls - m.fees;
-      closing += m.net;
-      m.closing = Math.round(closing);
-    });
-    return rows;
   }
 }
 

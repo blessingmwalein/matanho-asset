@@ -141,6 +141,22 @@ export class PriceService {
     return (await this.returnsMany([securityId], window)).get(securityId) ?? { dates: [], returns: [], sources: [] };
   }
 
+  /**
+   * Closest stored close on or before `date` (YYYY-MM-DD) for each security (one query). Securities with no bar on or before
+   * that date are absent from the map. The close is returned as exact text so callers can use Decimal arithmetic.
+   */
+  async closesAtOrBefore(securityIds: string[], date: string): Promise<Map<string, { date: string; close: string; source: string }>> {
+    const out = new Map<string, { date: string; close: string; source: string }>();
+    if (!securityIds.length) return out;
+    const rows = await this.prisma.$queryRaw<Array<{ securityId: string; date: Date; close: string; source: string }>>(Prisma.sql`
+      SELECT DISTINCT ON ("securityId") "securityId", "date", "close"::text AS "close", "source"
+      FROM "SecurityPrice"
+      WHERE "securityId" IN (${Prisma.join(securityIds)}) AND "date" <= ${date}::date
+      ORDER BY "securityId", "date" DESC`);
+    for (const r of rows) out.set(r.securityId, { date: toISODate(r.date), close: r.close, source: r.source });
+    return out;
+  }
+
   /** Number of stored bars and their first / last date per security. */
   async historyStats(securityIds?: string[]): Promise<Map<string, HistoryStat>> {
     const groups = await this.prisma.securityPrice.groupBy({

@@ -30,7 +30,7 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
   const stats = [
     { label: 'Current', value: fmtX(pts[0]!.current), sub: 'Now' },
     { label: 'Minimum current', value: fmtX(minCur), sub: 'Forecast low' },
-    { label: 'Minimum stress', value: fmtX(minStress), sub: 'Severe path' },
+    { label: 'Minimum stress', value: fmtX(minStress), sub: 'Downside path' },
     { label: 'Headroom to floor', value: `${headroom < 0 ? '−' : ''}${Math.abs(headroom).toFixed(2)}×`, sub: 'Stress minimum', bad: headroom < 0 },
   ];
 
@@ -39,8 +39,7 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
       <OsCardHeader
         eyebrow="Forward liquidity risk"
         title="30-day liquidity cover"
-        description={`Current and stressed liquidity against the house floor over the next ${h} days. Axis labels and legend remain visible at all screen sizes.`}
-        indicative
+        description={`Rolling 30-day cover against the house floor over the next ${h} days, in the base case and in the downside scenario. Axis labels and legend remain visible at all screen sizes.`}
         actions={
           <OsSegmented
             value={h}
@@ -82,7 +81,7 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
                     <div className="min-w-[200px] rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-3 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
                       <div className="mb-2 font-extrabold">{r.day === 0 ? 'Now' : `In ${r.day} days`}</div>
                       <TipLine color={TEAL} label="Current forecast" value={fmtX(r.current)} />
-                      <TipLine color={VIOLET} label="Severe stress" value={fmtX(r.stress)} />
+                      <TipLine color={VIOLET} label="Downside scenario" value={fmtX(r.stress)} />
                       <TipLine color={FLOOR} label="House floor" value={fmtX(floor)} />
                       <div className={cn('mt-1.5 border-t border-[#eceff4] pt-1.5 font-bold', r.stress < floor ? 'text-danger' : 'text-success')}>
                         {r.stress < floor ? 'Stress below floor' : `Stress headroom ${(r.stress - floor).toFixed(2)}×`}
@@ -112,13 +111,12 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
 
       <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-[#e8edf4] bg-[#fbfcfe] px-[22px] py-3.5 text-[13.5px] text-[#4a5568]">
         <span className="flex items-center gap-2"><i className="h-[3px] w-6 rounded" style={{ background: TEAL }} /> Current forecast</span>
-        <span className="flex items-center gap-2"><i className="h-0 w-6 border-t-[3px] border-dashed" style={{ borderColor: VIOLET }} /> Severe stress</span>
+        <span className="flex items-center gap-2"><i className="h-0 w-6 border-t-[3px] border-dashed" style={{ borderColor: VIOLET }} /> Downside scenario</span>
         <span className="flex items-center gap-2"><i className="h-0 w-6 border-t-[3px] border-dashed" style={{ borderColor: FLOOR }} /> House floor · {fmtX(floor)}</span>
         <span className="ml-auto text-[#6d7a8f]">Hover / tap chart for point detail</span>
       </div>
       <div className="rounded-b-[14px] border-t border-[#eceff4] px-[22px] py-3 text-[12.5px] leading-relaxed text-[#6d7a8f]">
-        Now is the real cover from cash, fixed income and the capital-call register. The path and stress are indicative: {a.baselineOutflowPct}% of NAV baseline outflow, {Math.round((a.fixedIncomeLiquidityFactor ?? 0) * 100)}% of fixed income counted as liquid,
-        stress = {Math.round((a.liquidHaircut ?? 0) * 100)}% haircut and {a.outflowMultiplier}× outflows.
+        Calculated by the liquidity engine from portfolio cash, {Math.round((a.fixedIncomeLiquidityFactor ?? 0) * 100)}% of fixed income, the funding-plan sources, issued capital-call notices, forecast items and a {a.baselineOutflowPct}% of book value baseline outflow per 30 days. Distributions are not counted. The downside scenario flexes forecast calls by ×{a.callMultiplier ?? 1}; the same engine gives the limit book, dashboard and private-markets cover.
       </div>
     </OsCard>
   );

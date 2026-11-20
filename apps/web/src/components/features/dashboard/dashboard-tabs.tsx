@@ -95,18 +95,18 @@ export function RiskLiquidityTab({ data }: { data: InsightsDashboard }) {
 
       <div className="grid gap-4">
         <OsCard>
-          <OsCardHeader eyebrow="Liquidity" title="Cash cover" indicative description="Real cash and liquid holdings against real capital calls; the stress assumption is indicative." link={{ label: 'Cash ledger', href: '/internal/activity' }} />
+          <OsCardHeader eyebrow="Liquidity" title="Cash cover" description="Portfolio cash, liquid fixed income and funding-plan sources against issued capital calls, forecast outflows and a baseline outflow assumption." link={{ label: 'Cash ledger', href: '/internal/activity' }} />
           <OsCardBody className="grid gap-4 pt-5 sm:grid-cols-2">
             <Fact label="Cash on book" value={formatMoney(liquidity.cash, data.currency, { decimals: 0 })} sub={`${liquidity.cashPct.toFixed(1)}% of the whole book`} />
             <Fact label="Fixed income" value={formatMoney(liquidity.fixedIncome, data.currency, { decimals: 0 })} sub="Liquid sovereign paper" />
             <Fact label="Capital calls due ≤ 30d" value={formatMoney(liquidity.callsDue.amount, data.currency, { decimals: 0 })} sub={`${liquidity.callsDue.count} call${liquidity.callsDue.count === 1 ? '' : 's'}`} />
             <div>
-              <div className="os-label">30-day stressed cover</div>
+              <div className="os-label">30-day liquidity cover</div>
               <div className="num mt-2 flex items-center gap-3 text-[24px] font-extrabold">
                 {liquidity.cover30.toFixed(2)}×
                 <StatusChip tone={coverState === 'within' ? 'green' : 'red'}>{coverState === 'within' ? 'Above floor' : 'Below floor'}</StatusChip>
               </div>
-              <div className="mt-1.5 text-[13px] text-[#6d7a8f]">Policy floor {data.liquidityHorizon.floor.toFixed(2)}× (indicative)</div>
+              <div className="mt-1.5 text-[13px] text-[#6d7a8f]">Policy floor {data.liquidityHorizon.floor.toFixed(2)}×{data.liquidityHorizon.floorRef ? ` (${data.liquidityHorizon.floorRef})` : ''}</div>
             </div>
           </OsCardBody>
         </OsCard>

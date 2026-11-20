@@ -54,7 +54,9 @@ export class InvestorsService {
   }
 
   async list(q: InvestorListQuery) {
+    // the firm's own house account is not a client: it never appears in the register
     const where: Prisma.InvestorWhereInput = {
+      isHouse: false,
       ...(q.kycStatus ? { kycStatus: q.kycStatus } : {}),
       ...(q.status ? { status: q.status } : {}),
       ...(q.investorType ? { investorType: q.investorType } : {}),
@@ -124,7 +126,7 @@ export class InvestorsService {
   /** Slim list for selects (investor pickers). */
   async options() {
     const rows = await this.prisma.investor.findMany({
-      where: { status: { not: 'CLOSED' } },
+      where: { status: { not: 'CLOSED' }, isHouse: false },
       orderBy: { legalName: 'asc' },
       select: { id: true, ref: true, legalName: true, baseCurrency: true },
     });

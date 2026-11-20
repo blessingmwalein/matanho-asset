@@ -130,3 +130,12 @@ This wipes the demo data in that database (the append-only audit table is kept) 
 | One-click demo logins fail with "Invalid email or password" | `NEXT_PUBLIC_DEMO_PASSWORD` doesn't match `DEMO_PASSWORD`. Fix it and redeploy the web |
 | Dashboard empty / no users | Seeding didn't run. Check the API log for the seed output, or run the re-seed command above |
 | Uploads fail | File over 15 MB or an unsupported type (PDF, image, CSV, Excel, Word, text are accepted) |
+
+## Phase 3 notes (real backend modules)
+
+- **Migrations and roles are automatic.** `npm run start:prod` / the Docker command runs `prisma migrate deploy`, then `node dist/seed/sync-roles.js` (adds any new default permissions to existing roles without removing admin edits), then the API. Migrations `0002` to `0005` add limits, settings, market data, orders, liquidity, performance, operations, cases and service-desk tables; they are additive.
+- **Fresh database:** `SEED_ON_BOOT=true` seeds everything (settings, limits, market prices, orders, house funds, liquidity, performance, operations, cases, service desk) into an empty database.
+- **Existing database that was seeded before Phase 3:** `SEED_ON_BOOT` skips a database that already has data, so seed just the new modules once (idempotent, additive, never wipes): from `apps/api`, `npm run build` then `node dist/seed/index.js --only=settings,limits,market,orders,private-markets,liquidity,performance,operations,cases,service-desk`.
+- **Report scheduler:** a timer inside the API checks every five minutes for due report schedules. Run **one** API instance, or set `SCHEDULER_ENABLED=false` on all but one (a per-schedule, per-day unique record already prevents duplicate runs). Scheduled reports are drafts; there is no email delivery.
+- **Region matters for speed.** Pages run many database queries. Put the Render API service in the same region as the Neon project; from a laptop across the internet each query costs about 0.4 s, in the same region it costs milliseconds.
+- **Real data replaces the demo data:** import price closes (Operations → Market data), benchmark index levels (Performance → Benchmarks), valuations and transactions through the normal screens. Prices, index levels and the seeded NAV history are synthetic.

@@ -5,7 +5,7 @@ import { Controller, FormProvider, useFieldArray, useForm, useFormContext, type 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { CircleAlert, Info, Plus, Trash2 } from 'lucide-react';
-import { PRESENTATION_FX, SETTING_DEFINITIONS, formatDateTime, type MakerCheckerPolicy, type MarketHours, type RiskParams, type SettingKey } from '@nexus/shared';
+import { PRESENTATION_FX, SETTING_DEFINITIONS, formatDateTime, type LiquidityScenarios, type MakerCheckerPolicy, type MarketHours, type RiskParams, type SettingKey } from '@nexus/shared';
 import { ApiError, api } from '@/lib/api';
 import { WEEKDAY_SHORT, isValidTimezone, minutesToTime } from '@/lib/public-settings';
 import { cn } from '@/lib/utils';
@@ -141,7 +141,7 @@ const POLICY_ROWS: Array<{ key: keyof MakerCheckerPolicy; title: string; body: s
   { key: 'onboarding', title: 'Onboarding review', body: 'The reviewer who started an onboarding review cannot also give the final approval. Off by default so a single compliance officer can do both.', enforced: true },
   { key: 'limits', title: 'Limit book', body: 'A limit cannot be approved by the person who authored or submitted it.', enforced: true },
   { key: 'orders', title: 'Order approval', body: 'Every order must be approved by someone other than the person who entered it. When off, orders inside all limits are approved automatically; an order that triggers a limit with an approval action still needs an independent approver.', enforced: true },
-  { key: 'performanceLock', title: 'Performance period lock', body: 'Locking a performance period must be approved by someone other than the person who prepared it.', enforced: false },
+  { key: 'performanceLock', title: 'Performance period lock', body: 'Locking a performance period must be approved by someone other than the person who prepared it. A failed governance check always blocks the lock.', enforced: true },
 ];
 
 export function MakerCheckerCard({ row }: { row: SettingRow<MakerCheckerPolicy> | undefined }) {
@@ -178,7 +178,7 @@ export function MakerCheckerCard({ row }: { row: SettingRow<MakerCheckerPolicy> 
       onReset={() => form.reset(def.defaults)}
     >
       <Callout>
-        <b>Enforced by the API today:</b> statement and report approval, onboarding review, limit approval and order approval. The <b>performance period lock</b> is stored here but takes effect only when that module ships, so switching it on or off changes nothing yet.
+        <b>Enforced by the API today:</b> statement and report approval, onboarding review, limit approval, order approval and the performance period lock (an official return is locked by someone other than the person who prepared it).
       </Callout>
       <div className="mt-4 divide-y divide-[#eceff4] rounded-[12px] border border-[#e1e7f0]">
         {POLICY_ROWS.map((r) => (
@@ -548,7 +548,7 @@ export function RiskParamsCard({ row }: { row: SettingRow<RiskParams> | undefine
     >
       <FormProvider {...form}>
         <Callout>
-          <b>Used today:</b> the two liquidity assumptions below feed the liquidity-cover limit. The other parameters are saved and audited; the blocks marked Indicative in Risk &amp; Compliance are sample-based and do not read them yet.
+          <b>Used today:</b> the two liquidity assumptions below feed the one liquidity cover shown on the limit book, dashboard, risk page and private markets. The other parameters are saved and audited; the blocks marked Indicative in Risk &amp; Compliance are sample-based and do not read them yet.
         </Callout>
 
         <FormSection title="Liquidity assumptions" description="Used by the liquidity-cover limit." className="mt-5" columns={2}>
@@ -578,6 +578,70 @@ export function RiskParamsCard({ row }: { row: SettingRow<RiskParams> | undefine
         <FormSection columns={2}>
           <TextField<RiskValues> name="modelVersion" label="Model version label" required placeholder="RM-1" help="Shown wherever the risk model version is quoted." />
         </FormSection>
+      </FormProvider>
+    </SettingCard>
+  );
+}
+
+/* ═══ Liquidity scenarios ════════════════════════════════════════════════════ */
+type ScenarioKey = 'BASE' | 'DOWNSIDE' | 'UPSIDE';
+interface LiqScenarioValues {
+  BASE: { callMultiplier?: number; distributionMultiplier?: number; distributionDelayDays?: number };
+  DOWNSIDE: { callMultiplier?: number; distributionMultiplier?: number; distributionDelayDays?: number };
+  UPSIDE: { callMultiplier?: number; distributionMultiplier?: number; distributionDelayDays?: number };
+}
+const SCENARIO_COPY: Array<{ key: ScenarioKey; title: string; body: string }> = [
+  { key: 'BASE', title: 'Base case', body: 'Forecast items as entered unless you flex them here. Also the scenario the limit book, dashboard and risk page measure.' },
+  { key: 'DOWNSIDE', title: 'Downside', body: 'Calls arrive larger and distributions smaller and later. The risk page uses this scenario for the stress cover.' },
+  { key: 'UPSIDE', title: 'Upside', body: 'Calls arrive smaller and distributions larger.' },
+];
+const liqToForm = (v: LiquidityScenarios): LiqScenarioValues => ({ BASE: { ...v.BASE }, DOWNSIDE: { ...v.DOWNSIDE }, UPSIDE: { ...v.UPSIDE } });
+
+export function LiquidityScenariosCard({ row }: { row: SettingRow<LiquidityScenarios> | undefined }) {
+  const def = SETTING_DEFINITIONS['liquidity.scenarios'];
+  const defaults = def.defaults as LiquidityScenarios;
+  const form = useForm<LiqScenarioValues>({ defaultValues: liqToForm(defaults) });
+  useSyncForm(form, row, liqToForm as (v: never) => LiqScenarioValues);
+  const save = useSaveSetting('liquidity.scenarios');
+  const [error, setError] = React.useState<string | null>(null);
+
+  const submit = form.handleSubmit((v) => {
+    setError(null);
+    const parsed = def.schema.safeParse(v);
+    if (!parsed.success) return setZodErrors(parsed.error, form.setError as unknown as SetErr);
+    save.mutate(parsed.data, {
+      onSuccess: () => toast.success('Liquidity scenarios saved', { description: 'The Private Markets, Risk and Dashboard liquidity figures use them straight away. The change is recorded in the audit trail.' }),
+      onError: (e) => {
+        const m = applyServer(e, form.setError as unknown as SetErr);
+        setError(m);
+        toast.error(m);
+      },
+    });
+  });
+
+  return (
+    <SettingCard
+      eyebrow="Liquidity"
+      title="Liquidity scenarios"
+      description="How the forecast of capital calls and distributions is flexed in each scenario of the liquidity horizon."
+      row={row}
+      dirty={form.formState.isDirty}
+      saving={save.isPending}
+      error={error}
+      onSubmit={submit}
+      onReset={() => form.reset(liqToForm(defaults))}
+    >
+      <FormProvider {...form}>
+        <Callout>
+          <b>Used today:</b> the multipliers apply to the forecast items tagged Base (calls and fees by the call multiplier, distributions by the distribution multiplier and delayed by the delay). Issued capital-call notices are real and are never flexed. Distributions are shown on the curve but never counted in the 30-day cover.
+        </Callout>
+        {SCENARIO_COPY.map((s) => (
+          <FormSection key={s.key} title={s.title} description={s.body} className="mt-5" columns={3}>
+            <NumberField<LiqScenarioValues> name={`${s.key}.callMultiplier`} label="Call and fee multiplier" required decimals={2} help="1 = as forecast. Between 0 and 5." />
+            <NumberField<LiqScenarioValues> name={`${s.key}.distributionMultiplier`} label="Distribution multiplier" required decimals={2} help="0.5 = half as much comes in." />
+            <NumberField<LiqScenarioValues> name={`${s.key}.distributionDelayDays`} label="Distribution delay (days)" required decimals={0} help="Whole days, 0 to 365." />
+          </FormSection>
+        ))}
       </FormProvider>
     </SettingCard>
   );

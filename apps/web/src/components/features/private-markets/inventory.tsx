@@ -6,9 +6,9 @@ import { SIMPLIFIED_VALUATION_NOTICE, formatCompactMoney, formatDate, formatMone
 import { DataTable } from '@/components/nx/data-table';
 import { FinancialSummary } from '@/components/nx/layout';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { IndicativeTag, OsCard, OsCardHeader } from '@/components/os/os-ui';
+import { OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
 import { downloadCsv } from './format';
-import { EventStatusChip, MiniTag } from './ui-bits';
+import { EventStatusChip } from './ui-bits';
 import type { PmInventoryRow, PmOverview, PmRealRow } from './types';
 
 const money = (v: string | null | undefined): string => (v == null ? '—' : formatCompactMoney(v, 'USD'));
@@ -33,7 +33,7 @@ const columns: ColumnDef<PmInventoryRow, any>[] = [
     cell: ({ row }) => (
       <div className="flex flex-wrap items-center gap-2 text-[#2e3a4d]">
         {row.original.type}
-        {row.original.kind === 'indicative' && <MiniTag />}
+        {row.original.holder === 'house' && <StatusChip tone="violet" className="h-[20px] px-2 text-[11px]">House</StatusChip>}
       </div>
     ),
   },
@@ -43,20 +43,18 @@ const columns: ColumnDef<PmInventoryRow, any>[] = [
   { id: 'irr', header: () => head('IRR'), cell: ({ row }) => <span className="num">{irrText(row.original.irr)}</span> },
 ];
 
-/** Merge real fund rows with the flagged sample vehicles. Real rows first. */
+/** Every fund with a commitment: the clients' funds and the firm's own (house account) vehicles. */
 export function inventoryRows(data: PmOverview | undefined): PmInventoryRow[] {
-  if (!data) return [];
-  return [...data.inventory.real, ...data.inventory.samples.rows];
+  return data ? data.inventory.real : [];
 }
 
 export function exportLookThrough(data: PmOverview): void {
-  const header = ['Investment', 'Reference', 'Type', 'Basis', 'Commitment / cost (USD)', 'NAV / fair value (USD)', 'Unfunded (USD)', 'IRR %', 'As of'];
+  const header = ['Investment', 'Reference', 'Type', 'Held by', 'Commitment / cost (USD)', 'NAV / fair value (USD)', 'Unfunded (USD)', 'IRR %', 'As of'];
   const rows: Array<Array<string | number | null>> = [];
   for (const r of data.inventory.real) {
-    rows.push([r.name, r.ref, r.type, 'Real', r.commitment, r.nav, r.unfunded, r.irr, r.asOf]);
-    for (const c of r.commitments) rows.push([`  ${c.investor}`, c.investorRef, 'Investor look-through', 'Real', c.amount, c.nav, c.unfunded, c.irr, c.asOf]);
+    rows.push([r.name, r.ref, r.type, r.holder === 'house' ? 'House account' : r.holder === 'mixed' ? 'House and clients' : 'Clients', r.commitment, r.nav, r.unfunded, r.irr, r.asOf]);
+    for (const c of r.commitments) rows.push([`  ${c.investor}`, c.investorRef, 'Investor look-through', c.isHouse ? 'House account' : 'Clients', c.amount, c.nav, c.unfunded, c.irr, c.asOf]);
   }
-  for (const r of data.inventory.samples.rows) rows.push([r.name, r.ref, r.type, 'Indicative (sample)', r.commitment, r.nav, r.unfunded, r.irr, '']);
   downloadCsv(`private-book-look-through-${data.asOf}.csv`, header, rows);
 }
 
@@ -70,7 +68,7 @@ export function InventoryCard({ data, loading, onOpen }: { data: PmOverview | un
         <DataTable<PmInventoryRow> columns={columns} data={loading && !data ? undefined : rows} loading={loading && !data} getRowId={(r) => r.key} onRowClick={(r) => onOpen(r.key)} emptyTitle="No private vehicles" emptyDescription="Commitments appear here once a fund and an investor commitment exist." />
       </div>
       <p className="border-t border-[#eef1f6] px-[22px] py-3 text-[12.5px] leading-snug text-[#6d7a8f]">
-        Rows tagged <IndicativeTag className="mx-1 h-[18px] px-1.5 text-[9px]" /> are demonstration vehicles and are not in the KPI strip. {SIMPLIFIED_VALUATION_NOTICE}
+        Every vehicle here is a stored record and counts in private NAV and the illiquid limit; vehicles tagged House are held by the firm's own account and never appear in a client register. {SIMPLIFIED_VALUATION_NOTICE}
       </p>
     </OsCard>
   );
@@ -82,32 +80,10 @@ export function VehicleSheet({ row, onClose }: { row: PmInventoryRow | null; onC
     <Sheet open={!!row} onOpenChange={(o) => !o && onClose()}>
       {row && (
         <SheetContent eyebrow="Private vehicle" title={row.name} description={`${row.ref} · ${row.type}`} width="lg">
-          {row.kind === 'real' ? <RealVehicle row={row} /> : <SampleVehicle row={row} />}
+          <RealVehicle row={row} />
         </SheetContent>
       )}
     </Sheet>
-  );
-}
-
-function SampleVehicle({ row }: { row: Extract<PmInventoryRow, { kind: 'indicative' }> }) {
-  return (
-    <div className="space-y-4 p-5">
-      <div className="flex items-center gap-2.5">
-        <IndicativeTag />
-        <span className="text-[13px] text-muted-foreground">Demonstration vehicle</span>
-      </div>
-      <FinancialSummary
-        items={[
-          { label: 'Commitment / cost', value: money(row.commitment) },
-          { label: 'NAV / fair value', value: money(row.nav) },
-          { label: 'Unfunded', value: row.unfunded == null ? '—' : money(row.unfunded) },
-          { label: 'IRR', value: irrText(row.irr) },
-        ]}
-      />
-      <p className="text-[13px] leading-relaxed text-muted-foreground">
-        This vehicle is sample data. The MVP has no commitment, valuation or capital-call records for it, so there is no investor breakdown or call history to show. New vehicles are set up by fund administration.
-      </p>
-    </div>
   );
 }
 
@@ -123,6 +99,11 @@ function RealVehicle({ row }: { row: PmRealRow }) {
           { label: 'Unfunded', value: formatMoney(row.unfunded, 'USD', { decimals: 0 }) },
         ]}
       />
+      {row.pacingLabel && (
+        <p className="text-[12.5px] text-muted-foreground">
+          {row.pacingLabel} pacing · {row.forecastCallItems ?? 0} forecast call{row.forecastCallItems === 1 ? '' : 's'}{row.forecastCalls && Number(row.forecastCalls) > 0 ? ` totalling ${formatMoney(row.forecastCalls, 'USD', { decimals: 0 })}` : ''}. Edit them under Cash planning.
+        </p>
+      )}
       <FinancialSummary
         items={[
           { label: 'NAV', value: formatMoney(row.nav, 'USD', { decimals: 0 }), hint: `as of ${formatDate(row.asOf)}` },

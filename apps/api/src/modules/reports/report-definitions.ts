@@ -55,7 +55,7 @@ export const REPORT_DEFINITIONS: ReportDefinition[] = [
     params: ['status'],
     async build(prisma, p) {
       const investors = await prisma.investor.findMany({
-        where: p.status ? { status: p.status as never } : {},
+        where: { isHouse: false, ...(p.status ? { status: p.status as never } : {}) },
         include: { relationshipManager: { select: { name: true } }, portfolios: { select: { holdings: { select: { marketValue: true } } } } },
         orderBy: { ref: 'asc' },
       });

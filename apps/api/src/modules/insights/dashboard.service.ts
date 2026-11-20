@@ -3,7 +3,10 @@ import { Prisma } from '@prisma/client';
 import { formatCompactMoney, formatDate, titleCase } from '@nexus/shared';
 import { D, money, sum, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { CaseGenerator, OPEN_CASE } from '../cases/case-generator.service';
 import { LimitEngine } from '../limits/limit-engine.service';
+import { LiquidityService } from '../liquidity/liquidity.service';
+import { TaskGenerator } from '../operations/task-generator.service';
 import type { SeriesPoint } from '../portfolios/valuation';
 import { compareLimits, issuerShortName, limitKey, limitLabel, liquidityFloor } from './limit-view';
 import {
@@ -26,12 +29,8 @@ import { indicative, seeded } from './sample-data';
 const DAY = 86400000;
 const daysBetween = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / DAY);
 
-/** Indicative liquidity-stress assumptions (there is no liquidity engine in the MVP). */
-const HAIRCUT = { cash: 1, fixed: 0.9, listed: 0.5 } as const;
-const STRESS_OUTFLOW = 0.3;
 /** Indicative beta of each sleeve to the whole-book performance path (used only for the non-whole scope series). */
 const SLEEVE_BETA: Record<Exclude<Scope, 'whole'>, number> = { listed: 1.35, fixed: 0.4, private: 0.65, liquidity: 0.06 };
-const HORIZON_DAYS = [0, 1, 2, 3, 4, 5, 30];
 
 type Severity = 'Critical' | 'High' | 'Medium' | 'Low';
 const SEV_RANK: Record<Severity, number> = { Critical: 0, High: 1, Medium: 2, Low: 3 };
@@ -53,9 +52,15 @@ export class DashboardInsightsService {
     protected readonly prisma: PrismaService,
     private readonly limits: LimitEngine,
     private readonly riskCalc: RiskCalcService,
+    private readonly liquidity: LiquidityService,
+    private readonly caseGenerator: CaseGenerator,
+    private readonly taskGenerator: TaskGenerator,
   ) {}
 
   async dashboard(scopeRaw: string | undefined) {
+    // keep generated compliance cases and operations tasks fresh without making the dashboard wait (each generator runs at most once a minute)
+    void this.caseGenerator.syncThrottled();
+    void this.taskGenerator.syncThrottled();
     const scope = parseScope(scopeRaw);
     const today = todayUtc();
     const in14 = new Date(today.getTime() + 14 * DAY);
@@ -63,7 +68,7 @@ export class DashboardInsightsService {
     const openPortfolio: Prisma.PortfolioWhereInput = { status: { not: 'CLOSED' } };
     const security = { select: { id: true, ticker: true, name: true, assetClass: true, exchange: true } } as const;
 
-    const [portfolios, holdings, commitments, valuations, openEvents, appCounts, oldestApp, statementsDraft, statementsApproved, exceptions, kycAttention, kycReady, kycAttentionCount, limitEval, activeLimits] = await Promise.all([
+    const [portfolios, holdings, commitments, valuations, openEvents, appCounts, oldestApp, statementsDraft, statementsApproved, exceptions, kycAttention, kycReady, kycAttentionCount, limitEval, activeLimits, liqInputs, stlRisk, payableActions, attentionCases] = await Promise.all([
       this.prisma.portfolio.findMany({
         where: openPortfolio,
         select: { id: true, ref: true, name: true, type: true, baseCurrency: true, status: true, benchmark: true, manager: { select: { name: true } }, investor: { select: { id: true, legalName: true } } },
@@ -88,15 +93,30 @@ export class DashboardInsightsService {
         select: { id: true, type: true, description: true, item: { select: { tradeReference: true, ticker: true, quantity: true, price: true } } },
       }),
       this.prisma.investor.findMany({
-        where: { status: 'ACTIVE', OR: [{ kycStatus: { in: ['PENDING', 'IN_REVIEW', 'EXPIRED'] } }, { kycNextReviewAt: { lte: in30 } }] },
+        where: { status: 'ACTIVE', isHouse: false, OR: [{ kycStatus: { in: ['PENDING', 'IN_REVIEW', 'EXPIRED'] } }, { kycNextReviewAt: { lte: in30 } }] },
         orderBy: { kycNextReviewAt: 'asc' },
         take: 3,
         select: { id: true, legalName: true, kycStatus: true, kycNextReviewAt: true },
       }),
-      this.prisma.investor.count({ where: { status: 'ACTIVE', kycStatus: 'VERIFIED' } }),
-      this.prisma.investor.count({ where: { status: 'ACTIVE', OR: [{ kycStatus: { in: ['PENDING', 'IN_REVIEW', 'EXPIRED'] } }, { kycNextReviewAt: { lte: in30 } }] } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false, kycStatus: 'VERIFIED' } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false, OR: [{ kycStatus: { in: ['PENDING', 'IN_REVIEW', 'EXPIRED'] } }, { kycNextReviewAt: { lte: in30 } }] } }),
       this.limits.evaluate(),
       this.limits.activeLimits(),
+      this.liquidity.load(),
+      // trades booked but not settled at the custodian: failed, or past their settlement date
+      this.prisma.settlement.findMany({
+        where: { OR: [{ status: 'FAILED' }, { status: { in: ['PENDING', 'INSTRUCTED'] }, settlementDate: { lt: today } }] },
+        select: { status: true, amount: true, currency: true },
+        take: 200,
+      }),
+      this.prisma.corporateAction.findMany({ where: { status: 'ANNOUNCED', type: 'DIVIDEND', payDate: { lte: today } }, orderBy: { payDate: 'asc' }, take: 10, select: { ref: true, payDate: true, security: { select: { ticker: true } } } }),
+      // serious open cases that no other item on this list already covers (limit breaches have the headroom item, KYC has its own item)
+      this.prisma.complianceCase.findMany({
+        where: { status: { in: OPEN_CASE }, severity: { in: ['HIGH', 'CRITICAL'] }, type: { notIn: ['LIMIT_BREACH', 'KYC_EXPIRY'] } },
+        orderBy: [{ severity: 'desc' }, { createdAt: 'asc' }],
+        take: 20,
+        select: { ref: true, subject: true, severity: true, status: true },
+      }),
     ]);
     const floor = liquidityFloor(activeLimits);
 
@@ -127,31 +147,12 @@ export class DashboardInsightsService {
     ];
     const risk1d = (await this.riskCalc.varFor([{ key: 'scope', positions: varPositions }])).get('scope')!;
 
-    /* ── liquidity cover (real cash + liquid holdings vs real calls; stress is INDICATIVE) ── */
+    /* ── liquidity cover (REAL: one engine, LiquidityService, shared with the limit book, the risk page and private markets) ──
+       Firm-wide: the cover is not filtered by the sleeve selector, because resources and outflows are firm-level. ── */
     const callsOnly = openEvents.filter((e) => e.kind === 'CALL');
-    const resources = (() => {
-      const n = (d: Prisma.Decimal) => d.toNumber();
-      switch (scope) {
-        case 'listed':
-          return n(scopeExp.equities) * HAIRCUT.listed;
-        case 'fixed':
-          return n(scopeExp.fixed) * HAIRCUT.fixed;
-        case 'liquidity':
-          return n(scopeExp.cash) * HAIRCUT.cash;
-        case 'private':
-          return n(whole.cash) * HAIRCUT.cash;
-        default:
-          return n(whole.cash) * HAIRCUT.cash + n(whole.fixed) * HAIRCUT.fixed + n(whole.equities) * HAIRCUT.listed;
-      }
-    })();
-    const outflowBase = scope === 'private' ? 0.05 * scopeValue.toNumber() : STRESS_OUTFLOW * (scope === 'whole' ? whole.total.sub(whole.illiquid).toNumber() : scopeValue.toNumber());
-    const callsApplies = scope === 'whole' || scope === 'private' || scope === 'liquidity';
-    const callsDueBy = (t: number) => (callsApplies ? callsOnly.filter((e) => e.dueDate && daysBetween(e.dueDate, today) <= t).reduce((a, e) => a + money(e.amount).toNumber(), 0) : 0);
-    const horizon = HORIZON_DAYS.map((t) => {
-      const obligations = outflowBase * (0.8 + 0.2 * Math.min(1, t / 30)) + callsDueBy(t);
-      return { t, label: t === 0 ? 'Now' : `T+${t}`, cover: obligations > 0 ? round2(Math.min(9.9, resources / obligations)) : 9.9 };
-    });
-    const cover30 = horizon[horizon.length - 1]!.cover;
+    const liq = this.liquidity.compute(liqInputs, { days: 30, scenario: 'BASE', step: 5 });
+    const cover30 = liq.cover30 ?? 9.9;
+    const horizon = liq.points.map((p) => ({ t: p.day, label: p.day === 0 ? 'Now' : `T+${p.day}`, cover: round2(Math.min(9.9, p.cover ?? 9.9)) }));
 
     /* ── approvals (real counts) ─────────────────────────────────────────── */
     const appBy = Object.fromEntries(appCounts.map((a) => [a.status, a._count._all])) as Record<string, number>;
@@ -248,6 +249,43 @@ export class DashboardInsightsService {
         amount: D(0),
       });
     }
+    if (stlRisk.length) {
+      const failedStl = stlRisk.filter((s) => s.status === 'FAILED').length;
+      const usd = sum(stlRisk.filter((s) => s.currency === 'USD').map((s) => s.amount));
+      cands.push({
+        key: 'settlements',
+        title: failedStl ? `Resolve ${failedStl} failed settlement${failedStl === 1 ? '' : 's'}` : `Chase ${stlRisk.length} overdue settlement${stlRisk.length === 1 ? '' : 's'}`,
+        detail: failedStl ? `${failedStl} failed · ${stlRisk.length - failedStl} overdue · cash and securities not yet exchanged` : 'Settlement date has passed without confirmation from the custodian',
+        metric: usd.gt(0) ? formatCompactMoney(usd.toFixed(2)) : `${stlRisk.length} open`,
+        severity: failedStl ? 'Critical' : 'High',
+        href: '/internal/operations?tab=settlements',
+        amount: usd,
+      });
+    }
+    if (payableActions.length) {
+      const first = payableActions[0]!;
+      cands.push({
+        key: 'dividends',
+        title: payableActions.length === 1 ? `Process dividend ${first.ref}` : `Process ${payableActions.length} payable dividends`,
+        detail: `${first.security.ticker}${first.payDate ? ` · pay date ${formatDate(first.payDate)}` : ''} · posts cash to each entitled portfolio`,
+        metric: `${payableActions.length} payable`,
+        severity: 'Medium',
+        href: '/internal/operations?tab=actions',
+        amount: D(0),
+      });
+    }
+    if (attentionCases.length) {
+      const critical = attentionCases.filter((c) => c.severity === 'CRITICAL').length;
+      cands.push({
+        key: 'cases',
+        title: attentionCases.length === 1 ? `Review compliance case ${attentionCases[0]!.ref}` : `Review ${attentionCases.length} compliance cases`,
+        detail: attentionCases[0]!.subject,
+        metric: critical ? `${critical} critical` : `${attentionCases.length} open`,
+        severity: critical ? 'Critical' : 'High',
+        href: '/internal/risk?tab=cases',
+        amount: D(0),
+      });
+    }
     cands.sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity] || b.amount.comparedTo(a.amount));
     const top = cands.slice(0, 4);
     const capitalAtStake = sum(cands.map((c) => c.amount));
@@ -317,14 +355,17 @@ export class DashboardInsightsService {
           unpricedPct: risk1d.unpricedPct,
           priceSources: risk1d.priceSources,
         },
-        liquidityCover: indicative({
+        // REAL: LiquidityService (the same number as the limit book, the risk page and private markets); the floor is the active limit
+        liquidityCover: {
           cover: cover30,
-          // the cover value and its stress assumptions are indicative until the liquidity engine lands; the floor is the active limit
           floor: floor.threshold,
           floorRef: floor.ref,
-          sub: `30-day stressed · floor ${floor.threshold.toFixed(2)}×${floor.ref ? ` (${floor.ref})` : ''}`,
-          assumptions: `Cash at 100%, fixed income at ${HAIRCUT.fixed * 100}%, listed equity at ${HAIRCUT.listed * 100}% against a ${STRESS_OUTFLOW * 100}% stressed outflow plus the real capital calls due.`,
-        }),
+          sub: `30-day cover, firm-wide · floor ${floor.threshold.toFixed(2)}×${floor.ref ? ` (${floor.ref})` : ''}`,
+          assumptions: liq.basis,
+          // additive
+          resources: liq.resources.total,
+          outflows30: liq.outflows30.total,
+        },
         privateNav: {
           pct: round2(privateNavPct),
           nav: fundNavTotal.toFixed(2),
@@ -357,12 +398,12 @@ export class DashboardInsightsService {
         summary: limitEval.summary,
         note: 'Current exposure is calculated from your holdings against the active limit book. Each row shows the portfolio closest to its limit.',
       },
-      liquidityHorizon: indicative({
+      liquidityHorizon: {
         points: horizon.map((h) => ({ label: h.label, cover: h.cover })),
         floor: floor.threshold,
         floorRef: floor.ref,
         current: cover30,
-      }),
+      },
       portfolios: metrics.map((m) => ({ id: m.id, ref: m.ref, name: m.name, type: m.type, benchmark: m.benchmark, aum: m.aum, ytd: m.ytd, benchmarkYtd: m.benchmarkYtd, active: m.active })),
       risk: {
         concentration,

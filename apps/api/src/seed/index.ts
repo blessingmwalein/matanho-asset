@@ -20,6 +20,12 @@ import { seedLimits } from './limits';
 import { seedSettings } from './settings';
 import { seedMarket } from './market';
 import { seedOrders } from './orders';
+import { seedPrivateMarkets } from './private-markets';
+import { seedLiquidity } from './liquidity';
+import { seedPerformance } from './performance';
+import { seedServiceDesk } from './service-desk';
+import { seedOperations } from './operations';
+import { seedCases } from './cases';
 import type { SeedContext } from './seed-context';
 
 /**
@@ -32,6 +38,12 @@ const MODULE_SEEDS: Record<string, (ctx: SeedContext) => Promise<void>> = {
   limits: seedLimits,
   market: seedMarket,
   orders: seedOrders,
+  'private-markets': seedPrivateMarkets,
+  liquidity: seedLiquidity,
+  performance: seedPerformance,
+  'service-desk': seedServiceDesk,
+  operations: seedOperations,
+  cases: seedCases,
 };
 
 /**

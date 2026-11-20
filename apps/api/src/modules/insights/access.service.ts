@@ -254,9 +254,11 @@ export class AccessInsightsService {
       {
         key: 'nav-lock',
         label: 'NAV lock',
-        enforced: false,
-        value: 'Not enforced yet',
-        detail: `Valuations are simplified and there is no official-return lock workflow yet. The maker-checker switch for the lock is ${onOff(makerChecker.performanceLock)} and will apply once it is introduced.`,
+        enforced: true,
+        value: makerChecker.performanceLock ? 'Independent approver required' : 'Any approver may lock a prepared return',
+        detail: makerChecker.performanceLock
+          ? 'An official return is only shown from a locked record. It is prepared (performance.lock) and locked (performance.approve) by someone other than the person who prepared it, and a failed governance check blocks the lock.'
+          : 'An official return is only shown from a locked record, prepared (performance.lock) and locked (performance.approve), and a failed governance check blocks the lock. The switch for an independent approver is off in Settings.',
         setting: 'policy.makerChecker.performanceLock',
         independent: makerChecker.performanceLock,
       },

@@ -4,6 +4,7 @@ import { COMPANY_SUBMISSION_STATUSES, P, formatDate, titleCase, type CompanySubm
 import { isStaff, type RequestContext } from '../../common/auth/request-context';
 import { D, money, sum, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { FUND_ASSET_CLASS } from '../private-markets/fund-class';
 import { aggregateSeries, buildAllocation, buildSeries } from '../portfolios/valuation';
 
 type Priority = 'high' | 'medium' | 'low';
@@ -63,6 +64,7 @@ export class DashboardService {
     const in30 = new Date(today.getTime() + 30 * 86400000);
     const kycPending: Prisma.InvestorWhereInput = {
       status: 'ACTIVE',
+      isHouse: false,
       OR: [{ kycStatus: { in: ['PENDING', 'IN_REVIEW', 'EXPIRED'] } }, { kycNextReviewAt: { lte: in30 } }],
     };
     const callsOpen: Prisma.CapitalCallWhereInput = { kind: 'CALL', status: { in: ['ISSUED', 'OVERDUE'] } };
@@ -98,7 +100,7 @@ export class DashboardService {
     ] = await Promise.all([
       this.prisma.holding.aggregate({ where: { portfolio: { status: { not: 'CLOSED' } } }, _sum: { marketValue: true } }),
       this.prisma.commitment.aggregate({ _sum: { nav: true } }),
-      this.prisma.investor.count({ where: { status: 'ACTIVE' } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false } }),
       this.prisma.portfolio.count({ where: { status: 'ACTIVE' } }),
       this.prisma.investorApplication.count({ where: pendingApps }),
       this.prisma.investor.count({ where: kycPending }),
@@ -188,7 +190,7 @@ export class DashboardService {
     // ── allocation (fund NAV counts as private equity / private credit) ─────
     const allocation = buildAllocation([
       ...allocationHoldings.map((h) => ({ assetClass: h.security.assetClass, value: h.marketValue })),
-      ...commitments.filter((c) => D(c.nav).gt(0)).map((c) => ({ assetClass: c.fund.type, value: c.nav })),
+      ...commitments.filter((c) => D(c.nav).gt(0)).map((c) => ({ assetClass: FUND_ASSET_CLASS[c.fund.type] ?? 'PRIVATE_EQUITY', value: c.nav })),
     ]);
 
     // ── work queue ──────────────────────────────────────────────────────────
@@ -375,7 +377,7 @@ export class DashboardService {
 
     const [investors, portfolios, applications, companies, documents] = await Promise.all([
       has(P.INVESTORS_READ)
-        ? this.prisma.investor.findMany({ where: { OR: [{ legalName: c }, { ref: c }, { email: c }] }, take: 5, orderBy: { legalName: 'asc' }, select: { id: true, ref: true, legalName: true } })
+        ? this.prisma.investor.findMany({ where: { isHouse: false, OR: [{ legalName: c }, { ref: c }, { email: c }] }, take: 5, orderBy: { legalName: 'asc' }, select: { id: true, ref: true, legalName: true } })
         : [],
       has(P.PORTFOLIOS_READ)
         ? this.prisma.portfolio.findMany({ where: { OR: [{ name: c }, { ref: c }] }, take: 5, orderBy: { name: 'asc' }, select: { id: true, ref: true, name: true } })

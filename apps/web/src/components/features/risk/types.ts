@@ -123,7 +123,7 @@ export interface Signal {
 
 export interface CaseRow {
   id: string;
-  kind: 'APPLICATION' | 'KYC' | 'EXCEPTION';
+  kind: 'APPLICATION' | 'KYC' | 'EXCEPTION' | 'CASE';
   title: string;
   sub: string;
   badge: string;
@@ -143,7 +143,8 @@ export interface RiskOverview {
     basis: string;
     upcomingCalls: Array<{ ref: string; amount: string; dueDate: string | null; status: string; fund: string }>;
   };
-  stressCover: Ind<{ cover: number }>;
+  /** REAL: the downside-scenario 30-day cover from the liquidity engine */
+  stressCover: { cover: number; scenario?: string; basis?: string };
   posture: Ind<{
     state: 'within' | 'amber' | 'breach';
     headline: string;
@@ -151,11 +152,13 @@ export interface RiskOverview {
     closest: { label: string; utilisationPct: number; headroom: number; unit: '%' | 'x' };
     severeStressPct: number;
   }>;
-  compliance: { total: number; enhancedReviews: number; kycReviews: number; exceptions: number };
+  /** `openCases`, `criticalCases` and `caseReviews` come from the compliance case register (limit-breach cases are counted under `humanAction.limits`, not twice) */
+  compliance: { total: number; enhancedReviews: number; kycReviews: number; exceptions: number; openCases?: number; criticalCases?: number; caseReviews?: number };
   humanAction: { total: number; limits: number; compliance: number };
   /** REAL: historical-simulation VaR / expected shortfall from stored prices. Values are null (with `reason`) when there is not enough price history. */
   riskMeasures: RiskMeasures;
-  forward: Ind<{ floor: number; points: Array<{ day: number; label: string; current: number; stress: number }>; assumptions: Record<string, number> }>;
+  /** REAL: forward liquidity path from the liquidity engine (base case and downside scenario) */
+  forward: { floor: number; floorRef?: string | null; points: Array<{ day: number; label: string; current: number; stress: number }>; assumptions: Record<string, number>; basis?: string; stressScenario?: string };
   budget: Ind<{ rows: Array<{ key: string; label: string; pct: number; derived: boolean }>; utilisationPct: number; availablePct: number; note: string }>;
   factors: Ind<{ rows: Array<{ key: string; label: string; blurb: string; action: string; current: number; severe: number }> }>;
   heatmap: Ind<{ rows: string[]; cols: Array<{ key: Sleeve['key']; label: string }>; scores: number[][] }>;

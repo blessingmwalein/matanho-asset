@@ -8,6 +8,8 @@ import { D, dateOnly, marketValue, money, todayUtc } from '../../common/decimal'
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
+import { addBusinessDays } from '../operations/business-days';
+import { SettingsService } from '../settings/settings.service';
 import { syncValuation } from './valuation';
 
 export const transactionListSchema = listQuerySchema.extend({
@@ -62,6 +64,7 @@ export class TransactionsService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
+    private readonly settings: SettingsService,
   ) {}
 
   async list(q: TransactionListQuery) {
@@ -203,6 +206,26 @@ export class TransactionsService {
             await this.moveCash(tx, portfolio, amount.neg(), changes);
           }
           await syncValuation(tx, portfolio.id, 'Transaction');
+          // settlement tracking: one Settlement per completed trade, created in the same transaction (see modules/operations)
+          if (isTrade && security) {
+            const lag = await this.settings.get('operations.settlementLag');
+            const days = lag[security.assetClass as keyof typeof lag] ?? lag.OTHER;
+            const lagged = addBusinessDays(tradeDate, days);
+            const explicit = input.settlementDate ? dateOnly(input.settlementDate) : null;
+            await tx.settlement.create({
+              data: {
+                transactionId: txn.id,
+                portfolioId: portfolio.id,
+                securityId: security.id,
+                side: input.side ?? null,
+                tradeDate,
+                settlementDate: explicit && explicit >= tradeDate ? explicit : lagged,
+                amount,
+                currency: input.currency,
+                status: 'PENDING',
+              },
+            });
+          }
         }
 
         await this.audit.record(

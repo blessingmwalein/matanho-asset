@@ -2,10 +2,15 @@
 
 import * as React from 'react';
 import Link from 'next/link';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
+import { P } from '@nexus/shared';
 import { api } from '@/lib/api';
+import { useCan } from '@/lib/session';
 import { ErrorState } from '@/components/nx/layout';
-import { OsButton, OsPageHeader } from '@/components/os/os-ui';
+import { OsButton, OsPageHeader, UnderlineTabs } from '@/components/os/os-ui';
+import { CaseFormDialog } from './case-dialogs';
+import { CasesPanel } from './cases-panel';
 import { FactorLensCard, SleeveMapCard } from './factor-cards';
 import { InfoDialog } from './info-dialog';
 import { ForwardLiquidityCard, RiskBudgetCard } from './liquidity-budget';
@@ -18,6 +23,15 @@ export function RiskView() {
   const q = useQuery({ queryKey: RISK_KEY, queryFn: () => api<RiskOverview>('/insights/risk'), staleTime: 30_000 });
   const [runToken, setRunToken] = React.useState(0);
   const [dialog, setDialog] = React.useState<'positions' | 'limits' | null>(null);
+  const [caseOpen, setCaseOpen] = React.useState(false);
+  const can = useCan();
+  const canReadCases = can(P.CASES_READ);
+  const canManageCases = can(P.CASES_MANAGE);
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const tab: 'overview' | 'cases' = params.get('tab') === 'cases' && canReadCases ? 'cases' : 'overview';
+  const setTab = (t: 'overview' | 'cases') => router.replace(t === 'overview' ? pathname : `${pathname}?tab=${t}`, { scroll: false });
 
   const runStress = () => {
     jumpTo(SECTION_IDS.stress);
@@ -46,7 +60,21 @@ export function RiskView() {
         }
       />
 
-      {q.isLoading ? (
+      {canReadCases && (
+        <UnderlineTabs
+          tabs={[
+            { key: 'overview' as const, label: 'Overview' },
+            { key: 'cases' as const, label: 'Compliance cases', count: q.data?.compliance.openCases },
+          ]}
+          value={tab}
+          onChange={setTab}
+          className="mb-4"
+        />
+      )}
+
+      {tab === 'cases' ? (
+        <CasesPanel onNew={() => setCaseOpen(true)} />
+      ) : q.isLoading ? (
         <PostureSkeleton />
       ) : q.error || !d ? (
         <div className="os-card">
@@ -72,11 +100,12 @@ export function RiskView() {
           <LimitBookCard d={d} />
           <div className="grid gap-4 lg:grid-cols-2">
             <SignalsCard signals={d.signals} />
-            <CasesCard cases={d.cases} total={d.compliance.total} />
+            <CasesCard cases={d.cases} total={d.compliance.total} canManage={canManageCases} onNew={() => setCaseOpen(true)} onOpenAll={canReadCases ? () => setTab('cases') : undefined} />
           </div>
         </div>
       )}
 
+      <CaseFormDialog open={caseOpen} onOpenChange={setCaseOpen} />
       <InfoDialog open={dialog === 'positions'} onOpenChange={(o) => !o && setDialog(null)} title="Import positions" description="File imports are deferred in the MVP.">
         <p>Risk is calculated from the holdings table, so positions are always the ones already in the book. There is no file upload, mapping or preview step yet.</p>
         <p>To change positions, record a transaction or edit holdings from Portfolios. The risk figures refresh the next time this page loads.</p>

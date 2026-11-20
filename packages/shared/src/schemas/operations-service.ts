@@ -16,17 +16,24 @@ import {
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use a valid date');
 
 // ── operations tasks ────────────────────────────────────────────────────────
-export const createTaskSchema = z.object({
+/** Fields WITHOUT defaults: `.partial()` on a schema that carries defaults re-applies them to absent keys in zod 4 and would reset stored values on a partial update. */
+const taskBase = z.object({
   title: z.string().trim().min(3, 'Title is required').max(140),
   description: z.string().trim().max(1000).optional(),
-  category: z.enum(OPS_CATEGORIES).default('OTHER'),
-  priority: z.enum(OPS_PRIORITIES).default('NORMAL'),
+  category: z.enum(OPS_CATEGORIES),
+  priority: z.enum(OPS_PRIORITIES),
   dueAt: isoDate.optional(),
   ownerId: z.string().optional(),
   dependsOnId: z.string().optional(),
 });
+export const createTaskSchema = taskBase.extend({
+  category: z.enum(OPS_CATEGORIES).default('OTHER'),
+  priority: z.enum(OPS_PRIORITIES).default('NORMAL'),
+});
 export type CreateTaskInput = z.infer<typeof createTaskSchema>;
-export const updateTaskSchema = createTaskSchema.partial().extend({ status: z.enum(OPS_TASK_STATUSES).optional() });
+export const updateTaskSchema = taskBase
+  .partial()
+  .extend({ ownerId: z.string().nullable().optional(), dueAt: isoDate.nullable().optional(), dependsOnId: z.string().nullable().optional(), status: z.enum(OPS_TASK_STATUSES).optional() });
 export type UpdateTaskInput = z.infer<typeof updateTaskSchema>;
 
 // ── settlements ─────────────────────────────────────────────────────────────
@@ -111,19 +118,23 @@ export const signSchema = z.object({
 export const declineSignatureSchema = z.object({ reason: z.string().trim().min(3, 'A reason is required').max(300) });
 
 // ── report schedules ────────────────────────────────────────────────────────
-export const reportScheduleSchema = z
-  .object({
-    name: z.string().trim().min(3, 'Name is required').max(100),
-    kind: z.string().trim().min(2, 'Select a report'),
-    frequency: z.enum(SCHEDULE_FREQUENCIES).default('MONTHLY'),
-    dayOfWeek: z.number().int().min(0).max(6).optional(),
-    dayOfMonth: z.number().int().min(1).max(28).optional(),
-    portfolioId: z.string().optional(),
-    investorId: z.string().optional(),
-    isActive: z.boolean().default(true),
-  })
+const scheduleBase = z.object({
+  name: z.string().trim().min(3, 'Name is required').max(100),
+  kind: z.string().trim().min(2, 'Select a report'),
+  frequency: z.enum(SCHEDULE_FREQUENCIES),
+  dayOfWeek: z.number().int().min(0).max(6).optional(),
+  dayOfMonth: z.number().int().min(1).max(28).optional(),
+  portfolioId: z.string().optional(),
+  investorId: z.string().optional(),
+  isActive: z.boolean(),
+});
+export const reportScheduleSchema = scheduleBase
+  .extend({ frequency: z.enum(SCHEDULE_FREQUENCIES).default('MONTHLY'), isActive: z.boolean().default(true) })
   .superRefine((v, ctx) => {
     if (v.frequency === 'WEEKLY' && v.dayOfWeek === undefined) ctx.addIssue({ code: 'custom', path: ['dayOfWeek'], message: 'Select the day of the week' });
     if (v.frequency !== 'WEEKLY' && v.dayOfMonth === undefined) ctx.addIssue({ code: 'custom', path: ['dayOfMonth'], message: 'Select the day of the month (1-28)' });
   });
 export type ReportScheduleInput = z.infer<typeof reportScheduleSchema>;
+/** Partial update: no defaults, so absent keys stay as stored. The service re-checks the weekly/monthly day rule against the merged result. */
+export const updateReportScheduleSchema = scheduleBase.partial().extend({ portfolioId: z.string().nullable().optional(), investorId: z.string().nullable().optional() });
+export type UpdateReportScheduleInput = z.infer<typeof updateReportScheduleSchema>;

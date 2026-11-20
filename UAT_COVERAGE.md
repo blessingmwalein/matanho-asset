@@ -21,7 +21,7 @@ Source: *Matanho Nexus End-to-End UAT Manual* (rev 1.0, 207 cases / 18 journeys)
 | LP-001 | Investor overview agrees to released internal books | ✅ | Investor portal reads the same holdings/valuation tables as the internal register |
 | LP-002 | Portal documents and notifications reference exact reports | ✅ | Publish creates a notification linking the exact document |
 | LP-003 | Capital-call acknowledgement is not proof of payment | ✅ | Acknowledgement is stored separately; commitment `calledAmount` is never changed by it |
-| LP-004 | Secure message and service request complete both directions | 🟡 | Contact IR / service request recorded and shown to staff; no reply thread |
+| LP-004 | Secure message and service request complete both directions | ✅ | Investor opens a request, staff reply (client-visible or internal note), investor replies; status, SLA clock and notifications both ways; investor isolation enforced server-side. In-portal only: no email |
 | LP-005 | Investor admin users and role restrictions | 🟡 | Portal users listed; no invitation or in-portal role management |
 | LP-006 | Responsive charts and capital details remain usable | 🟡 | Responsive layouts built; not exercised across devices |
 | CST-001 | External trade entry creates a shared source record | ✅ | Execution persisted and visible in internal operations |
@@ -29,7 +29,7 @@ Source: *Matanho Nexus End-to-End UAT Manual* (rev 1.0, 207 cases / 18 journeys)
 | CST-003 | Correct external records without deleting originals | ✅ | Corrections create version+1; originals retained; no edit/delete endpoints |
 | CST-004 | Duplicate, overfill and scope validation | 🟡 | Duplicate (409) and account-scope (403) enforced; overfill needs an order model (deferred) |
 | CST-005 | Day-end original documents are retrievable | ✅ | Stored bytes + SHA-256, secure download |
-| RPT-003 | Generate a client-specific weekly and monthly report | 🟡 | On-demand client statement; weekly/monthly scheduling and delivery deferred |
+| RPT-003 | Generate a client-specific weekly and monthly report | 🟡 | On-demand client statement plus weekly / monthly / quarterly schedules that generate DRAFT statements automatically (approval before publication still required); email delivery deferred |
 | RPT-004 | Checker approval precedes publication | ✅ | Publish requires an approved document; approver must differ from the generator |
 | RPT-009 | Report download and print preserve the approved content | ✅ | Frozen document bytes are served; printable HTML |
 | DOC-001 | Preview actual multi-page originals | 🟡 | Real PDFs/images previewed from stored bytes by the browser viewer |
@@ -45,7 +45,7 @@ Source: *Matanho Nexus End-to-End UAT Manual* (rev 1.0, 207 cases / 18 journeys)
 | IAM-001 | Authentication, logout and session expiry | ✅ |
 | IAM-002 | Enforce route and action permissions on the server | ✅ (deny-by-default guard) |
 | IAM-003 | Enforce tenant and investor isolation | ✅ (scoped in queries) |
-| IAM-004 | Prevent self-approval using immutable identity | 🟡 (report approval only; no maker/checker on recon or onboarding) |
+| IAM-004 | Prevent self-approval using immutable identity | ✅ report publication, limits, orders and official-return locks (switchable in Settings, on by default; onboarding optional). Not applied to reconciliation resolution or dividend processing |
 | IAM-005 | Permission changes are effective and audited | ✅ (role edits read from DB per request, audited) |
 | IAM-006 | Custodian and portfolio-company least privilege | ✅ |
 | IAM-007 | External sharing and download expiry | ⏳ (auth-gated downloads only; no expiring share links) |

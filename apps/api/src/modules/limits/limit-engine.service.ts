@@ -15,7 +15,7 @@ import {
 import { D, todayUtc } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { exposure, ratioPct, type Exposure, type HoldingInput } from '../insights/portfolio-metrics';
-import { SettingsService } from '../settings/settings.service';
+import { LiquidityService } from '../liquidity/liquidity.service';
 
 export type { PreTradeCheck, PreTradeResult, TradeOutcome };
 const ACTION_RANK = { WARN: 1, APPROVAL: 2, BLOCK: 3 } as const;
@@ -44,7 +44,7 @@ const keyOf = (l: Pick<LimitDefinition, 'metric' | 'assetClass'>) => `${l.metric
 export class LimitEngine {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly settings: SettingsService,
+    private readonly liquidity: LiquidityService,
   ) {}
 
   /** ACTIVE limits whose effective date has arrived. */
@@ -99,9 +99,12 @@ export class LimitEngine {
     return e.total.isZero() ? null : ratioPct(e.illiquid, e.total);
   }
 
-  /** Stressed 30-day liquidity cover for the whole book: (cash + factor × fixed income) / (calls due + baseline outflow). */
+  /**
+   * 30-day liquidity cover for the whole book. The formula lives in LiquidityService (one number for the limit book, the dashboard,
+   * the risk page and private markets): this method only hands it the book totals this evaluation already measured. The pre-trade
+   * override keeps the book total fixed: cash moves by cashDelta and, for a bond trade, the fixed-income sleeve by fixedDelta.
+   */
   async liquidityCover(book: Book, override?: { cashDelta?: number; fixedDelta?: number }): Promise<number | null> {
-    const params = await this.settings.get('risk.params');
     let cash = D(0);
     let fixed = D(0);
     let total = D(0);
@@ -112,16 +115,7 @@ export class LimitEngine {
       total = total.add(e.total);
     }
     if (total.isZero()) return null;
-    // A trade converts one asset into another, so the book total does not change: cash moves by cashDelta and, when a
-    // bond is bought or sold, the fixed-income sleeve moves by fixedDelta. Neither sleeve can go below zero.
-    if (override?.cashDelta) cash = Prisma.Decimal.max(D(0), cash.add(override.cashDelta));
-    if (override?.fixedDelta) fixed = Prisma.Decimal.max(D(0), fixed.add(override.fixedDelta));
-    const today = todayUtc();
-    const horizon = new Date(today.getTime() + 30 * 86400000);
-    const calls = await this.prisma.capitalCall.aggregate({ where: { kind: 'CALL', status: 'ISSUED', dueDate: { gte: today, lte: horizon } }, _sum: { amount: true } });
-    const outflow = D(calls._sum.amount ?? 0).add(total.mul(params.baselineOutflowPct).div(100));
-    if (outflow.lte(0)) return null;
-    return cash.add(fixed.mul(params.liquidityFixedIncomeFactor)).div(outflow).toDecimalPlaces(2).toNumber();
+    return this.liquidity.cover30({ book: { cash, fixed, total }, cashDelta: override?.cashDelta, fixedDelta: override?.fixedDelta });
   }
 
   /** Public so previews of un-approved limits (risk limit book) use exactly the rule the engine applies. */

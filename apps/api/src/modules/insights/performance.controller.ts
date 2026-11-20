@@ -10,7 +10,7 @@ import { PerformanceInsightsService, performanceQuerySchema, type PerformanceQue
 export class PerformanceInsightsController {
   constructor(protected readonly svc: PerformanceInsightsService) {}
 
-  /** Performance: simple valuation-based returns (not TWR), indicative attribution, real governance checks. */
+  /** Performance: time-weighted returns, benchmark, Brinson attribution and governance checks computed from stored records; the official return only from a locked row. */
   @Get()
   @Perms(P.PORTFOLIOS_READ)
   @ApiQuery({ name: 'portfolioId', required: false })

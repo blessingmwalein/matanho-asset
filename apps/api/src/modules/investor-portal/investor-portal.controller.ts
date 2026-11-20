@@ -1,11 +1,16 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { acknowledgeCapitalCallSchema, P, serviceRequestSchema } from '@nexus/shared';
+import { acknowledgeCapitalCallSchema, createServiceRequestSchema, declineSignatureSchema, P, replySchema, signSchema } from '@nexus/shared';
 import { OrgTypes, Perms } from '../../common/auth/decorators';
 import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
+import { ServiceDeskService } from '../service-desk/service-desk.service';
+import { SignaturesService } from '../service-desk/signatures.service';
 import { InvestorPortalService } from './investor-portal.service';
+
+/** An investor can only add the message body: never an internal flag. */
+const investorReplySchema = replySchema.pick({ body: true });
 
 /**
  * Investor portal API. Class-level policy: investor organisations with the portal permission only.
@@ -16,7 +21,11 @@ import { InvestorPortalService } from './investor-portal.service';
 @Perms(P.PORTAL_INVESTOR)
 @OrgTypes('INVESTOR')
 export class InvestorPortalController {
-  constructor(private readonly svc: InvestorPortalService) {}
+  constructor(
+    private readonly svc: InvestorPortalService,
+    private readonly desk: ServiceDeskService,
+    private readonly signatures: SignaturesService,
+  ) {}
 
   @Get('accounts')
   accounts(@Ctx() ctx: RequestContext) {
@@ -65,9 +74,44 @@ export class InvestorPortalController {
     return this.svc.profile(ctx);
   }
 
+  /** "Contact IR" and the request form: creates a service request (with its first message) for the caller's own investor. */
   @Post('service-requests')
-  @ApiZodBody(serviceRequestSchema)
-  serviceRequest(@Ctx() ctx: RequestContext, @Body(new ZodPipe(serviceRequestSchema)) body: z.infer<typeof serviceRequestSchema>) {
+  @ApiZodBody(createServiceRequestSchema)
+  serviceRequest(@Ctx() ctx: RequestContext, @Body(new ZodPipe(createServiceRequestSchema)) body: z.infer<typeof createServiceRequestSchema>) {
     return this.svc.serviceRequest(ctx, body);
+  }
+
+  @Get('service-requests')
+  serviceRequests(@Ctx() ctx: RequestContext) {
+    return this.desk.listForInvestor(ctx);
+  }
+
+  @Get('service-requests/:id')
+  serviceRequestDetail(@Ctx() ctx: RequestContext, @Param('id') id: string) {
+    return this.desk.getForInvestor(ctx, id);
+  }
+
+  @Post('service-requests/:id/messages')
+  @ApiZodBody(investorReplySchema)
+  serviceRequestReply(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(investorReplySchema)) body: z.infer<typeof investorReplySchema>) {
+    return this.desk.replyAsInvestor(ctx, id, body);
+  }
+
+  @Get('signatures')
+  signaturesList(@Ctx() ctx: RequestContext) {
+    return this.signatures.listForInvestor(ctx);
+  }
+
+  /** Typed-name acknowledgement (not a certified e-signature). */
+  @Post('signatures/:id/sign')
+  @ApiZodBody(signSchema)
+  sign(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(signSchema)) body: z.infer<typeof signSchema>) {
+    return this.signatures.sign(ctx, id, body);
+  }
+
+  @Post('signatures/:id/decline')
+  @ApiZodBody(declineSignatureSchema)
+  declineSignature(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(declineSignatureSchema)) body: z.infer<typeof declineSignatureSchema>) {
+    return this.signatures.decline(ctx, id, body);
   }
 }

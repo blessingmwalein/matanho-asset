@@ -88,7 +88,7 @@ export function CashflowChart({
                   <div className="mb-2 font-extrabold">{m.fullLabel}</div>
                   <Row color={CF_COLORS.calls} label="Calls / outflows" value={usdM(m.calls)} />
                   {m.callsReal > 0 && <Row sub label="issued notices (real)" value={usdM(m.callsReal)} />}
-                  {m.callsIndicative > 0 && <Row sub label="projected (indicative)" value={usdM(m.callsIndicative)} />}
+                  {m.callsForecast > 0 && <Row sub label="forecast items" value={usdM(m.callsForecast)} />}
                   <Row color={CF_COLORS.fees} label="Fees / other" value={usdM(m.fees)} />
                   <Row color={CF_COLORS.dist} label="Distributions" value={usdM(m.dist)} />
                   <Row label="Net flow" value={usdM(m.net, 'USD', { signed: true })} strong />

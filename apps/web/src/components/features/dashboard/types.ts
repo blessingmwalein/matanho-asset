@@ -72,7 +72,8 @@ export interface InsightsDashboard {
     activeReturn: { composite: number | null; benchmark: number | null; active: number | null; spark: number[]; indicative?: true };
     /** REAL: historical-simulation VaR for the scope. `varPct` is null (with `reason`) when there is not enough stored price history. */
     oneDayRisk: { varPct: number | null; confidence: number; basis: string; available?: boolean; reason?: string | null; model?: string; esPct?: number | null; observations?: number; unpricedPct?: number; priceSources?: string[]; indicative?: true };
-    liquidityCover: { cover: number; floor: number; sub: string; assumptions: string; indicative: true };
+    /** REAL: the liquidity engine's 30-day cover (firm-wide, the same number as the limit book, risk page and private markets) */
+    liquidityCover: { cover: number; floor: number; floorRef?: string | null; sub: string; assumptions: string; resources?: number; outflows30?: number };
     privateNav: { pct: number; nav: string; sub: string };
     approvals: { total: number; applications: number; statements: number; exceptions: number };
   };
@@ -96,7 +97,7 @@ export interface InsightsDashboard {
     note: string;
     rows: Array<{ key: string; label: string; current: number; limit: number; used: number; headroom: number; state: LimitState; driver?: string | null }>;
   };
-  liquidityHorizon: { indicative: true; points: Array<{ label: string; cover: number }>; floor: number; current: number };
+  liquidityHorizon: { points: Array<{ label: string; cover: number }>; floor: number; floorRef?: string | null; current: number };
   portfolios: Array<{ id: string; ref: string; name: string; type: string; benchmark: string | null; aum: string; ytd: number | null; benchmarkYtd: number | null; active: number | null }>;
   risk: {
     concentration: Array<{ ticker: string; name: string; group: string; value: string; pct: number }>;

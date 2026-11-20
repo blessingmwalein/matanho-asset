@@ -102,5 +102,6 @@ export const PORTAL_NAV = [
   { label: 'Investments', href: '/portal/investments', icon: 'fund' },
   { label: 'Capital', href: '/portal/capital', icon: 'cash' },
   { label: 'Documents', href: '/portal/documents', icon: 'doc' },
+  { label: 'Requests', href: '/portal/requests', icon: 'inbox' },
   { label: 'Profile', href: '/portal/profile', icon: 'user' },
 ] as const;

@@ -52,6 +52,7 @@ function MessageForm({
       setMessage('');
       setErrors({});
       void qc.invalidateQueries({ queryKey: ['service-desk'] });
+      void qc.invalidateQueries({ queryKey: ['service-desk-requests'] });
       onOpenChange(false);
     },
     onError: (e) => {
@@ -133,10 +134,10 @@ export function ServiceRequestDialog({ open, onOpenChange }: { open: boolean; on
       open={open}
       onOpenChange={onOpenChange}
       title="New service request"
-      description="Log a request raised by phone or email on behalf of an investor. It joins the open requests queue for the service team."
-      endpoint="/insights/service-desk/requests"
+      description="Log a request raised by phone or email on behalf of an investor. It joins the request queue with a response clock, and the investor can see and reply to it in their portal."
+      endpoint="/service-desk/requests"
       submitLabel="Log request"
-      success="Service request logged"
+      success="Service request logged: the investor can see it in their portal"
       messageLabel="What does the investor need?"
     />
   );

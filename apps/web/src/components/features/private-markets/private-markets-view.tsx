@@ -3,21 +3,22 @@
 import * as React from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronDown, Plus } from 'lucide-react';
-import { formatCompactMoney } from '@nexus/shared';
+import { P, formatCompactMoney } from '@nexus/shared';
 import { api } from '@/lib/api';
+import { useCan } from '@/lib/session';
 import { cn } from '@/lib/utils';
-import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menus';
 import { Skeleton } from '@/components/ui/controls';
 import { ErrorState } from '@/components/nx/layout';
-import { IndicativeTag, OsButton, OsCard, OsCardHeader, OsPageHeader } from '@/components/os/os-ui';
+import { OsButton, OsCard, OsCardHeader, OsPageHeader } from '@/components/os/os-ui';
 import { CashflowForecastCard } from './cashflow-forecast';
-import { FundingPlanDialog, LineageDialog, MoreLists, NewInvestmentDialog } from './dialogs';
+import { LineageDialog, MoreLists } from './dialogs';
+import { ForecastItemsCard } from './forecast-items';
+import { FundingPlanDialog } from './funding-plan-dialog';
+import { NewInvestmentDialog } from './new-investment-dialog';
 import { ExceptionsCard } from './exceptions-card';
 import { InventoryCard, VehicleSheet, inventoryRows } from './inventory';
 import { usdM } from './format';
-import { MiniTag } from './ui-bits';
 import type { Horizon, PmException, PmOverview, Scenario } from './types';
 
 type Tab = 'overview' | 'investments' | 'cash';
@@ -35,7 +36,7 @@ export function PrivateMarketsView() {
   const [lineageOpen, setLineageOpen] = React.useState(false);
   const [planOpen, setPlanOpen] = React.useState(false);
   const [vehicleKey, setVehicleKey] = React.useState<string | null>(null);
-  const [info, setInfo] = React.useState<PmException | null>(null);
+  const canManage = useCan()(P.PRIVATEMARKETS_MANAGE);
 
   const q = useQuery({
     queryKey: ['insights', 'private-markets', scenario, horizon],
@@ -52,7 +53,7 @@ export function PrivateMarketsView() {
       setVehicleKey(e.target.ref);
     } else if (e.target.kind === 'model') {
       setTab('cash');
-    } else setInfo(e);
+    }
   };
 
   const forecastProps = {
@@ -72,9 +73,11 @@ export function PrivateMarketsView() {
         eyebrow="Private investments · cash · valuations"
         title="Private Markets"
         actions={
-          <OsButton tone="primary" onClick={() => setNewOpen(true)}>
-            <Plus /> New investment
-          </OsButton>
+          canManage ? (
+            <OsButton tone="primary" onClick={() => setNewOpen(true)}>
+              <Plus /> New investment
+            </OsButton>
+          ) : undefined
         }
       />
 
@@ -99,6 +102,7 @@ export function PrivateMarketsView() {
               <div className="space-y-4">
                 <CashflowForecastCard {...forecastProps} />
                 <MonthTable data={data} loading={loading} />
+                <ForecastItemsCard data={data} scenario={scenario} />
               </div>
             )}
             {(tab === 'overview' || tab === 'investments') && (
@@ -114,20 +118,6 @@ export function PrivateMarketsView() {
       <LineageDialog open={lineageOpen} onOpenChange={setLineageOpen} data={data} />
       <FundingPlanDialog open={planOpen} onOpenChange={setPlanOpen} data={data} />
       <VehicleSheet row={vehicle} onClose={() => setVehicleKey(null)} />
-      <Dialog open={!!info} onOpenChange={(o) => !o && setInfo(null)}>
-        <DialogContent title={info?.title ?? ''} description="Indicative item" size="sm">
-          <div className="space-y-3 text-[13px] leading-relaxed text-ink-2">
-            <IndicativeTag />
-            <p>{info?.detail}.</p>
-            <p className="text-muted-foreground">This item belongs to a demonstration vehicle. It is sample data and is not calculated from your records, so there is no underlying record to open.</p>
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setInfo(null)}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </>
   );
 }
@@ -139,7 +129,7 @@ function KpiStrip({ data, loading }: { data: PmOverview | undefined; loading: bo
   const cells = [
     { label: 'Private NAV', value: k ? formatCompactMoney(k.privateNav, 'USD') : undefined, sub: k ? `${k.pctOfWhole.toFixed(1)}% of whole portfolio` : undefined },
     { label: 'Unfunded commitments', value: k ? formatCompactMoney(k.unfunded, 'USD') : undefined, sub: k ? `${k.vehicles} vehicle${k.vehicles === 1 ? '' : 's'}` : undefined },
-    { label: '90-day net cashflow', value: net ? formatCompactMoney(net.value, 'USD') : undefined, sub: net?.scenarioLabel, indicative: true },
+    { label: '90-day net cashflow', value: net ? formatCompactMoney(net.value, 'USD') : undefined, sub: net ? `${net.scenarioLabel} · private-market flows` : undefined },
   ];
   return (
     <div className="os-card grid overflow-hidden md:grid-cols-3">
@@ -147,7 +137,6 @@ function KpiStrip({ data, loading }: { data: PmOverview | undefined; loading: bo
         <div key={c.label} className={cn('px-[22px] py-[18px]', i > 0 && 'border-t border-[#eceff4] md:border-l md:border-t-0')}>
           <div className="flex items-center justify-between gap-2">
             <div className="text-[14.5px] font-extrabold">{c.label}</div>
-            {c.indicative && <MiniTag />}
           </div>
           {loading && !data ? <Skeleton className="mt-2 h-7 w-28" /> : <div className="num mt-2.5 text-[24px] font-extrabold leading-none tracking-[-0.02em]">{c.value ?? '—'}</div>}
           <div className="mt-1.5 text-[13.5px] text-[#4a5568]">{c.sub ?? ' '}</div>
@@ -193,7 +182,7 @@ function MonthTable({ data, loading }: { data: PmOverview | undefined; loading: 
   const td = 'num border-b border-[#eef1f6] px-4 py-3 text-[13.5px]';
   return (
     <OsCard className="overflow-hidden">
-      <OsCardHeader eyebrow="Month by month" title="Cash plan" indicative description="Issued capital-call notices are real. Every other flow comes from the indicative pacing model for the selected scenario." />
+      <OsCardHeader eyebrow="Month by month" title="Cash plan" description="Issued capital-call notices plus the forecast items below, flexed for the selected scenario. Closing liquidity starts from today's resources and adds each month's net private-market flow." />
       <div className="nx-scroll mt-4 overflow-x-auto border-t border-[#eef1f6]">
         {loading && !f ? (
           <Skeleton className="m-4 h-40" />
@@ -216,6 +205,7 @@ function MonthTable({ data, loading }: { data: PmOverview | undefined; loading: 
                   <td className={cn(td, 'text-right')}>
                     {usdM(m.calls)}
                     {m.callsReal > 0 && <div className="text-[11.5px] text-[#6d7a8f]">{usdM(m.callsReal)} issued</div>}
+                    {m.callsForecast > 0 && <div className="text-[11.5px] text-[#6d7a8f]">{usdM(m.callsForecast)} forecast</div>}
                   </td>
                   <td className={cn(td, 'text-right')}>{usdM(m.fees)}</td>
                   <td className={cn(td, 'text-right')}>{usdM(m.dist)}</td>

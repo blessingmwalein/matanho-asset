@@ -186,7 +186,7 @@ export class AdminService {
     const [users, organisations, investors, portfolios, documents, auditEvents, presentationFx, sessionMinutes] = await Promise.all([
       this.prisma.user.count(),
       this.prisma.organisation.count(),
-      this.prisma.investor.count(),
+      this.prisma.investor.count({ where: { isHouse: false } }),
       this.prisma.portfolio.count(),
       this.prisma.document.count(),
       this.prisma.auditEvent.count(),

@@ -20,6 +20,9 @@ function thresholdError(metric: LimitMetric, threshold: number): string | null {
   return threshold > 0 && threshold <= 20 ? null : 'Enter a cover multiple between 0 and 20';
 }
 
+/** No default here: in zod 4 a default inside `.optional()` is re-applied to an absent key, which would reset the stored value on a partial update. */
+const warnFractionBase = z.number().min(0.5, 'Between 50% and 99%').max(0.99, 'Between 50% and 99%');
+
 const limitFields = {
   name: z.string().trim().min(2, 'Name is required').max(80),
   scope: z.enum(LIMIT_SCOPES).default('HOUSE'),
@@ -27,7 +30,7 @@ const limitFields = {
   metric: z.enum(LIMIT_METRICS, { error: 'Select a metric' }),
   assetClass: z.enum(ASSET_CLASSES).optional(),
   threshold: z.number({ error: 'Enter a threshold' }),
-  warnFraction: z.number().min(0.5, 'Between 50% and 99%').max(0.99, 'Between 50% and 99%').default(0.85),
+  warnFraction: warnFractionBase.default(0.85),
   action: z.enum(LIMIT_ACTIONS).default('WARN'),
   effectiveFrom: isoDate,
   note: z.string().trim().max(500).optional(),
@@ -47,7 +50,7 @@ export type CreateLimitInput = z.infer<typeof createLimitSchema>;
 export const updateLimitSchema = z.object({
   name: limitFields.name.optional(),
   threshold: z.number().optional(),
-  warnFraction: limitFields.warnFraction.optional(),
+  warnFraction: warnFractionBase.optional(),
   action: z.enum(LIMIT_ACTIONS).optional(),
   effectiveFrom: isoDate.optional(),
   note: limitFields.note,

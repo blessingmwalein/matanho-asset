@@ -11,12 +11,12 @@ import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/controls';
 import { DataTable } from '@/components/nx/data-table';
 import { ErrorState } from '@/components/nx/layout';
 import { OsButton, OsCard, OsCardBody, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import { DocumentSheet } from '@/components/features/documents/document-sheet';
+import { SchedulesDialog } from './schedules-panel';
 
 type Status = 'Published' | 'Review' | 'Approved' | 'Draft' | 'Rejected';
 interface ReportRow {
@@ -44,6 +44,7 @@ interface ReportsBi {
     awaitingApproval: number;
     humanReviewer: string;
   };
+  schedules: { total: number; active: number; paused: number; next: { name: string; at: string } | null; lastRun: { name: string; status: string; runDate: string } | null };
 }
 
 const STATUS_TONE: Record<Status, ChipTone> = { Published: 'green', Review: 'amber', Approved: 'violet', Draft: 'blue', Rejected: 'red' };
@@ -208,7 +209,7 @@ function Library() {
         actions={
           <>
             <OsButton onClick={exportCsv}>Export register</OsButton>
-            <OsButton onClick={() => setSchedules(true)}>Schedules</OsButton>
+            <OsButton onClick={() => setSchedules(true)}>Schedules{data ? ` (${data.schedules.active})` : ''}</OsButton>
             <OsButton tone="primary" asChild>
               <Link href="/internal/reports/investor">+ Report</Link>
             </OsButton>
@@ -402,6 +403,12 @@ function Library() {
                     tone={ctl?.unapprovedDrafts ? 'warn' : 'good'}
                     href={ctl?.unapprovedDrafts ? '/internal/reports/investor' : undefined}
                   />
+                  <ControlRow
+                    title="Scheduled reports"
+                    sub={data.schedules.next ? `Next: ${data.schedules.next.name} · ${catStamp(data.schedules.next.at)}` : data.schedules.total ? 'All schedules are paused' : 'No schedules set up'}
+                    value={data.schedules.total ? `${data.schedules.active} active` : 'None'}
+                    tone="neutral"
+                  />
                   <ControlRow title="Human reviewer" sub="Required for client/regulatory release" value={ctl?.humanReviewer ?? '—'} tone="neutral" />
                 </ul>
               </OsCardBody>
@@ -428,19 +435,14 @@ function Library() {
 
       <DocumentSheet docId={docId} onClose={() => setDocId(null)} />
 
-      <Dialog open={schedules} onOpenChange={setSchedules}>
-        <DialogContent title="Report schedules" description="Scheduled and recurring publication." size="md">
-          <div className="space-y-3 text-[13.5px] leading-relaxed text-[#4a5568]">
-            <p>Automatic scheduling is deferred in this MVP: reports are generated on demand, approved by an independent checker and then published to the investor portal.</p>
-            <p>Until schedules are available, use <b>+ Report</b> to generate statements for a statement date, and <b>Export register</b> to download the current view as CSV.</p>
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setSchedules(false)}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SchedulesDialog
+        open={schedules}
+        onOpenChange={setSchedules}
+        onOpenDocument={(id) => {
+          setSchedules(false);
+          setDocId(id);
+        }}
+      />
     </>
   );
 }

@@ -25,7 +25,7 @@ export function PostureStrip({ d }: { d: RiskOverview }) {
         { label: 'Closest limit', value: `${closest.label} · ${closest.utilisationPct}%`, sub: `${fmtUnit(Math.abs(closest.headroom), closest.unit)} ${closest.headroom < 0 ? 'over' : 'headroom'}`, href: `#${SECTION_IDS.limits}` },
         { label: 'Severe stress', value: fmtSignedPct(p.severeStressPct), sub: 'Cross-asset scenario', href: `#${SECTION_IDS.stress}` },
         { label: '30D liquidity', value: fmtX(d.liquidity.cover), sub: `Floor ${fmtX(d.scenario.model.policy.minLiquidityCover)}`, href: `#${SECTION_IDS.liquidity}` },
-        { label: 'Open compliance', value: String(d.compliance.total), sub: d.compliance.enhancedReviews ? `${d.compliance.enhancedReviews} enhanced review${d.compliance.enhancedReviews === 1 ? '' : 's'}` : 'No enhanced reviews', href: `#${SECTION_IDS.limits}` },
+        { label: 'Open compliance', value: String(d.compliance.total), sub: [d.compliance.enhancedReviews ? `${d.compliance.enhancedReviews} enhanced review${d.compliance.enhancedReviews === 1 ? '' : 's'}` : 'No enhanced reviews', d.compliance.openCases ? `${d.compliance.openCases} open case${d.compliance.openCases === 1 ? '' : 's'}` : null].filter(Boolean).join(' · '), href: `#${SECTION_IDS.limits}` },
       ]}
     />
   );

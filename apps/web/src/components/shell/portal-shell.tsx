@@ -3,23 +3,19 @@
 import * as React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { Banknote, BarChart3, FileText, Home, Mail, User } from 'lucide-react';
-import { serviceRequestSchema } from '@nexus/shared';
-import { toast } from 'sonner';
+import { useQuery } from '@tanstack/react-query';
+import { Banknote, BarChart3, FileText, Home, Inbox, Mail, User } from 'lucide-react';
 import { api } from '@/lib/api';
 import { usePublicSettings } from '@/lib/public-settings';
 import { PORTAL_NAV } from '@/lib/nav';
 import { useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
-import { Input, Textarea } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/controls';
 import { Tooltip } from '@/components/ui/menus';
 import { Monogram } from '@/components/nx/brand';
 import { NotificationsBell, UserMenu } from './shared';
-import { useIdempotencyKey } from '@/lib/idempotency';
+import { NewRequestDialog } from '@/components/features/portal/new-request-dialog';
 
 /* ── Portal context: selected account + presentation currency ───────────────── */
 interface PortalCtx {
@@ -34,63 +30,13 @@ interface PortalCtx {
 const PortalContext = React.createContext<PortalCtx>({ accountId: 'all', setAccountId: () => undefined, currency: 'USD', setCurrency: () => undefined, fxRate: 1 });
 export const usePortal = () => React.useContext(PortalContext);
 
-const ICONS = { home: Home, fund: BarChart3, cash: Banknote, doc: FileText, user: User } as const;
+const ICONS = { home: Home, fund: BarChart3, cash: Banknote, doc: FileText, inbox: Inbox, user: User } as const;
 
 export interface PortalAccount {
   id: string;
   name: string;
   ref: string;
   type: string;
-}
-
-function ContactDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
-  const [subject, setSubject] = React.useState('');
-  const [message, setMessage] = React.useState('');
-  const [error, setError] = React.useState<string | null>(null);
-  const key = useIdempotencyKey();
-  const send = useMutation({
-    mutationFn: () => api('/investor-portal/service-requests', { method: 'POST', body: { subject, message }, idempotencyKey: key.get() }),
-    onSuccess: () => {
-      key.reset();
-      toast.success('Investor Relations notified', { description: 'Your message has been recorded and sent to the relationship team.' });
-      setSubject('');
-      setMessage('');
-      onOpenChange(false);
-    },
-    onError: (e) => setError((e as Error).message),
-  });
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title="Contact Investor Relations" description="Send a message or service request to your Matanho relationship team." size="md">
-        <div className="grid gap-3">
-          <label className="grid gap-1.5 text-[11.5px] font-semibold text-ink-2">
-            Subject
-            <Input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Update bank instructions" />
-          </label>
-          <label className="grid gap-1.5 text-[11.5px] font-semibold text-ink-2">
-            Message
-            <Textarea rows={5} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="How can we help?" />
-          </label>
-          {error && <p className="text-[11.5px] font-medium text-danger">{error}</p>}
-        </div>
-        <DialogFooter>
-          <Button variant="secondary" onClick={() => onOpenChange(false)}>Cancel</Button>
-          <Button
-            variant="primary"
-            loading={send.isPending}
-            onClick={() => {
-              const parsed = serviceRequestSchema.safeParse({ subject, message });
-              if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check your message');
-              setError(null);
-              send.mutate();
-            }}
-          >
-            Send request
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  );
 }
 
 /**
@@ -190,7 +136,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
         </div>
 
         {/* mobile bottom nav */}
-        <nav className="fixed inset-x-0 bottom-0 z-30 grid h-16 grid-cols-5 border-t border-border bg-surface/95 backdrop-blur-sm md:hidden" aria-label="Portal">
+        <nav className="fixed inset-x-0 bottom-0 z-30 grid h-16 grid-cols-6 border-t border-border bg-surface/95 backdrop-blur-sm md:hidden" aria-label="Portal">
           {PORTAL_NAV.map((n) => {
             const Icon = ICONS[n.icon];
             const active = pathname === n.href || pathname.startsWith(`${n.href}/`);
@@ -202,7 +148,7 @@ export function PortalShell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <ContactDialog open={contactOpen} onOpenChange={setContactOpen} />
+        <NewRequestDialog open={contactOpen} onOpenChange={setContactOpen} />
       </div>
     </PortalContext.Provider>
   );

@@ -1,11 +1,13 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { z } from 'zod';
-import { INVESTOR_TYPE_LABELS, formatCompactMoney, formatDate, initials, titleCase, type InvestorType } from '@nexus/shared';
+import { INVESTOR_TYPE_LABELS, OPS_PRIORITY_LABELS, formatCompactMoney, formatDate, initials, titleCase, type InvestorType, type OpsPriority } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, money, sum, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { ServiceDeskService } from '../service-desk/service-desk.service';
+import { SignaturesService } from '../service-desk/signatures.service';
 
 export const secureMessageSchema = z.object({
   investorId: z.string().min(1, 'Choose an investor'),
@@ -21,7 +23,7 @@ export const serviceRequestCreateSchema = z.object({
 });
 export type ServiceRequestCreateInput = z.infer<typeof serviceRequestCreateSchema>;
 
-type Category = 'money' | 'publications' | 'requests' | 'kyc';
+type Category = 'money' | 'publications' | 'requests' | 'signatures' | 'kyc';
 type Dot = 'red' | 'amber' | 'blue' | 'grey';
 interface WorkItem {
   id: string;
@@ -33,8 +35,6 @@ interface WorkItem {
   due: string;
   sortKey: number;
   href: string;
-  /** notification id for request rows (lets the desk mark it resolved) */
-  notificationId?: string;
 }
 
 const DAY = 86400000;
@@ -65,15 +65,18 @@ export class ServiceDeskInsightsService {
     protected readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly serviceDesk: ServiceDeskService,
+    private readonly signatures: SignaturesService,
   ) {}
 
   async desk() {
     const today = todayUtc();
     const in30 = new Date(today.getTime() + 30 * DAY);
 
-    const [events, publications, requests, kycRows, apps, investors] = await Promise.all([
+    const [events, publications, requests, signatureRows, slaMetrics, kycRows, apps, investors] = await Promise.all([
       this.prisma.capitalCall.findMany({
-        where: { status: { in: ['ISSUED', 'OVERDUE'] } },
+        // client servicing queue: the firm's own (house account) calls are not collected from a client
+        where: { status: { in: ['ISSUED', 'OVERDUE'] }, commitment: { investor: { isHouse: false } } },
         orderBy: { dueDate: 'asc' },
         select: { id: true, ref: true, kind: true, amount: true, dueDate: true, status: true, commitment: { select: { investorId: true, investor: { select: { legalName: true } }, fund: { select: { name: true } } } } },
       }),
@@ -82,14 +85,12 @@ export class ServiceDeskInsightsService {
         orderBy: { createdAt: 'asc' },
         select: { id: true, ref: true, title: true, status: true, createdAt: true, investor: { select: { id: true, legalName: true } } },
       }),
-      this.prisma.notification.findMany({
-        where: { type: 'SERVICE_REQUEST', readAt: null, organisation: { type: 'ASSET_MANAGER' } },
-        orderBy: { createdAt: 'asc' },
-        take: 50,
-        select: { id: true, title: true, body: true, link: true, entityId: true, createdAt: true },
-      }),
+      // real service requests (two-way desk) and pending typed-name signatures
+      this.serviceDesk.openForDesk(),
+      this.signatures.pendingForDesk(),
+      this.serviceDesk.slaMetrics(),
       this.prisma.investor.findMany({
-        where: { status: 'ACTIVE', OR: [{ kycStatus: { in: [...KYC_ATTENTION] } }, { kycNextReviewAt: { lte: in30 } }] },
+        where: { status: 'ACTIVE', isHouse: false, OR: [{ kycStatus: { in: [...KYC_ATTENTION] } }, { kycNextReviewAt: { lte: in30 } }] },
         orderBy: { kycNextReviewAt: 'asc' },
         take: 25,
         select: { id: true, ref: true, legalName: true, kycStatus: true, kycNextReviewAt: true },
@@ -101,6 +102,7 @@ export class ServiceDeskInsightsService {
         select: { id: true, reference: true, legalName: true, status: true, submittedAt: true },
       }),
       this.prisma.investor.findMany({
+        where: { isHouse: false },
         orderBy: { legalName: 'asc' },
         take: 40,
         select: { id: true, ref: true, legalName: true, investorType: true, status: true, kycStatus: true, kycNextReviewAt: true, relationshipManager: { select: { name: true } } },
@@ -142,20 +144,37 @@ export class ServiceDeskInsightsService {
       });
     }
 
-    // requests: unread investor service requests
+    // requests: open service requests with their SLA clock (requests waiting on the investor are not staff work)
     for (const r of requests) {
-      const body = r.body ?? '';
+      if (r.status === 'WAITING_CLIENT') continue;
+      const hoursLeft = r.slaDueAt ? (r.slaDueAt.getTime() - Date.now()) / 3_600_000 : 999;
+      const hot = r.priority === 'URGENT' || r.priority === 'HIGH';
       work.push({
         id: `req-${r.id}`,
         category: 'requests',
-        dot: 'amber',
-        urgent: Date.now() - r.createdAt.getTime() > 4 * 3600_000,
-        title: r.title.replace(/^Service request:\s*/i, 'Answer: '),
-        detail: `${body.slice(0, 110)}${body.length > 110 ? '…' : ''} · ${ageLabel(r.createdAt)}`,
-        due: ageLabel(r.createdAt).replace(' old', ''),
-        sortKey: 0,
-        href: r.link ?? (r.entityId ? `/internal/investors/${r.entityId}` : '/internal/investors'),
-        notificationId: r.id,
+        dot: r.sla === 'BREACHED' ? 'red' : r.sla === 'DUE_SOON' || hot ? 'amber' : 'blue',
+        urgent: r.sla === 'BREACHED' || r.sla === 'DUE_SOON' || r.priority === 'URGENT',
+        title: `Answer: ${r.subject}`,
+        detail: `${r.investor.legalName} · ${r.ref} · ${OPS_PRIORITY_LABELS[r.priority as OpsPriority]} priority${r.ownerId ? '' : ' · unassigned'}`,
+        due: r.answered ? 'In progress' : r.slaLabel,
+        sortKey: r.answered ? 500 : hoursLeft / 24,
+        href: `/internal/service?tab=requests&request=${r.id}`,
+      });
+    }
+
+    // signatures: typed-name requests still waiting on the investor (chasing, not an approval)
+    for (const sg of signatureRows) {
+      const due = dueLabel(sg.dueAt, today);
+      work.push({
+        id: `sig-${sg.id}`,
+        category: 'signatures',
+        dot: dotFor(due.days),
+        urgent: due.days !== null && due.days <= 2,
+        title: `Awaiting signature: ${sg.title}`,
+        detail: `${sg.investor.legalName} · ${sg.ref} · requested ${formatDate(sg.createdAt)}`,
+        due: sg.dueAt ? due.label : 'No due date',
+        sortKey: due.days ?? 60,
+        href: '/internal/service?tab=signatures',
       });
     }
 
@@ -201,6 +220,9 @@ export class ServiceDeskInsightsService {
     const kycOverdue = kycRows.filter((k) => k.kycStatus === 'EXPIRED' || k.kycStatus === 'REJECTED' || (k.kycNextReviewAt && k.kycNextReviewAt < today)).length;
     const kycExpiring = kycRows.length - kycOverdue;
     const oldestRequest = requests[0];
+    const openBreached = requests.filter((r) => r.sla === 'BREACHED').length;
+    const openDueSoon = requests.filter((r) => r.sla === 'DUE_SOON').length;
+    const sigSoon = signatureRows.filter((sg) => sg.dueAt && daysBetween(sg.dueAt, today) <= 2).length;
 
     // Investor 360: the next obligation per investor
     const nextByInvestor = new Map<string, { label: string; when: string; days: number }>();
@@ -216,11 +238,14 @@ export class ServiceDeskInsightsService {
     return {
       asOf: toISODate(today),
       kpis: {
-        needsAction: { total: urgent.length, money: byCat('money'), docs: byCat('publications'), kyc: byCat('kyc'), requests: byCat('requests') },
+        needsAction: { total: urgent.length, money: byCat('money'), docs: byCat('publications'), kyc: byCat('kyc'), requests: byCat('requests'), signatures: byCat('signatures') },
         moneyIn: { amount: sum(calls.map((c) => c.amount)).toFixed(2), count: calls.length },
         moneyOut: { amount: sum(dists.map((c) => c.amount)).toFixed(2), count: dists.length },
         publicationQueue: { count: publications.length, draft: publications.filter((p) => p.status === 'DRAFT').length, approved: publications.filter((p) => p.status === 'APPROVED').length },
-        openRequests: { count: requests.length, oldestAge: oldestRequest ? ageLabel(oldestRequest.createdAt) : null },
+        openRequests: { count: requests.length, oldestAge: oldestRequest ? ageLabel(oldestRequest.createdAt) : null, breached: openBreached, dueSoon: openDueSoon, unassigned: requests.filter((r) => !r.ownerId).length },
+        // from stored request and message timestamps over the last 90 days
+        sla: { ...slaMetrics, breached: openBreached, dueSoon: openDueSoon },
+        signatures: { pending: signatureRows.length, dueSoon: sigSoon },
         serviceRisk: { count: kycOverdue + kycExpiring, overdue: kycOverdue, expiring: kycExpiring },
       },
       work: work.map(({ sortKey: _sortKey, ...w }) => w),
@@ -250,10 +275,10 @@ export class ServiceDeskInsightsService {
     const today = todayUtc();
     const in30 = new Date(today.getTime() + 30 * DAY);
     const [total, active, verified, attention, aum] = await Promise.all([
-      this.prisma.investor.count(),
-      this.prisma.investor.count({ where: { status: 'ACTIVE' } }),
-      this.prisma.investor.count({ where: { status: 'ACTIVE', kycStatus: 'VERIFIED' } }),
-      this.prisma.investor.count({ where: { status: 'ACTIVE', OR: [{ kycStatus: { in: [...KYC_ATTENTION] } }, { kycNextReviewAt: { lte: in30 } }] } }),
+      this.prisma.investor.count({ where: { isHouse: false } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false, kycStatus: 'VERIFIED' } }),
+      this.prisma.investor.count({ where: { status: 'ACTIVE', isHouse: false, OR: [{ kycStatus: { in: [...KYC_ATTENTION] } }, { kycNextReviewAt: { lte: in30 } }] } }),
       this.prisma.holding.aggregate({ where: { portfolio: { status: { not: 'CLOSED' } } }, _sum: { marketValue: true } }),
     ]);
     return { total, active, kycVerified: verified, kycAttention: attention, aum: money(D(aum._sum.marketValue)).toFixed(2) };
@@ -281,24 +306,9 @@ export class ServiceDeskInsightsService {
     return { ok: true, investor: investor.legalName };
   }
 
-  /** Staff-logged service request on behalf of an investor; appears in the desk's open requests. */
+  /** Staff-logged service request on behalf of an investor: kept for the existing route, now a real ServiceRequest (visible to the investor). */
   async createServiceRequest(ctx: RequestContext, input: ServiceRequestCreateInput) {
-    const investor = await this.prisma.investor.findUnique({ where: { id: input.investorId }, select: { id: true, legalName: true } });
-    if (!investor) throw new NotFoundException('Investor not found');
-    await this.prisma.$transaction(async (tx) => {
-      const n = await this.notifications.notifyStaff(
-        {
-          type: 'SERVICE_REQUEST',
-          title: `Service request: ${input.subject}`,
-          body: `${investor.legalName} (logged by ${ctx.name}): ${input.message}`.slice(0, 1500),
-          link: `/internal/investors/${investor.id}`,
-          entityType: 'Investor',
-          entityId: investor.id,
-        },
-        tx,
-      );
-      await this.audit.record({ ctx, entityType: 'Investor', entityId: investor.id, action: 'SERVICE_REQUEST_LOGGED', after: { subject: input.subject, notificationId: n?.id ?? null } }, tx);
-    });
-    return { ok: true };
+    const created = await this.serviceDesk.createOnBehalf(ctx, { investorId: input.investorId, subject: input.subject, category: 'General', message: input.message });
+    return { ok: true, id: created.id, ref: created.ref, status: created.status };
   }
 }

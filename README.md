@@ -26,7 +26,7 @@ docs/CONVENTIONS.md  module and page patterns
 6. `npm run db:seed` (builds the API and loads synthetic demo data; `npm run db:reset-demo` wipes demo data and reseeds)
 7. `npm run dev`, then open http://localhost:3000 (API on :4000, docs at http://localhost:4000/docs)
 
-Demo logins: [DEMO_CREDENTIALS.md](DEMO_CREDENTIALS.md).
+Demo logins: [DEMO_CREDENTIALS.md](DEMO_CREDENTIALS.md). Phase 3 (limits, orders, market data, risk, liquidity, performance, operations, service desk) test flows: [docs/PHASE3_TEST_FLOWS.md](docs/PHASE3_TEST_FLOWS.md); how to add a module: [docs/ADDING_A_MODULE.md](docs/ADDING_A_MODULE.md); what is real vs indicative: [MVP_SCOPE.md](MVP_SCOPE.md).
 
 ## Demonstration flows
 

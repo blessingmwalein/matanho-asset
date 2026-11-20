@@ -27,19 +27,25 @@ export const createInvestmentSchema = z
 export type CreateInvestmentInput = z.infer<typeof createInvestmentSchema>;
 
 // ── forecast items ──
-export const forecastItemSchema = z.object({
+/** Fields WITHOUT defaults: `.partial()` on a schema that carries defaults re-applies them to absent keys in zod 4 and would reset stored values on a partial update. */
+const forecastBase = z.object({
   fundId: z.string().optional(),
   portfolioId: z.string().optional(),
   kind: z.enum(FORECAST_KINDS, { error: 'Select a type' }),
-  scenario: z.enum(FORECAST_SCENARIOS).default('BASE'),
+  scenario: z.enum(FORECAST_SCENARIOS),
   expectedDate: isoDate,
   amount: z.number({ error: 'Enter an amount' }).positive('Amount must be greater than zero'),
-  currency: z.enum(CURRENCIES).default('USD'),
-  probability: z.number().min(0, 'Between 0 and 1').max(1, 'Between 0 and 1').default(1),
+  currency: z.enum(CURRENCIES),
+  probability: z.number().min(0, 'Between 0 and 1').max(1, 'Between 0 and 1'),
   label: z.string().trim().max(120).optional(),
 });
+export const forecastItemSchema = forecastBase.extend({
+  scenario: z.enum(FORECAST_SCENARIOS).default('BASE'),
+  currency: z.enum(CURRENCIES).default('USD'),
+  probability: z.number().min(0, 'Between 0 and 1').max(1, 'Between 0 and 1').default(1),
+});
 export type ForecastItemInput = z.infer<typeof forecastItemSchema>;
-export const updateForecastItemSchema = forecastItemSchema.partial().extend({ status: z.enum(FORECAST_STATUSES).optional() });
+export const updateForecastItemSchema = forecastBase.partial().extend({ status: z.enum(FORECAST_STATUSES).optional() });
 export type UpdateForecastItemInput = z.infer<typeof updateForecastItemSchema>;
 
 // ── liquidity sources (funding plan) ──

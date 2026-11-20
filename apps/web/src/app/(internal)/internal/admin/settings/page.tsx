@@ -4,13 +4,15 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, Scale } from 'lucide-react';
-import { P, titleCase, type MakerCheckerPolicy, type MarketHours, type RiskParams } from '@nexus/shared';
+import { P, titleCase, type AssetClass, type LiquidityScenarios, type MakerCheckerPolicy, type MarketHours, type RiskParams } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan, useSession } from '@/lib/session';
 import { EmptyState, ErrorState, InfoList, InfoRow, PanelSkeleton } from '@/components/nx/layout';
 import { StatusIndicator } from '@/components/nx/status';
 import { OsButton, OsCard, OsCardBody, OsCardHeader, OsPageHeader, PillTabs } from '@/components/os/os-ui';
-import { FxCard, MakerCheckerCard, MarketHoursCard, RiskParamsCard, SessionCard, useSettingsList, type SettingRow } from '@/components/features/admin/settings-forms';
+import { SlaCard } from '@/components/features/admin/sla-settings-card';
+import { SettlementLagCard } from '@/components/features/admin/settlement-lag-card';
+import { FxCard, LiquidityScenariosCard, MakerCheckerCard, MarketHoursCard, RiskParamsCard, SessionCard, useSettingsList, type SettingRow } from '@/components/features/admin/settings-forms';
 
 interface SystemInfo {
   environment: string;
@@ -134,6 +136,8 @@ export default function SettingsPage() {
             <div className="grid gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] xl:items-start">
               <MakerCheckerCard row={find<MakerCheckerPolicy>('policy.makerChecker')} />
               <SessionCard row={find<number>('security.sessionMinutes')} />
+              <SlaCard row={find<Record<'LOW' | 'NORMAL' | 'HIGH' | 'URGENT', number>>('servicedesk.sla')} />
+              <SettlementLagCard row={find<Record<AssetClass, number>>('operations.settlementLag')} />
             </div>
           )}
           {tab === 'market' && (
@@ -142,7 +146,12 @@ export default function SettingsPage() {
               <FxCard row={find<Record<string, number>>('fx.presentation')} />
             </div>
           )}
-          {tab === 'risk' && <RiskParamsCard row={find<RiskParams>('risk.params')} />}
+          {tab === 'risk' && (
+            <div className="grid gap-4">
+              <RiskParamsCard row={find<RiskParams>('risk.params')} />
+              <LiquidityScenariosCard row={find<LiquidityScenarios>('liquidity.scenarios')} />
+            </div>
+          )}
         </>
       )}
     </>

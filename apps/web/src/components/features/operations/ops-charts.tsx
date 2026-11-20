@@ -22,11 +22,12 @@ function LegendToggle({ items, hidden, onToggle }: { items: Array<{ key: string;
   );
 }
 
-/* ═══ Workload by hour (indicative) ═══════════════════════════════════════════ */
+/* ═══ Workload by hour (real: task timestamps and audit events, Africa/Harare) ═ */
 const WORKLOAD = [
   { key: 'active', label: 'Due / active tasks', color: '#2864ff', dash: undefined },
   { key: 'completed', label: 'Completed cumulative', color: '#12875f', dash: undefined },
   { key: 'blocked', label: 'Blocked tasks', color: '#d23d54', dash: '5 4' },
+  { key: 'events', label: 'Staff actions in the hour', color: '#7357f6', dash: '2 3' },
 ] as const;
 
 export function WorkloadChart({ hours }: { hours: OperationsInsight['workload']['hours'] }) {
@@ -38,6 +39,14 @@ export function WorkloadChart({ hours }: { hours: OperationsInsight['workload'][
       else n.add(k);
       return n;
     });
+  const values = hours.flatMap((h) => [h.active, h.completed, h.blocked, h.events]).filter((n): n is number => n !== null);
+  const max = Math.max(10, ...values);
+  const step = max <= 10 ? 2 : max <= 25 ? 5 : max <= 50 ? 10 : 20;
+  const top = Math.ceil(max / step) * step;
+  const ticks = Array.from({ length: top / step + 1 }, (_, i) => i * step);
+  if (values.length === 0) {
+    return <p className="px-[22px] py-16 text-center text-[14px] text-[#6d7a8f]">The operating day (09:00 to 18:00 CAT) has not started yet. Counts appear here hour by hour.</p>;
+  }
   return (
     <div>
       <div className="h-[320px] px-3 pt-2">
@@ -45,14 +54,14 @@ export function WorkloadChart({ hours }: { hours: OperationsInsight['workload'][
           <LineChart data={hours} margin={{ top: 12, right: 24, bottom: 22, left: 8 }}>
             <CartesianGrid stroke={GRID} vertical={false} />
             <XAxis dataKey="hour" tickLine={false} axisLine={{ stroke: GRID }} tick={{ fontSize: 12, fill: AXIS, fontWeight: 600 }} label={{ value: 'OPERATING HOUR', position: 'insideBottom', offset: -14, fontSize: 11, fontWeight: 700, fill: AXIS }} />
-            <YAxis tickLine={false} axisLine={false} width={44} domain={[0, 10]} ticks={[0, 2, 4, 6, 8, 10]} tick={{ fontSize: 12, fill: AXIS, fontWeight: 600 }} label={{ value: 'TASK COUNT', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fontWeight: 700, fill: AXIS }} />
+            <YAxis tickLine={false} axisLine={false} width={44} domain={[0, top]} ticks={ticks} tick={{ fontSize: 12, fill: AXIS, fontWeight: 600 }} label={{ value: 'TASK COUNT', angle: -90, position: 'insideLeft', offset: 4, fontSize: 11, fontWeight: 700, fill: AXIS }} />
             <Tooltip
               cursor={{ stroke: '#9fb0c8', strokeDasharray: '3 3' }}
               content={({ active, payload, label }) => {
                 if (!active || !payload?.length) return null;
                 return (
                   <div className="min-w-[190px] rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-3 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
-                    <div className="mb-2 font-extrabold">{label} CAT · indicative</div>
+                    <div className="mb-2 font-extrabold">{label} CAT</div>
                     {WORKLOAD.filter((s) => !hidden.has(s.key)).map((s) => (
                       <div key={s.key} className="flex items-center justify-between gap-6 py-0.5">
                         <span className="flex items-center gap-2 text-[#5a677c]">

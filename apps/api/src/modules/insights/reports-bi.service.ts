@@ -41,7 +41,7 @@ export class ReportsBiInsightsService {
   async library() {
     const today = todayUtc();
     const where: Prisma.DocumentWhereInput = { category: { in: REPORT_CATEGORIES } };
-    const [docs, exceptions, latestValuation, draftsAwaiting] = await Promise.all([
+    const [docs, exceptions, latestValuation, draftsAwaiting, schedules, lastRuns] = await Promise.all([
       this.prisma.document.findMany({
         where,
         orderBy: { updatedAt: 'desc' },
@@ -66,6 +66,9 @@ export class ReportsBiInsightsService {
       this.prisma.reconciliationException.count({ where: { status: 'OPEN' } }),
       this.prisma.portfolioValuation.aggregate({ _max: { asOf: true } }),
       this.prisma.document.count({ where: { category: { in: ['STATEMENT', 'INVESTOR_REPORT'] }, status: 'DRAFT', investorId: { not: null } } }),
+      // report schedules are real records (modules/schedules)
+      this.prisma.reportSchedule.findMany({ select: { id: true, name: true, isActive: true, nextRunAt: true }, orderBy: { nextRunAt: 'asc' } }),
+      this.prisma.reportRun.findMany({ orderBy: { createdAt: 'desc' }, take: 1, select: { status: true, runDate: true, schedule: { select: { name: true } } } }),
     ]);
 
     const creatorIds = Array.from(new Set(docs.map((d) => d.createdById).filter((x): x is string => !!x)));
@@ -88,12 +91,22 @@ export class ReportsBiInsightsService {
 
     const valuationAge = latestValuation._max.asOf ? Math.round((today.getTime() - latestValuation._max.asOf.getTime()) / 86400000) : null;
     const drafts = reports.filter((r) => r.rawStatus === 'DRAFT').length;
+    const active = schedules.filter((x) => x.isActive);
+    const next = active.find((x) => x.nextRunAt);
+    const lastRun = lastRuns[0];
 
     return {
       asOf: toISODate(today),
       reports,
       types: Array.from(new Set(reports.map((r) => r.type))).sort(),
       owners: Array.from(new Set(reports.map((r) => r.owner))).sort(),
+      schedules: {
+        total: schedules.length,
+        active: active.length,
+        paused: schedules.length - active.length,
+        next: next?.nextRunAt ? { name: next.name, at: next.nextRunAt.toISOString() } : null,
+        lastRun: lastRun ? { name: lastRun.schedule.name, status: lastRun.status, runDate: toISODate(lastRun.runDate) } : null,
+      },
       control: {
         nav: { state: valuationAge === null ? 'none' : valuationAge <= 7 ? 'current' : 'stale', ageDays: valuationAge, asOf: latestValuation._max.asOf ? toISODate(latestValuation._max.asOf) : null },
         dataQuality: { openExceptions: exceptions },
