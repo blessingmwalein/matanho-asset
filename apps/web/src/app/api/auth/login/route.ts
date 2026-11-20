@@ -37,7 +37,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(data, { status: upstream.status === 200 ? 500 : upstream.status });
   }
 
-  const secure = process.env.NODE_ENV === 'production';
+  // Secure cookies need HTTPS. Behind a real domain with SSL keep the default. COOKIE_SECURE=false is ONLY for trying the app
+  // over plain http (for example http://SERVER_IP) and must never be set on a public deployment.
+  const secure = process.env.COOKIE_SECURE ? process.env.COOKIE_SECURE !== 'false' : process.env.NODE_ENV === 'production';
   const MAX_AGE = Number.isFinite(data.expiresInSeconds) && (data.expiresInSeconds as number) > 0 ? Math.floor(data.expiresInSeconds as number) : DEFAULT_MAX_AGE;
   const res = NextResponse.json({ user: data.user });
   res.cookies.set('nx_session', data.accessToken, { httpOnly: true, sameSite: 'lax', secure, path: '/', maxAge: MAX_AGE });
