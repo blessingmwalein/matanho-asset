@@ -12,7 +12,7 @@ import { OsButton, OsCard, OsCardHeader, StatusChip } from '@/components/os/os-u
 import { ApiError, api } from '@/lib/api';
 import { useSavedItems } from '@/lib/saved-items';
 import { useCan } from '@/lib/session';
-import type { PortfolioOption } from '@/components/features/portfolios/types';
+import { portfolioOptionLabel, type PortfolioOption } from '@/components/features/portfolios/types';
 import { PRESETS, SCENARIO_SCOPE, runScenario, scenarioFromItem, scenarioPayload, type DecisionState, type SavedScenario, type ScenarioInputs } from './scenario';
 import { SECTION_IDS } from './posture-section';
 import { SaveSharedDialog, SharedScenarios, StressRunHistory } from './shared-stress';
@@ -198,9 +198,9 @@ export function ScenarioLab({ d, runToken }: { d: RiskOverview; runToken: number
                 <SelectContent>
                   <SelectItem value="__whole__">Stored run: whole book</SelectItem>
                   {(portfolios.data ?? [])
-                    .filter((p) => p.status !== 'CLOSED')
+                    .filter((p) => p.status !== 'CLOSED' && p.status !== 'SETUP')
                     .map((p) => (
-                      <SelectItem key={p.id} value={p.id}>
+                      <SelectItem key={p.id} value={p.id} title={portfolioOptionLabel(p)}>
                         Stored run: {p.ref}
                       </SelectItem>
                     ))}

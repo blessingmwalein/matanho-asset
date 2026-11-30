@@ -6,6 +6,8 @@ import { D, dateOnly, sum, toISODate, todayUtc } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
 import { DocumentsService } from '../documents/documents.service';
+import { PerformanceEngine, TWR_METHOD_LABEL } from '../performance/performance.engine';
+import { toPct } from '../performance/performance-math';
 import { renderStatementHtml } from '../investor-portal/statement-html';
 
 /**
@@ -21,6 +23,7 @@ export class StatementsService {
     private readonly docs: DocumentsService,
     private readonly refs: ReferenceService,
     private readonly audit: AuditService,
+    private readonly engine: PerformanceEngine,
   ) {}
 
   async generate(ctx: RequestContext, input: { portfolioId: string; asOf: string; periodStart?: string }) {
@@ -49,12 +52,40 @@ export class StatementsService {
       }),
     ]);
 
+    // Period return: ALWAYS the engine's time-weighted return between the stored valuation points that bracket the period (contributions and
+    // withdrawals neutralised), or the locked official return for exactly that window. Never the simple closing / opening ratio, which counts
+    // subscriptions as gains. When it cannot be measured the statement says why instead of showing a different figure.
+    const window = openPoint && closePoint && closePoint.asOf.getTime() > openPoint.asOf.getTime() ? { start: toISODate(openPoint.asOf), end: toISODate(closePoint.asOf) } : null;
+    let periodReturn: number | null = null;
+    let benchmarkReturn: number | null = null;
+    let returnNote: string | undefined;
+    let officialRef: string | null = null;
+    if (!window) {
+      returnNote = 'Return not available: fewer than two stored valuation points bracket this period.';
+    } else {
+      const [base, lock] = await Promise.all([
+        this.engine.load(portfolio.id),
+        this.prisma.performanceLock.findFirst({ where: { portfolioId: portfolio.id, status: 'LOCKED', periodStart: dateOnly(window.start), periodEnd: dateOnly(window.end) }, select: { ref: true, twr: true, benchmarkReturn: true } }),
+      ]);
+      const q = this.engine.quickReturn(base, window.start, window.end);
+      if (lock) {
+        officialRef = lock.ref;
+        periodReturn = lock.twr.toDecimalPlaces(2).toNumber();
+        benchmarkReturn = lock.benchmarkReturn ? lock.benchmarkReturn.toDecimalPlaces(2).toNumber() : toPct(q.benchmark, 2);
+      } else {
+        periodReturn = toPct(q.twr, 2);
+        benchmarkReturn = toPct(q.benchmark, 2);
+        if (periodReturn === null) returnNote = `Return not available: ${q.reason ?? 'the data is incomplete'}`;
+      }
+    }
+
     const holdingsTotal = sum(portfolio.holdings.map((h) => h.marketValue));
     // Statement date in the past → valuation series; today or later → current holdings (MVP model).
     const closing = asOf >= today || !closePoint ? holdingsTotal : closePoint.nav;
     const opening = openPoint?.nav;
     const pct = (a: ReturnType<typeof D>, b?: ReturnType<typeof D> | null) => (b && !b.isZero() ? a.sub(b).div(b).mul(100).toDecimalPlaces(2).toString() : undefined);
-    const bench = openPoint?.benchmarkIndex && closePoint?.benchmarkIndex ? pct(closePoint.benchmarkIndex, openPoint.benchmarkIndex) : undefined;
+    // benchmark: the engine's benchmark return when the portfolio has an assigned benchmark, else the ratio of the stored benchmark index (a price index, no flows in it)
+    const bench = benchmarkReturn !== null ? String(benchmarkReturn) : openPoint?.benchmarkIndex && closePoint?.benchmarkIndex ? pct(closePoint.benchmarkIndex, openPoint.benchmarkIndex) : undefined;
 
     const total = holdingsTotal.isZero() ? D(1) : holdingsTotal;
     const reference = await this.refs.generic('STM', 4);
@@ -76,6 +107,7 @@ export class StatementsService {
       currency: portfolio.baseCurrency,
       generatedAt: new Date(),
       preparedBy: ctx.name,
+      returnMethod: `${officialRef ? `Time-weighted return; official locked figure ${officialRef}. ` : ''}${TWR_METHOD_LABEL}. Measured between the stored valuation points shown beside each return; the closing value above may be a later live valuation.`,
       portfolios: [
         {
           ref: portfolio.ref,
@@ -83,7 +115,9 @@ export class StatementsService {
           type: PORTFOLIO_TYPE_LABELS[portfolio.type],
           openingValue: opening?.toString(),
           closingValue: closing.toString(),
-          periodReturnPct: opening ? pct(closing, opening) : undefined,
+          periodReturnPct: periodReturn !== null ? String(periodReturn) : undefined,
+          returnWindow: window ? `${formatDate(window.start)} to ${formatDate(window.end)}` : undefined,
+          returnNote,
           benchmarkReturnPct: bench,
         },
       ],

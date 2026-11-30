@@ -62,7 +62,7 @@ export default function InvestmentsPage() {
 
   return (
     <div>
-      <PageHeader eyebrow="Mandates & funds" title="Investments" description="Public-market mandates and private funds in one concise view. Select any investment for detail." />
+      <PageHeader eyebrow="Mandates & funds" title="Investments" description="Public-market mandates and private funds in one concise view. Mandate returns are time-weighted (year to date); fund returns are administrator-reported. Select any investment for detail." />
       <FxNote />
 
       {q.isError ? (

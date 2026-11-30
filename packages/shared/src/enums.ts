@@ -14,12 +14,35 @@ function def<const T extends readonly string[]>(values: T) {
 export const ORG_TYPES = def(['ASSET_MANAGER', 'INVESTOR', 'CUSTODIAN', 'PORTFOLIO_COMPANY'] as const);
 export type OrgType = (typeof ORG_TYPES)[number];
 
+/**
+ * Keys of the SYSTEM roles (seeded and undeletable). Administrators can also create custom roles, whose keys are free
+ * text, so anything that holds a role key from the database must treat it as `string`, not as `RoleKey`.
+ */
 export const ROLE_KEYS = def([
   'ADMIN',
   'ASSET_MANAGER',
   'OPERATIONS',
   'COMPLIANCE',
   'READ_ONLY',
+  // V1 vocabulary (Consolidation Wave 1)
+  'PORTFOLIO_MANAGER',
+  'INVESTMENT_DIRECTOR',
+  'DEALER',
+  'ORDER_CHECKER',
+  'OPERATIONS_MAKER',
+  'OPERATIONS_CHECKER',
+  'FUND_ACCOUNTANT_MAKER',
+  'ACCOUNTING_CHECKER',
+  'NAV_CHECKER',
+  'REPORT_PREPARER',
+  'REPORT_CHECKER',
+  'CLIENT_SERVICES',
+  'COMPLIANCE_CHECKER',
+  'MODEL_DEVELOPER',
+  'INDEPENDENT_VALIDATOR',
+  'INTEGRATION_ADMINISTRATOR',
+  'READ_ONLY_AUDITOR',
+  // external portals
   'INVESTOR_USER',
   'CUSTODIAN_USER',
   'COMPANY_USER',
@@ -32,10 +55,30 @@ export const ROLE_LABELS: Record<RoleKey, string> = {
   OPERATIONS: 'Operations Officer',
   COMPLIANCE: 'Compliance Reviewer',
   READ_ONLY: 'Read-only Staff',
+  PORTFOLIO_MANAGER: 'Portfolio Manager',
+  INVESTMENT_DIRECTOR: 'Investment Director',
+  DEALER: 'Dealer / Order Maker',
+  ORDER_CHECKER: 'Order Checker',
+  OPERATIONS_MAKER: 'Operations Maker',
+  OPERATIONS_CHECKER: 'Operations Checker',
+  FUND_ACCOUNTANT_MAKER: 'Fund Accountant Maker',
+  ACCOUNTING_CHECKER: 'Accounting Checker',
+  NAV_CHECKER: 'NAV Checker',
+  REPORT_PREPARER: 'Report Preparer',
+  REPORT_CHECKER: 'Report Checker',
+  CLIENT_SERVICES: 'Client Services',
+  COMPLIANCE_CHECKER: 'Compliance Checker',
+  MODEL_DEVELOPER: 'Model Developer',
+  INDEPENDENT_VALIDATOR: 'Independent Validator',
+  INTEGRATION_ADMINISTRATOR: 'Integration Administrator',
+  READ_ONLY_AUDITOR: 'Read-only Auditor',
   INVESTOR_USER: 'Investor User',
   CUSTODIAN_USER: 'Custodian User',
   COMPANY_USER: 'Portfolio Company User',
 };
+
+/** Label for any role key (system or custom). Prefer the role's own `name` from the API when you have it. */
+export const roleLabel = (key: string, fallback?: string): string => (ROLE_LABELS as Record<string, string>)[key] ?? fallback ?? key;
 
 export const USER_STATUSES = def(['ACTIVE', 'DISABLED', 'INVITED'] as const);
 export type UserStatus = (typeof USER_STATUSES)[number];
@@ -211,8 +254,16 @@ export const PORTFOLIO_TYPE_LABELS: Record<PortfolioType, string> = {
   LIQUIDITY: 'Liquidity mandate',
 };
 
-export const PORTFOLIO_STATUSES = def(['ACTIVE', 'ON_HOLD', 'CLOSED'] as const);
+export const PORTFOLIO_STATUSES = def(['ACTIVE', 'ON_HOLD', 'CLOSED', 'SETUP'] as const);
 export type PortfolioStatus = (typeof PORTFOLIO_STATUSES)[number];
+export const PORTFOLIO_STATUS_LABELS: Record<PortfolioStatus, string> = { ACTIVE: 'Active', ON_HOLD: 'On hold', CLOSED: 'Closed', SETUP: 'In setup (not tradable)' };
+
+/** Approvals a SETUP portfolio needs before it becomes tradable. */
+export const ACTIVATION_GATES = def(['MANDATE', 'RISK', 'OPERATIONS', 'ACCOUNTING'] as const);
+export type ActivationGate = (typeof ACTIVATION_GATES)[number];
+export const ACTIVATION_GATE_LABELS: Record<ActivationGate, string> = { MANDATE: 'Mandate', RISK: 'Risk controls', OPERATIONS: 'Operations (custody and cash)', ACCOUNTING: 'Fund accounting' };
+export const ACTIVATION_GATE_STATUSES = def(['OPEN', 'APPROVED', 'REJECTED'] as const);
+export type ActivationGateStatus = (typeof ACTIVATION_GATE_STATUSES)[number];
 
 export const ACCOUNT_TYPES = def(['MANDATE', 'FUND_INTEREST'] as const);
 export type AccountType = (typeof ACCOUNT_TYPES)[number];

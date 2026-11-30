@@ -3,7 +3,6 @@ import {
   ACCOUNT_TYPES,
   ASSET_CLASSES,
   CURRENCIES,
-  PORTFOLIO_STATUSES,
   PORTFOLIO_TYPES,
   SIDES,
   TRANSACTION_STATUSES,
@@ -27,10 +26,11 @@ export const createPortfolioSchema = z.object({
 });
 export type CreatePortfolioInput = z.infer<typeof createPortfolioSchema>;
 
+/** SETUP is never a valid manual target: a portfolio leaves SETUP only through its activation gates (POST /portfolios/:id/activate). */
 export const updatePortfolioSchema = createPortfolioSchema
   .pick({ name: true, managerId: true, benchmark: true, description: true })
   .partial()
-  .extend({ status: z.enum(PORTFOLIO_STATUSES).optional() });
+  .extend({ status: z.enum(['ACTIVE', 'ON_HOLD', 'CLOSED']).optional() });
 export type UpdatePortfolioInput = z.infer<typeof updatePortfolioSchema>;
 
 export const createAccountSchema = z.object({

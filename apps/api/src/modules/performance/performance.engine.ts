@@ -73,6 +73,28 @@ export interface PerfBase {
   benchmark: BenchmarkDef | null;
 }
 
+/** Lean time-weighted figures over a stored-valuation window (no attribution, price lookups or reconciliation reads). */
+export interface QuickReturn {
+  start: string;
+  end: string;
+  /** time-weighted return as a fraction (0.0125 = 1.25%); null when it cannot be computed */
+  twr: Dc | null;
+  /** benchmark return over the same window (fraction), null when none is assigned or it cannot be computed */
+  benchmark: Dc | null;
+  reason: string | null;
+}
+
+/** The standard client-facing windows, chosen from the stored valuation dates (ascending). */
+export interface ReturnWindows {
+  latest: string | null;
+  ytd: { start: string; end: string } | null;
+  oneYear: { start: string; end: string } | null;
+  sinceInception: { start: string; end: string } | null;
+}
+
+/** Name of the return method, shown beside every client-facing return. */
+export const TWR_METHOD_LABEL = 'Time-weighted return (modified Dietz sub-periods chain-linked between valuation points, contributions and withdrawals neutralised)';
+
 export interface SubPeriodView {
   from: string;
   to: string;
@@ -249,6 +271,109 @@ export class PerformanceEngine {
           }
         : null,
     };
+  }
+
+  // ── lean figures for client-facing screens (portal, statements) ──────────────
+  /** Completed external flows of a loaded portfolio: CASH_IN positive, CASH_OUT negative. */
+  externalFlows(base: PerfBase): ExternalFlow[] {
+    return base.txns.filter((t) => t.status === 'COMPLETED' && (t.type === 'CASH_IN' || t.type === 'CASH_OUT')).map((t) => ({ date: t.tradeDate, amount: t.type === 'CASH_IN' ? t.amount : t.amount.neg() }));
+  }
+
+  /** Window start / end dates from stored valuation dates: YTD (last point before 1 January, else the first), 1Y, since inception. */
+  windows(dates: readonly string[]): ReturnWindows {
+    if (dates.length < 2) return { latest: dates[dates.length - 1] ?? null, ytd: null, oneYear: null, sinceInception: null };
+    const end = dates[dates.length - 1]!;
+    const yearStart = `${end.slice(0, 4)}-01-01`;
+    const ytdStart = [...dates].reverse().find((d) => d < yearStart) ?? dates[0]!;
+    const yearAgo = `${Number(end.slice(0, 4)) - 1}${end.slice(4)}`;
+    const oneYearStart = [...dates].reverse().find((d) => d <= yearAgo) ?? null;
+    const w = (start: string | null) => (start && start < end ? { start, end } : null);
+    return { latest: end, ytd: w(ytdStart), oneYear: w(oneYearStart), sinceInception: w(dates[0]!) };
+  }
+
+  /** Time-weighted return of one point series with its external flows over [start, end] (both must be stored points). */
+  chain(points: ValuationPoint[], flows: ExternalFlow[], start: string, end: string): { twr: Dc | null; reason: string | null; subs: SubPeriod[] } {
+    const dates = points.map((p) => p.date);
+    const si = dates.indexOf(start);
+    const ei = dates.indexOf(end);
+    if (points.length < 2) return { twr: null, reason: 'Fewer than two valuation points, so no return can be measured yet.', subs: [] };
+    if (si < 0 || ei < 0) return { twr: null, reason: `There is no valuation point on ${[si < 0 ? start : null, ei < 0 ? end : null].filter(Boolean).join(' or ')}.`, subs: [] };
+    if (ei <= si) return { twr: null, reason: 'The period must end after it starts.', subs: [] };
+    const subs = dietzSubPeriods(points, flows).slice(si, ei);
+    const twr = linkReturns(subs.map((x) => x.ret));
+    return { twr, reason: twr ? null : (subs.find((x) => !x.ret)?.reason ?? 'The return cannot be computed.'), subs };
+  }
+
+  /** Time-weighted and benchmark return of one portfolio over a stored-valuation window. Same arithmetic as `analyse`, without its extra reads. */
+  quickReturn(base: PerfBase, start: string, end: string): QuickReturn {
+    const { twr, reason, subs } = this.chain(base.points, this.externalFlows(base), start, end);
+    let benchmark: Dc | null = null;
+    if (twr && base.benchmark) {
+      const bm = base.benchmark;
+      benchmark = linkReturns(subs.map((x) => benchmarkStep(bm.weights, bm.lookup, x.from, x.to).ret));
+    }
+    return { start, end, twr, benchmark, reason };
+  }
+
+  /**
+   * One consolidated chain across portfolios: NAV is the sum of each portfolio's latest valuation at or before each date (carry-forward);
+   * real CASH_IN / CASH_OUT flows of every portfolio are external flows; a portfolio whose series starts after the first date enters as an
+   * inflow of its first NAV on that date (so joining the chain is never counted as a gain).
+   */
+  consolidate(bases: PerfBase[]): { points: ValuationPoint[]; flows: ExternalFlow[] } {
+    const withPoints = bases.filter((b) => b.points.length);
+    const dates = Array.from(new Set(withPoints.flatMap((b) => b.points.map((p) => p.date)))).sort();
+    const first = dates[0];
+    const idx = withPoints.map(() => -1);
+    const points: ValuationPoint[] = [];
+    for (const d of dates) {
+      let nav = ZERO;
+      withPoints.forEach((b, i) => {
+        while (idx[i]! + 1 < b.points.length && b.points[idx[i]! + 1]!.date <= d) idx[i] = idx[i]! + 1;
+        if (idx[i]! >= 0) nav = nav.add(b.points[idx[i]!]!.nav);
+      });
+      points.push({ date: d, nav, source: 'Consolidated' });
+    }
+    const flows: ExternalFlow[] = withPoints.flatMap((b) => this.externalFlows(b));
+    for (const b of withPoints) {
+      const p0 = b.points[0]!;
+      if (first && p0.date > first) flows.push({ date: p0.date, amount: p0.nav });
+    }
+    return { points, flows };
+  }
+
+  /**
+   * Consolidated time-weighted return over [start, end] plus a benchmark that is the start-NAV-weighted blend of each portfolio's own
+   * benchmark return (reported only when every portfolio in the window has one).
+   */
+  quickConsolidated(bases: PerfBase[], start: string, end: string): QuickReturn {
+    const c = this.consolidate(bases);
+    const { twr, reason } = this.chain(c.points, c.flows, start, end);
+    let benchmark: Dc | null = null;
+    if (twr) {
+      let wSum = ZERO;
+      let acc = ZERO;
+      let all = true;
+      for (const b of bases) {
+        const startPoint = b.points.find((p) => p.date === start) ?? [...b.points].reverse().find((p) => p.date < start);
+        if (!startPoint || !b.points.some((p) => p.date === end)) continue; // not part of the window
+        const q = b.points.some((p) => p.date === start) ? this.quickReturn(b, start, end) : null;
+        if (!q || !q.benchmark) {
+          all = false;
+          break;
+        }
+        wSum = wSum.add(startPoint.nav);
+        acc = acc.add(startPoint.nav.mul(q.benchmark));
+      }
+      if (all && wSum.gt(0)) benchmark = acc.div(wSum);
+    }
+    return { start, end, twr, benchmark, reason };
+  }
+
+  /** Cumulative time-weighted index of a series on the first NAV's scale (null once the chain breaks), aligned to `points`. */
+  twrIndex(points: ValuationPoint[], flows: ExternalFlow[]): Array<Dc | null> {
+    if (!points.length) return [];
+    return cumulativeIndex(points[0]!.nav, dietzSubPeriods(points, flows).map((x) => x.ret));
   }
 
   /** Positions at the close of `asOf`, rebuilt from today's confirmed holdings by reversing completed transactions after it. */

@@ -164,19 +164,22 @@ export class PublicOnboardingService {
     const reference = await this.refs.application();
     const payload: Record<string, unknown> = { legalName: input.legalName, email: input.email };
     if (input.investorType) payload.investorType = input.investorType;
-    const app = await this.prisma.investorApplication.create({
-      data: {
-        reference,
-        status: 'DRAFT',
-        step: 0,
-        resumeTokenHash: hashToken(resumeToken),
-        payload: payload as Prisma.InputJsonValue,
-        legalName: input.legalName,
-        investorType: input.investorType ?? null,
-        contactEmail: input.email,
-      },
+    // the draft and its audit row commit together (an action must not succeed unaudited)
+    await this.prisma.$transaction(async (tx) => {
+      const app = await tx.investorApplication.create({
+        data: {
+          reference,
+          status: 'DRAFT',
+          step: 0,
+          resumeTokenHash: hashToken(resumeToken),
+          payload: payload as Prisma.InputJsonValue,
+          legalName: input.legalName,
+          investorType: input.investorType ?? null,
+          contactEmail: input.email,
+        },
+      });
+      await this.audit.record({ entityType: 'InvestorApplication', entityId: app.id, action: 'APPLICATION_DRAFT_CREATED', after: { reference, legalName: input.legalName }, ip }, tx);
     });
-    await this.audit.record({ entityType: 'InvestorApplication', entityId: app.id, action: 'APPLICATION_DRAFT_CREATED', after: { reference, legalName: input.legalName }, ip });
     return { reference, resumeToken };
   }
 

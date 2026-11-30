@@ -9,7 +9,7 @@ import { useCan, useSession } from '@/lib/session';
 import { Skeleton } from '@/components/ui/controls';
 import { OsCard, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import { CreateUserDialog } from '@/components/features/admin/create-user-dialog';
-import { ROLE_SHORT, type RoleRow, type StaffUser } from './types';
+import { roleShort, type RoleRow, type StaffUser } from './types';
 
 const CAT = 'Africa/Harare';
 /** "15:08" for activity today (CAT), otherwise "16 Nov, 14:20". */
@@ -25,7 +25,7 @@ export function accessChip(u: StaffUser): { tone: ChipTone; label: string } {
   if (u.status === 'DISABLED') return { tone: 'grey', label: 'Disabled' };
   if (u.status === 'INVITED') return { tone: 'blue', label: 'Invited' };
   if (u.role?.key === 'ADMIN') return { tone: 'blue', label: 'Privileged' };
-  if (u.role?.key === 'READ_ONLY') return { tone: 'amber', label: 'Read only' };
+  if (u.role?.key === 'READ_ONLY' || u.role?.key === 'READ_ONLY_AUDITOR') return { tone: 'amber', label: 'Read only' };
   return { tone: 'green', label: 'Active' };
 }
 
@@ -117,12 +117,27 @@ export function UserAssignments({ roles }: { roles: RoleRow[] }) {
                         className="h-[44px] w-full min-w-[180px] max-w-[220px] rounded-[10px] border border-[#d5deea] bg-white px-3 text-[14px] outline-none hover:border-[#bccade] focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/12 disabled:cursor-not-allowed disabled:bg-[#f4f6fa] disabled:text-[#6d7a8f]"
                       >
                         {!u.role && <option value="">No role</option>}
-                        {roles.map((r) => (
-                          <option key={r.id} value={r.key}>
-                            {r.name}
-                          </option>
-                        ))}
-                        {u.role && !roles.some((r) => r.key === u.role?.key) && <option value={u.role.key}>{ROLE_SHORT[u.role.key] ?? u.role.name}</option>}
+                        <optgroup label="System roles">
+                          {roles
+                            .filter((r) => r.isSystem)
+                            .map((r) => (
+                              <option key={r.id} value={r.key}>
+                                {r.name}
+                              </option>
+                            ))}
+                        </optgroup>
+                        {roles.some((r) => !r.isSystem) && (
+                          <optgroup label="Custom roles">
+                            {roles
+                              .filter((r) => !r.isSystem)
+                              .map((r) => (
+                                <option key={r.id} value={r.key}>
+                                  {r.name}
+                                </option>
+                              ))}
+                          </optgroup>
+                        )}
+                        {u.role && !roles.some((r) => r.key === u.role?.key) && <option value={u.role.key}>{roleShort(u.role.key, u.role.name)}</option>}
                       </select>
                     </td>
                     <td className="px-3 py-3">

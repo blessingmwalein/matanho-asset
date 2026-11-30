@@ -13,6 +13,10 @@ export interface RunResult {
   pendingReview: number;
   internalOrphans: number;
   openExceptions: number;
+  reopened?: number;
+  /** false when the run was empty, a source is missing or a break is open: the batch stays open */
+  complete?: boolean;
+  completeness?: { reasons: string[] };
 }
 
 /** Invalidates everything the reconciliation workspace and the operations pages derive from matching. */
@@ -32,8 +36,8 @@ export function useRunMatching(onDone?: (r: RunResult) => void) {
   return useMutation({
     mutationFn: (businessDate: string | undefined) => api<RunResult>('/reconciliation/run', { method: 'POST', body: { businessDate }, idempotencyKey: crypto.randomUUID() }),
     onSuccess: (r) => {
-      toast.success(`Reconciliation ${r.batch.ref} complete`, {
-        description: `${r.processed} record${r.processed === 1 ? '' : 's'} processed · ${r.matched} matched · ${r.differences} difference · ${r.unmatched} unmatched · ${r.pendingReview} pending review · ${r.internalOrphans} internal-only`,
+      toast.success(r.complete === false ? `Reconciliation ${r.batch.ref} run, not complete` : `Reconciliation ${r.batch.ref} complete`, {
+        description: `${r.processed} record${r.processed === 1 ? '' : 's'} processed · ${r.matched} matched · ${r.differences} difference · ${r.unmatched} unmatched · ${r.pendingReview} pending review · ${r.internalOrphans} internal-only${r.reopened ? ` · ${r.reopened} reopened` : ''}${r.complete === false && r.completeness?.reasons[0] ? `. ${r.completeness.reasons[0]}` : ''}`,
       });
       refresh();
       onDone?.(r);

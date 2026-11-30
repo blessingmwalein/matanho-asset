@@ -1,0 +1,7 @@
+{
+  "BOOTSTRAP_ORG_NAME": "Your institution",
+  "BOOTSTRAP_ADMIN_EMAIL": "admin@example.com",
+  "BOOTSTRAP_ADMIN_NAME": "Administrator",
+  "BOOTSTRAP_ADMIN_PASSWORD": "REPLACE_WITH_UNIQUE_STRONG_SECRET",
+  "BOOTSTRAP_ADMIN_MFA": "true"
+}

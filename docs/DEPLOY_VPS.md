@@ -27,12 +27,13 @@ SCHEDULER_ENABLED=true                   # report scheduler; only ONE running AP
 ```
 Leave `SEED_*` unset or false: the shared Neon database already has the schema and the demo data.
 
-**Web settings:** `apps/web/.env.local`. `NEXT_PUBLIC_*` values are baked in **at build time**, so create this file *before* building:
+**Demo switch (API):** the sign-in page lists one-click demo accounts only while the API says it is in *demo mode*: `NODE_ENV` is not `production`, **or** `DEMO_LOGINS=true`. On a server with `NODE_ENV=production` leave `DEMO_LOGINS` unset (or `false`) unless this box is a demo. Set `DEMO_PASSWORD` to your own value when you do turn it on. Optional: `STRICT_PRODUCTION=true` makes the API refuse to start while `curl http://127.0.0.1:4000/health` would list any entry under `warnings` (short `JWT_SECRET`, demo seeding enabled, `COOKIE_SECURE=false`, wildcard `CORS_ORIGIN`).
+
+**Web settings:** `apps/web/.env.local`:
 ```
 API_URL=http://127.0.0.1:4000
-NEXT_PUBLIC_SHOW_DEMO_LOGINS=true        # false for anything that is not a demo
-NEXT_PUBLIC_DEMO_PASSWORD=               # the demo password, only if SHOW_DEMO_LOGINS=true
 ```
+There are no demo flags on the web app any more (and no demo password in its bundle): demo logins are decided by the API (`DEMO_LOGINS`, above).
 
 ## 2. Build and start (one command)
 ```bash

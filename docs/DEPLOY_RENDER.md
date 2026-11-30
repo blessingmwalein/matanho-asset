@@ -61,7 +61,7 @@ git push -u origin main
 | `DATABASE_URL` | pooled string from Step 1 |
 | `DIRECT_URL` | direct string from Step 1 |
 | `CORS_ORIGIN` | `https://nexus-web.onrender.com` (placeholder, fixed in Step 5) |
-| `DEMO_PASSWORD` | `Matanho#Demo2026` (or your own; must match `NEXT_PUBLIC_DEMO_PASSWORD` below) |
+| `DEMO_PASSWORD` | your own demo password (blank = the documented default in `DEMO_CREDENTIALS.md`); only used when the demo switch below is on |
 | `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | leave **blank** (documents are stored in PostgreSQL: `STORAGE_DRIVER=db`) |
 
 **`nexus-web`**
@@ -69,9 +69,16 @@ git push -u origin main
 | Variable | Value |
 |---|---|
 | `API_URL` | `https://nexus-api.onrender.com` (placeholder, fixed in Step 5) |
-| `NEXT_PUBLIC_DEMO_PASSWORD` | same as `DEMO_PASSWORD` above |
 
-`JWT_SECRET` is generated automatically. `SEED_DEMO_USERS=true` and `SEED_ON_BOOT=true` are already set, so the **first start seeds the demo data into an empty database** (skipped automatically if data already exists).
+`JWT_SECRET` is generated automatically.
+
+### The demo switch
+
+The blueprint ships **safe defaults**: `SEED_DEMO_USERS=false`, `SEED_ON_BOOT=false`, `DEMO_LOGINS=false`. With those, the first start creates the schema but **no users and no data**, and the sign-in page shows no demo accounts. For a **demo**, open `nexus-api → Environment` and set all three to `true` (and `DEMO_PASSWORD` to your own value) before or after the first deploy, then redeploy: the first start seeds the demo data into an empty database (skipped automatically if data already exists) and the sign-in page lists the demo accounts. When the demo is over, set the three back to `false`.
+
+How demo logins work: the web app contains no demo accounts and no password. The sign-in page asks the API (`GET /public-config`); the API answers with the accounts (and the shared demo password for the one-click buttons) only in *demo mode*: `NODE_ENV` is not `production`, **or** `DEMO_LOGINS=true`. Nothing is built into the web image, so there is no web variable to set and no web redeploy to do.
+
+`STRICT_PRODUCTION=false` is also in the blueprint. The API always logs production warnings at start and lists them on `/health` (`warnings`): a short `JWT_SECRET`, demo seeding or `DEMO_LOGINS` turned on, `COOKIE_SECURE=false`, a wildcard `CORS_ORIGIN`. Set `STRICT_PRODUCTION=true` once the deployment is real and the API refuses to start while any warning remains. (A placeholder `JWT_SECRET` such as the value in `.env.example` already stops a production start.)
 
 4. Click **Apply**. Render builds both images. Expect **5–10 minutes each** on the free plan. The API's first start also applies migrations and seeds, so give it another 1–3 minutes.
 
@@ -86,7 +93,7 @@ When a service is live, its URL is at the top of its page, e.g. `https://nexus-a
 ## Step 6: Check it works
 1. `https://<api-url>/health` should return `{"status":"ok","database":"up","storage":"db",…}`.
 2. `https://<api-url>/docs` shows the Swagger documentation.
-3. Open `https://<web-url>/login`, click one of the demo accounts, and confirm you land in the right portal.
+3. Open `https://<web-url>/login`. With the demo switch on, click one of the demo accounts and confirm you land in the right portal. `/health` must show `"warnings":[]` for a real deployment (a demo deployment lists the demo-seeding and demo-login warnings on purpose).
 4. Then run the test flows from the team's test script (onboarding, portfolio, custodian, company, statement).
 
 ## Step 7: Demo-day routine (free plan)
@@ -111,7 +118,7 @@ This wipes the demo data in that database (the append-only audit table is kept) 
 `git push` to `main` redeploys both services automatically (`autoDeploy: true`). Set it to `false` in `render.yaml` if you want manual deploys. Database changes: add a new Prisma migration; it is applied automatically on API start (`prisma migrate deploy`).
 
 ## Before showing this to anyone outside a demo
-- Set `SEED_DEMO_USERS=false` and `SEED_ON_BOOT=false` on the API, and `NEXT_PUBLIC_SHOW_DEMO_LOGINS=false` on the web (this one is baked at build time, so redeploy the web afterwards).
+- Turn the demo switch off on the API: `SEED_DEMO_USERS=false`, `SEED_ON_BOOT=false`, `DEMO_LOGINS=false` (the blueprint defaults), then check `/health` shows an empty `warnings` list. Consider `STRICT_PRODUCTION=true`.
 - Remove or change the demo users (Administration → Users).
 - Use object storage (S3-compatible) instead of `STORAGE_DRIVER=db` for real documents.
 - This is an MVP: no automated tests were written or run, and it has not had a security review.
@@ -127,14 +134,15 @@ This wipes the demo data in that database (the append-only audit table is kept) 
 | Migration error about locks or prepared statements | `DIRECT_URL` points at the pooled host. It must be the direct one (no `-pooler`) |
 | Login page says the API is unreachable (502) | `API_URL` is wrong, or the API is still waking up. Check `/health`, wait a minute, retry |
 | Login works but you're sent back to `/login` | The web must be served over `https` (Render does this). Clear cookies for the site and retry |
-| One-click demo logins fail with "Invalid email or password" | `NEXT_PUBLIC_DEMO_PASSWORD` doesn't match `DEMO_PASSWORD`. Fix it and redeploy the web |
+| No demo accounts on the sign-in page | The demo switch is off: set `DEMO_LOGINS=true` on the API (it also needs the demo users to exist: `SEED_DEMO_USERS` and `SEED_ON_BOOT` on first start, or the re-seed command below) |
+| One-click demo logins fail with "Invalid email or password" | `DEMO_PASSWORD` was changed after the users were seeded. The users keep the password they were seeded with: re-seed, or reset them in Administration → Users |
 | Dashboard empty / no users | Seeding didn't run. Check the API log for the seed output, or run the re-seed command above |
 | Uploads fail | File over 15 MB or an unsupported type (PDF, image, CSV, Excel, Word, text are accepted) |
 
 ## Phase 3 notes (real backend modules)
 
 - **Migrations and roles are automatic.** `npm run start:prod` / the Docker command runs `prisma migrate deploy`, then `node dist/seed/sync-roles.js` (adds any new default permissions to existing roles without removing admin edits), then the API. Migrations `0002` to `0005` add limits, settings, market data, orders, liquidity, performance, operations, cases and service-desk tables; they are additive.
-- **Fresh database:** `SEED_ON_BOOT=true` seeds everything (settings, limits, market prices, orders, house funds, liquidity, performance, operations, cases, service desk) into an empty database.
+- **Fresh database:** `SEED_ON_BOOT=true` (demo switch) seeds everything (settings, limits, market prices, orders, house funds, liquidity, performance, operations, cases, service desk) into an empty database.
 - **Existing database that was seeded before Phase 3:** `SEED_ON_BOOT` skips a database that already has data, so seed just the new modules once (idempotent, additive, never wipes): from `apps/api`, `npm run build` then `node dist/seed/index.js --only=settings,limits,market,orders,private-markets,liquidity,performance,operations,cases,service-desk`.
 - **Report scheduler:** a timer inside the API checks every five minutes for due report schedules. Run **one** API instance, or set `SCHEDULER_ENABLED=false` on all but one (a per-schedule, per-day unique record already prevents duplicate runs). Scheduled reports are drafts; there is no email delivery.
 - **Region matters for speed.** Pages run many database queries. Put the Render API service in the same region as the Neon project; from a laptop across the internet each query costs about 0.4 s, in the same region it costs milliseconds.

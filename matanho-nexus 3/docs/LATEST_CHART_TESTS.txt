@@ -1,0 +1,16 @@
+✔ currencies are isolated without synthetic FX conversion (3.05562ms)
+✔ measure change uses cash values and preserves negative sign (0.307964ms)
+✔ zero values produce finite zero-width bars (0.195795ms)
+✔ missing and non-finite values are excluded rather than fabricated (0.170358ms)
+✔ new supplied snapshot changes chart values (0.374929ms)
+✔ unsupported measures fail explicitly (1.357182ms)
+✔ V3.3 redesign removed from deployment app (3.635703ms)
+✔ sidebar labels and width-based redraw support shipped (1.373382ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 413.96863

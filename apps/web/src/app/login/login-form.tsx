@@ -14,26 +14,20 @@ import { TextField } from '@/components/form/fields';
 import { SESSION_KEY } from '@/lib/session';
 import { cn } from '@/lib/utils';
 
-const SHOW_DEMO = process.env.NEXT_PUBLIC_SHOW_DEMO_LOGINS !== 'false';
-// `||` (not `??`): hosted builds pass an empty string when the variable is unset
-const DEMO_PASSWORD = process.env.NEXT_PUBLIC_DEMO_PASSWORD || 'Matanho#Demo2026';
+/**
+ * Demo accounts are NOT part of this bundle. The API (GET /public-config) reports whether it is in demo mode (not production, or
+ * DEMO_LOGINS=true) and, only then, lists the accounts and the shared demo password for the one-click buttons.
+ */
+type DemoKind = 'staff' | 'investor' | 'custodian' | 'company';
+type DemoGroup = { title: string; kind: DemoKind; users: Array<{ role: string; name: string; email: string }> };
+type DemoConfig = { enabled: false } | { enabled: true; password: string; groups: DemoGroup[] };
 
-const DEMO_GROUPS: Array<{ title: string; icon: React.ReactNode; users: Array<{ role: string; name: string; email: string }> }> = [
-  {
-    title: 'Matanho staff · internal workspace',
-    icon: <ShieldCheck className="size-3.5" />,
-    users: [
-      { role: 'Administrator', name: 'Tendai Moyo', email: 'admin@matanho.example' },
-      { role: 'Asset Manager', name: 'Rudo Chirwa', email: 'am@matanho.example' },
-      { role: 'Operations Officer', name: 'Farai Ndlovu', email: 'ops@matanho.example' },
-      { role: 'Compliance Reviewer', name: 'Nyasha Dube', email: 'compliance@matanho.example' },
-      { role: 'Read-only Staff', name: 'Tariro Banda', email: 'readonly@matanho.example' },
-    ],
-  },
-  { title: 'Investor portal', icon: <Users className="size-3.5" />, users: [{ role: 'Horizon Pension Fund', name: 'Chipo Sibanda', email: 'finance@horizon.example' }, { role: 'Cedar Assurance', name: 'Anesu Phiri', email: 'treasury@cedar.example' }] },
-  { title: 'Custodian portal', icon: <Landmark className="size-3.5" />, users: [{ role: 'Zambezi Custody Services', name: 'Simba Gumbo', email: 'ops@zambezicustody.example' }, { role: 'Limpopo Trust & Custody', name: 'Lindiwe Ncube', email: 'ops@limpopocustody.example' }] },
-  { title: 'Portfolio company portal', icon: <Building2 className="size-3.5" />, users: [{ role: 'Africa Payments Holdings', name: 'Tapiwa Chinembiri', email: 'finance@africapayments.example' }, { role: 'Lakeside Agri Holdings', name: 'Rufaro Mlambo', email: 'finance@lakesideagri.example' }] },
-];
+const DEMO_ICON: Record<DemoKind, React.ReactNode> = {
+  staff: <ShieldCheck className="size-3.5" />,
+  investor: <Users className="size-3.5" />,
+  custodian: <Landmark className="size-3.5" />,
+  company: <Building2 className="size-3.5" />,
+};
 
 export function LoginForm() {
   const router = useRouter();
@@ -43,6 +37,23 @@ export function LoginForm() {
   const [busy, setBusy] = React.useState<string | null>(null);
 
   const form = useForm<LoginInput>({ resolver: zodResolver(loginSchema), defaultValues: { email: '', password: '' } });
+
+  // null until the API answers; any failure means "no demo accounts" (the normal sign-in form never depends on it)
+  const [demo, setDemo] = React.useState<DemoConfig | null>(null);
+  React.useEffect(() => {
+    let live = true;
+    fetch('/api/public-config', { credentials: 'same-origin', cache: 'no-store' })
+      .then((r) => (r.ok ? (r.json() as Promise<{ demo?: DemoConfig }>) : null))
+      .then((c) => {
+        if (live && c?.demo) setDemo(c.demo);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, []);
+  const demoCfg = demo && demo.enabled ? demo : null;
+  const demoOn = demoCfg !== null;
 
   async function signIn(values: LoginInput, via?: string) {
     setError(null);
@@ -75,7 +86,7 @@ export function LoginForm() {
             Onboarding and KYC, managed portfolios, custodian reconciliation, portfolio-company reporting and investor statements, all on a single record.
           </p>
         </div>
-        <div className="text-[11px] text-[#5d697a]">Synthetic demonstration data · Not for production use</div>
+        <div className="text-[11px] text-[#5d697a]">{demoOn ? 'Synthetic demonstration data · Not for production use' : ' '}</div>
       </section>
 
       {/* sign-in column */}
@@ -107,24 +118,24 @@ export function LoginForm() {
             </Link>
           </p>
 
-          {SHOW_DEMO && (
+          {demoCfg && demoCfg.groups.length > 0 && (
             <div className="mt-8 rounded-lg border border-border bg-surface">
               <div className="border-b border-border-soft px-4 py-2.5">
                 <div className="eyebrow">Demo accounts</div>
                 <p className="mt-0.5 text-[11.5px] text-muted-foreground">One click signs in with the shared demo password.</p>
               </div>
               <div className="nx-scroll max-h-[300px] overflow-y-auto">
-                {DEMO_GROUPS.map((g) => (
+                {demoCfg.groups.map((g) => (
                   <div key={g.title} className="border-b border-border-soft last:border-b-0">
                     <div className="flex items-center gap-1.5 bg-surface-2 px-4 py-1.5 text-[10.5px] font-bold uppercase tracking-[0.08em] text-ink-3">
-                      {g.icon} {g.title}
+                      {DEMO_ICON[g.kind]} {g.title}
                     </div>
                     {g.users.map((u) => (
                       <button
                         key={u.email}
                         type="button"
                         disabled={busy !== null}
-                        onClick={() => void signIn({ email: u.email, password: DEMO_PASSWORD }, u.email)}
+                        onClick={() => void signIn({ email: u.email, password: demoCfg.password }, u.email)}
                         className={cn('flex w-full items-center justify-between gap-3 px-4 py-2 text-left transition-colors hover:bg-surface-2 disabled:opacity-60', busy === u.email && 'bg-primary-soft')}
                       >
                         <span className="min-w-0">

@@ -9,7 +9,7 @@ import { LimitsService } from '../limits/limits.service';
 import { LiquidityService } from '../liquidity/liquidity.service';
 import { compareLimits, isoDate, issuerShortName, latestEffective, limitKey, limitLabel, liquidityFloor } from './limit-view';
 import { RiskCalcService, SLEEVES, bookExposure, sleeveOf, type Sleeve, type VarBook, type VarPosition } from './risk-calc';
-import { indicative, seeded } from './sample-data';
+import { indicative } from './sample-data';
 
 /**
  * Insights: Risk & Compliance.
@@ -422,11 +422,10 @@ export class RiskInsightsService {
     // REAL: historical-simulation VaR / expected shortfall from stored price returns (null + reason when history is too short)
     const riskMeasures = await this.riskMeasures(holdings, commitments);
 
-    const heatRnd = seeded('risk:heatmap');
     const scores = FACTORS.map((f) =>
       SLEEVES.map((s) => {
         const base = LOADINGS[f][s.key] * clamp(0.35 + 1.8 * (w(s.key) / 100), 0, 1) * 100;
-        return Math.round(clamp(base + (heatRnd() - 0.5) * 12, 2, 98));
+        return Math.round(clamp(base, 2, 98));
       }),
     );
     const heatmap = indicative({ rows: FACTORS.map((f) => f), cols: SLEEVES.map((s) => ({ key: s.key, label: s.short })), scores });
@@ -452,7 +451,6 @@ export class RiskInsightsService {
 
     const colWeight = SLEEVES.map((s) => w(s.key) / 100);
     const colTotal = colWeight.reduce((a, x) => a + x, 0) || 1;
-    const factorRnd = seeded('risk:factors');
     const lensRows = [
       ...FACTORS.map((f, i) => {
         const cur = Math.round(clamp((scores[i]!.reduce((a, sc, j) => a + sc * colWeight[j]!, 0) / colTotal) * 1.5, 5, 98));
@@ -465,13 +463,15 @@ export class RiskInsightsService {
       blurb: FACTOR_COPY[key]!.blurb,
       action: FACTOR_COPY[key]!.action,
       current: cur,
-      severe: Math.round(clamp(cur + 4 + factorRnd() * 8, cur, 99)),
+      severe: Math.round(clamp(cur + 4 + cur / 20, cur, 99)),
     }));
     const order = ['growth', 'rates', 'fx', 'credit', 'liquidity', 'concentration'];
     lensRows.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
     const factors = indicative({ rows: lensRows });
 
-    const trackErr = Math.round(55 + seeded('risk:te')() * 25);
+    const factorAverage = lensRows.filter((r) => r.key !== 'concentration').reduce((a, r) => a + r.current, 0) / Math.max(1, lensRows.filter((r) => r.key !== 'concentration').length);
+    const concentrationUtil = issuerRow?.utilisationPct ?? 0;
+    const trackErr = Math.round(clamp(35 + factorAverage * 0.35 + concentrationUtil * 0.2, 40, 90));
     const liqUtil = Math.round(clamp(worstOf('LIQUIDITY_COVER_MIN')?.utilisationPct ?? ratio(floor.threshold, cover) * 100, 0, 100));
     const budgetRows = [
       { key: 'issuer', label: 'Issuer concentration', pct: Math.round(clamp(issuerRow?.utilisationPct ?? 0, 0, 100)), derived: true },
@@ -484,7 +484,7 @@ export class RiskInsightsService {
       rows: budgetRows,
       utilisationPct: utilisation,
       availablePct: 100 - utilisation,
-      note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is sample data.',
+      note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is an indicative value derived from the current factor profile.',
     });
 
     // REAL: the forward liquidity path from LiquidityService (stored calls, forecast items, funding-plan sources and the scenario settings)

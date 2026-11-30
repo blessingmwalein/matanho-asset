@@ -3,6 +3,20 @@ import { ROLE_DEFINITIONS } from '@nexus/shared';
 import type { SeedContext } from './seed-context';
 
 /**
+ * Maker-checker demo staff added in Consolidation Wave 1 (V1 vocabulary roles). They share the demo password like every
+ * other demo user. `seed/demo-staff.ts` creates the same users on an already-seeded database (`--only=demo-staff`).
+ */
+export const V1_DEMO_STAFF: Array<{ key: string; name: string; email: string; role: string }> = [
+  { key: 'pm', name: 'Tatenda Marufu', email: 'pm@matanho.example', role: 'PORTFOLIO_MANAGER' },
+  { key: 'dealer', name: 'Takudzwa Sibanda', email: 'dealer@matanho.example', role: 'DEALER' },
+  { key: 'orderchecker', name: 'Ruvimbo Hove', email: 'orderchecker@matanho.example', role: 'ORDER_CHECKER' },
+  { key: 'opsmaker', name: 'Tinashe Makoni', email: 'opsmaker@matanho.example', role: 'OPERATIONS_MAKER' },
+  { key: 'opschecker', name: 'Chiedza Mhlanga', email: 'opschecker@matanho.example', role: 'OPERATIONS_CHECKER' },
+  { key: 'compchecker', name: 'Panashe Gwena', email: 'compliancechecker@matanho.example', role: 'COMPLIANCE_CHECKER' },
+  { key: 'director', name: 'Munyaradzi Chitsa', email: 'director@matanho.example', role: 'INVESTMENT_DIRECTOR' },
+];
+
+/**
  * Roles, organisations and users.
  * All demo users share one password (see DEMO_CREDENTIALS.md). Synthetic data only (.example domains).
  */
@@ -42,6 +56,8 @@ export async function seedIdentity(ctx: SeedContext) {
     { key: 'ops', name: 'Farai Ndlovu', email: 'ops@matanho.example', org: 'am', role: 'OPERATIONS' },
     { key: 'compliance', name: 'Nyasha Dube', email: 'compliance@matanho.example', org: 'am', role: 'COMPLIANCE' },
     { key: 'readonly', name: 'Tariro Banda', email: 'readonly@matanho.example', org: 'am', role: 'READ_ONLY' },
+    // Maker-checker demo staff (V1 vocabulary roles)
+    ...V1_DEMO_STAFF.map((u) => ({ ...u, org: 'am' })),
     // Horizon Pension Fund: 3 authorised portal users (matches client-portal.html "3 authorised users")
     { key: 'horizon1', name: 'Chipo Sibanda', email: 'finance@horizon.example', org: 'horizon', role: 'INVESTOR_USER' },
     { key: 'horizon2', name: 'Blessing Mutasa', email: 'trustee@horizon.example', org: 'horizon', role: 'INVESTOR_USER' },

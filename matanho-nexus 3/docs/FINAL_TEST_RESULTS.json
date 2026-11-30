@@ -1,0 +1,162 @@
+{
+  "run_at_utc": "2026-11-12T13:07:02.380420+00:00",
+  "release_decision": "NO-GO for live portfolios",
+  "checks": [
+    {
+      "name": "Control and form regressions",
+      "status": "PASS",
+      "command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+        "-m",
+        "unittest",
+        "discover",
+        "-s",
+        "tests",
+        "-p",
+        "test_*stdlib.py",
+        "-v"
+      ],
+      "output": "test_bad_side (test_financial_controls_stdlib.FinancialControls.test_bad_side) ... ok\ntest_balanced (test_financial_controls_stdlib.FinancialControls.test_balanced) ... ok\ntest_currency_break (test_financial_controls_stdlib.FinancialControls.test_currency_break) ... ok\ntest_decimal_sum (test_financial_controls_stdlib.FinancialControls.test_decimal_sum) ... ok\ntest_duplicate_lines (test_financial_controls_stdlib.FinancialControls.test_duplicate_lines) ... ok\ntest_exact_match (test_financial_controls_stdlib.FinancialControls.test_exact_match) ... ok\ntest_fx_rounding_break (test_financial_controls_stdlib.FinancialControls.test_fx_rounding_break) ... ok\ntest_half_up (test_financial_controls_stdlib.FinancialControls.test_half_up) ... ok\ntest_missing_fee_not_zero (test_financial_controls_stdlib.FinancialControls.test_missing_fee_not_zero) ... ok\ntest_negative_fee (test_financial_controls_stdlib.FinancialControls.test_negative_fee) ... ok\ntest_negative_fx (test_financial_controls_stdlib.FinancialControls.test_negative_fx) ... ok\ntest_nonfinite (test_financial_controls_stdlib.FinancialControls.test_nonfinite) ... ok\ntest_quantity_break (test_financial_controls_stdlib.FinancialControls.test_quantity_break) ... ok\ntest_reference_break (test_financial_controls_stdlib.FinancialControls.test_reference_break) ... ok\ntest_report_long_period (test_financial_controls_stdlib.FinancialControls.test_report_long_period) ... ok\ntest_report_placeholder_blocked (test_financial_controls_stdlib.FinancialControls.test_report_placeholder_blocked) ... ok\ntest_report_verified_complete (test_financial_controls_stdlib.FinancialControls.test_report_verified_complete) ... ok\ntest_settlement_before_trade (test_financial_controls_stdlib.FinancialControls.test_settlement_before_trade) ... ok\ntest_small_fee_break (test_financial_controls_stdlib.FinancialControls.test_small_fee_break) ... ok\ntest_subcent_rejected (test_financial_controls_stdlib.FinancialControls.test_subcent_rejected) ... ok\ntest_trade_gross (test_financial_controls_stdlib.FinancialControls.test_trade_gross) ... ok\ntest_trade_missing_currency (test_financial_controls_stdlib.FinancialControls.test_trade_missing_currency) ... ok\ntest_trade_valid (test_financial_controls_stdlib.FinancialControls.test_trade_valid) ... ok\ntest_unbalanced (test_financial_controls_stdlib.FinancialControls.test_unbalanced) ... ok\ntest_complete_domain_forms (test_form_validation_stdlib.FormValidation.test_complete_domain_forms) ... ok\ntest_email (test_form_validation_stdlib.FormValidation.test_email) ... ok\ntest_floating_benchmark (test_form_validation_stdlib.FormValidation.test_floating_benchmark) ... ok\ntest_legacy_compatible (test_form_validation_stdlib.FormValidation.test_legacy_compatible) ... ok\ntest_maturity (test_form_validation_stdlib.FormValidation.test_maturity) ... ok\ntest_missing_required (test_form_validation_stdlib.FormValidation.test_missing_required) ... ok\ntest_nonfinite_fee_rejected (test_form_validation_stdlib.FormValidation.test_nonfinite_fee_rejected) ... ok\ntest_percentage (test_form_validation_stdlib.FormValidation.test_percentage) ... ok\ntest_reversal (test_form_validation_stdlib.FormValidation.test_reversal) ... ok\ntest_settlement_before_trade (test_form_validation_stdlib.FormValidation.test_settlement_before_trade) ... ok\ntest_unknown_rejected (test_form_validation_stdlib.FormValidation.test_unknown_rejected) ... ok\ntest_zero_fee_allowed (test_form_validation_stdlib.FormValidation.test_zero_fee_allowed) ... ok\ntest_client_services_blocked (test_report_release_stdlib.ReportControls.test_client_services_blocked) ... ok\ntest_draft_blocked (test_report_release_stdlib.ReportControls.test_draft_blocked) ... ok\ntest_manager_release (test_report_release_stdlib.ReportControls.test_manager_release) ... ok\ntest_missing_fee (test_report_release_stdlib.ReportControls.test_missing_fee) ... ok\ntest_negative_fee (test_report_release_stdlib.ReportControls.test_negative_fee) ... ok\ntest_nonfinite_fee (test_report_release_stdlib.ReportControls.test_nonfinite_fee) ... ok\ntest_repeat_blocked (test_report_release_stdlib.ReportControls.test_repeat_blocked) ... ok\ntest_short_note (test_report_release_stdlib.ReportControls.test_short_note) ... ok\ntest_subcent_fee (test_report_release_stdlib.ReportControls.test_subcent_fee) ... ok\ntest_unverified_blocked (test_report_release_stdlib.ReportControls.test_unverified_blocked) ... ok\ntest_zero_fee_needs_evidence (test_report_release_stdlib.ReportControls.test_zero_fee_needs_evidence) ... ok\ntest_zero_with_evidence (test_report_release_stdlib.ReportControls.test_zero_with_evidence) ... ok\n\n----------------------------------------------------------------------\nRan 48 tests in 0.008s\n\nOK\n"
+    },
+    {
+      "name": "Financial engine benchmarks",
+      "status": "PASS",
+      "command": [
+        "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+        "tests/test_engines.py"
+      ],
+      "output": "test_act365_leap (__main__.Accounting.test_act365_leap) ... ok\ntest_attribution (__main__.Accounting.test_attribution) ... ok\ntest_dividend (__main__.Accounting.test_dividend) ... ok\ntest_effective_interest (__main__.Accounting.test_effective_interest) ... ok\ntest_fifo_future_block (__main__.Accounting.test_fifo_future_block) ... ok\ntest_fifo_partial_conserves (__main__.Accounting.test_fifo_partial_conserves) ... ok\ntest_fifo_short_block (__main__.Accounting.test_fifo_short_block) ... ok\ntest_fx_signs (__main__.Accounting.test_fx_signs) ... ok\ntest_nonfinite (__main__.Accounting.test_nonfinite) ... ok\ntest_over_redemption (__main__.Accounting.test_over_redemption) ... ok\ntest_split (__main__.Accounting.test_split) ... ok\ntest_all_reconciliation_families (__main__.AdditionalCoverage.test_all_reconciliation_families) ... ok\ntest_filing_identity_break (__main__.AdditionalCoverage.test_filing_identity_break) ... ok\ntest_restatement_cutoff (__main__.AdditionalCoverage.test_restatement_cutoff) ... ok\ntest_valuation_known_result (__main__.AdditionalCoverage.test_valuation_known_result) ... ok\ntest_cost_suppresses_trading (__main__.Construction.test_cost_suppresses_trading) ... ok\ntest_equal_solution (__main__.Construction.test_equal_solution) ... ok\ntest_group_constraint (__main__.Construction.test_group_constraint) ... ok\ntest_infeasible (__main__.Construction.test_infeasible) ... ok\ntest_rebalance_lots (__main__.Construction.test_rebalance_lots) ... ok\ntest_risk_budget (__main__.Construction.test_risk_budget) ... ok\ntest_unfunded_orders_block (__main__.Construction.test_unfunded_orders_block) ... ok\ntest_break (__main__.Reconciliation.test_break) ... ok\ntest_currency_never_net (__main__.Reconciliation.test_currency_never_net) ... ok\ntest_duplicate_ambiguous (__main__.Reconciliation.test_duplicate_ambiguous) ... ok\ntest_empty_block (__main__.Reconciliation.test_empty_block) ... ok\ntest_exact (__main__.Reconciliation.test_exact) ... ok\ntest_tolerance_policy (__main__.Reconciliation.test_tolerance_policy) ... ok\ntest_issuer_reject (__main__.Research.test_issuer_reject) ... ok\ntest_pit_no_lookahead (__main__.Research.test_pit_no_lookahead) ... ok\ntest_twr_discontinuity (__main__.Research.test_twr_discontinuity) ... ok\ntest_twr_flow (__main__.Research.test_twr_flow) ... ok\ntest_units (__main__.Research.test_units) ... ok\ntest_backtest_all_exceptions (__main__.Risk.test_backtest_all_exceptions) ... ok\ntest_backtest_zero_exceptions (__main__.Risk.test_backtest_zero_exceptions) ... ok\ntest_bad_covariance (__main__.Risk.test_bad_covariance) ... ok\ntest_bond_dv01_finite_difference (__main__.Risk.test_bond_dv01_finite_difference) ... ok\ntest_factor_contributions (__main__.Risk.test_factor_contributions) ... ok\ntest_historical_exact_tail (__main__.Risk.test_historical_exact_tail) ... ok\ntest_liquidity_zero_volume (__main__.Risk.test_liquidity_zero_volume) ... ok\ntest_option_known_price_parity (__main__.Risk.test_option_known_price_parity) ... ok\ntest_parametric_constant (__main__.Risk.test_parametric_constant) ... ok\ntest_simulation_reproducible (__main__.Risk.test_simulation_reproducible) ... ok\ntest_zero_coupon (__main__.Risk.test_zero_coupon) ... ok\n\n----------------------------------------------------------------------\nRan 44 tests in 0.074s\n\nOK\n"
+    },
+    {
+      "name": "Charts, forms and TypeScript integration client",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--test",
+        "tests/test_chart_controls.cjs",
+        "tests/test_forms.cjs",
+        "integrations/typescript/client.test.mjs"
+      ],
+      "output": "\u2714 readiness uses configured API origin (13.269135ms)\n\u2714 mutation preserves decimal strings and CSRF (1.153889ms)\n\u2714 server bearer token attached (0.911736ms)\n\u2714 API errors remain typed and mutation is not retried (1.58765ms)\n\u2714 endpoint cannot change API origin (0.589623ms)\n\u2714 report requires a positive integer identity (0.485779ms)\n\u2714 calculation inputs preserve money strings (5.401295ms)\n\u2714 calculation route rejects path injection (2.194285ms)\n\u2714 currencies are isolated without synthetic FX conversion (1.971729ms)\n\u2714 measure change uses cash values and preserves negative sign (0.353722ms)\n\u2714 zero values produce finite zero-width bars (0.273692ms)\n\u2714 missing and non-finite values are excluded rather than fabricated (0.273712ms)\n\u2714 new supplied snapshot changes chart values (0.35779ms)\n\u2714 unsupported measures fail explicitly (0.762046ms)\n\u2714 V3.3 redesign removed from deployment app (13.833783ms)\n\u2714 sidebar labels and width-based redraw support shipped (1.33603ms)\n\u2714 all schemas render labelled sections with required inputs (2.917248ms)\n\u2714 collector retains decimal strings without conversion (0.552304ms)\n\u2714 browser/server schema keys agree (2.472596ms)\n\u2139 tests 19\n\u2139 suites 0\n\u2139 pass 19\n\u2139 fail 0\n\u2139 cancelled 0\n\u2139 skipped 0\n\u2139 todo 0\n\u2139 duration_ms 461.441443\n"
+    },
+    {
+      "name": "Python parsing and three release-asset checks",
+      "status": "PASS"
+    },
+    {
+      "name": "JavaScript syntax: counterparty-portal.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/counterparty-portal.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: app.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/app.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: investor-portal.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/investor-portal.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: layout-refinements.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/layout-refinements.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: forms.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/forms.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: chart-controls.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/chart-controls.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "JavaScript syntax: public-onboarding.js",
+      "status": "PASS",
+      "command": [
+        "node",
+        "--check",
+        "/workspace/scratch/8e68efb5a282/release/matanho-nexus/frontend/public-onboarding.js"
+      ],
+      "output": ""
+    },
+    {
+      "name": "API/database integration",
+      "status": "BLOCKED",
+      "output": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\nModuleNotFoundError: No module named 'pytest'\n"
+    },
+    {
+      "name": "PostgreSQL migration/concurrent transactions",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Browser visual and interaction UAT",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Independent financial-model validation",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Security penetration and load testing",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Backup restore and disaster recovery",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Role-based business sign-off",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "Licensed live-feed/broker certification",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    },
+    {
+      "name": "SECZim report compliance sign-off",
+      "status": "NOT VERIFIED",
+      "output": "Requires staging evidence and responsible owner sign-off."
+    }
+  ]
+}

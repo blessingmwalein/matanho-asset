@@ -118,6 +118,16 @@ export class LimitEngine {
     return this.liquidity.cover30({ book: { cash, fixed, total }, cashDelta: override?.cashDelta, fixedDelta: override?.fixedDelta });
   }
 
+  /**
+   * 30-day liquidity cover of one portfolio's holdings (the portfolio-scoped LIQUIDITY_COVER_MIN limit). The formula and its inputs live in
+   * LiquidityService.cover30ForPortfolio; this hands it the portfolio's measured cash, fixed income and total. Null when the portfolio is empty.
+   */
+  private async portfolioCover(portfolioId: string, holdings: HoldingInput[]): Promise<number | null> {
+    const e = exposure(holdings, 0);
+    if (e.total.isZero()) return null;
+    return this.liquidity.cover30ForPortfolio(portfolioId, { cash: e.cash, fixed: e.fixed, total: e.total });
+  }
+
   /** Public so previews of un-approved limits (risk limit book) use exactly the rule the engine applies. */
   static stateOf(metric: LimitMetric, current: number, threshold: number, warnFraction: number): { state: LimitState; headroom: number; usedPct: number } {
     if (LIMIT_METRIC_DIRECTION[metric] === 'MAX') {
@@ -171,6 +181,12 @@ export class LimitEngine {
       const hs = book.byPortfolio.get(p.id) ?? [];
       const exp = exposure(hs, 0);
       for (const l of this.effective(limits, p.id)) {
+        if (l.metric === 'LIQUIDITY_COVER_MIN') {
+          // a portfolio-scoped cover floor (the house floor is firm-wide and evaluated below)
+          const cover = await this.portfolioCover(p.id, hs);
+          if (cover !== null) rows.push(this.row(l, p, cover, null));
+          continue;
+        }
         const m = this.measure(l.metric, l.assetClass, hs, exp);
         if (m) rows.push(this.row(l, p, m.current, m.driver));
       }
@@ -210,9 +226,18 @@ export class LimitEngine {
    * post-trade value breaches the limit AND the trade made it worse (a sale that reduces a breach is never blocked).
    */
   async preTrade(input: PreTradeInput): Promise<PreTradeResult> {
-    const [limits, book, security] = await Promise.all([this.activeLimits(), this.loadBook(input.portfolioId), this.prisma.security.findUnique({ where: { id: input.securityId }, select: { id: true, ticker: true, name: true, assetClass: true, exchange: true } })]);
+    // One round of parallel reads (the ticket runs this live): the active limits, the whole active book, the security and the committed
+    // private-fund NAV. The traded portfolio's own book is cut out of the whole book instead of being loaded a second time.
+    const [limits, full, security, commitmentNav] = await Promise.all([
+      this.activeLimits(),
+      this.loadBook(),
+      this.prisma.security.findUnique({ where: { id: input.securityId }, select: { id: true, ticker: true, name: true, assetClass: true, exchange: true } }),
+      this.commitmentNav(),
+    ]);
     if (!security) throw new NotFoundException('Security not found');
-    const p = book.portfolios[0]!;
+    const p = full.portfolios.find((x) => x.id === input.portfolioId);
+    if (!p) throw new NotFoundException('Portfolio not found');
+    const book: Book = { portfolios: [p], byPortfolio: new Map([[p.id, full.byPortfolio.get(p.id) ?? []]]) };
     const before = book.byPortfolio.get(p.id) ?? [];
     const value = D(input.quantity).mul(D(input.price));
     const signed = input.side === 'BUY' ? value : value.neg();
@@ -229,6 +254,16 @@ export class LimitEngine {
     const checks: PreTradeCheck[] = [];
 
     for (const l of this.effective(limits, p.id)) {
+      if (l.metric === 'LIQUIDITY_COVER_MIN') {
+        // portfolio-scoped cover floor: the portfolio's own cover before and after the trade (a purchase consumes its cash)
+        const [cb, ca] = await Promise.all([this.portfolioCover(p.id, before), this.portfolioCover(p.id, after)]);
+        if (ca !== null) {
+          const r = this.row(l, p, ca, null);
+          const worsened = ca < (cb ?? ca) - 1e-9;
+          checks.push({ ...r, before: round(cb ?? ca), after: round(ca), worsened, triggered: r.state === 'breach' && worsened });
+        }
+        continue;
+      }
       const b = this.measure(l.metric, l.assetClass, before, expBefore);
       const a = this.measure(l.metric, l.assetClass, after, expAfter);
       if (!a) continue;
@@ -241,7 +276,6 @@ export class LimitEngine {
     const coverLimits = limits.filter((l) => l.metric === 'LIQUIDITY_COVER_MIN' && l.scope === 'HOUSE');
     const illLimits = limits.filter((l) => l.metric === 'ILLIQUID' && l.scope === 'HOUSE');
     if (coverLimits.length || illLimits.length) {
-      const full = await this.loadBook();
       // liquidity cover: a purchase consumes cash
       if (coverLimits.length) {
         const fixedDelta = security.assetClass === 'FIXED_INCOME' ? signed.toNumber() : 0;
@@ -256,7 +290,7 @@ export class LimitEngine {
       }
       // illiquid share incl. private-fund NAV: the traded portfolio's holdings are swapped for their post-trade state
       if (illLimits.length) {
-        const nav = await this.commitmentNav();
+        const nav = commitmentNav;
         const beforeLists = Array.from(full.byPortfolio.values());
         const afterLists = Array.from(full.byPortfolio.entries()).map(([id, hs]) => (id === p.id ? after : hs));
         const ib = this.bookIlliquid(beforeLists, nav);

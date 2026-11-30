@@ -13,7 +13,7 @@ import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { SelectField, TextField } from '@/components/form/fields';
 
 interface Org { id: string; name: string; type: string }
-interface RoleRow { id: string; key: string; name: string; orgType: string }
+interface RoleRow { id: string; key: string; name: string; orgType: string; isSystem: boolean }
 
 type CreateForm = z.infer<typeof createUserSchema>;
 
@@ -24,7 +24,8 @@ export function CreateUserDialog({ open, onOpenChange }: { open: boolean; onOpen
   const form = useForm<CreateForm>({ resolver: zodResolver(createUserSchema), defaultValues: { email: '', name: '', organisationId: '', roleKey: undefined, password: '' } });
   const orgId = form.watch('organisationId');
   const orgType = orgs.data?.find((o) => o.id === orgId)?.type;
-  const roleOptions = (roles.data ?? []).filter((r) => !orgType || r.orgType === orgType).map((r) => ({ value: r.key, label: r.name }));
+  // system and custom roles of the organisation's type (custom roles are staff-only, so they appear for Matanho staff)
+  const roleOptions = (roles.data ?? []).filter((r) => !orgType || r.orgType === orgType).map((r) => ({ value: r.key, label: r.isSystem ? r.name : `${r.name} (custom)` }));
 
   const create = useMutation({
     mutationFn: (v: CreateForm) => api('/admin/users', { method: 'POST', body: v }),

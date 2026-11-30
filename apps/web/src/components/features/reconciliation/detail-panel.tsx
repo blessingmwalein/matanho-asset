@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { Check, ExternalLink } from 'lucide-react';
 import { formatBytes, formatDate, formatDateTime, formatNumber, formatPrice, formatQuantity, P, type ExceptionType } from '@nexus/shared';
 import { api, ApiError } from '@/lib/api';
-import { useCan } from '@/lib/session';
+import { useCan, useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
@@ -16,6 +16,7 @@ import { ActivityTimeline, DetailSection, DocumentPreviewPanel } from '@/compone
 import { ErrorState, InfoList, InfoRow, PanelSkeleton } from '@/components/nx/layout';
 import { StatusIndicator, Tag } from '@/components/nx/status';
 import { OsButton, StatusChip, type ChipTone } from '@/components/os/os-ui';
+import { ProposalBox } from './proposal-actions';
 import { ResolveDialog } from './resolve-dialog';
 import { useReconRefresh, useRunMatching } from './use-run-matching';
 import { EXCEPTION_LABELS, ITEM_KIND_LABELS, type DiffRow, type ReconDetail, type ReconException } from './types';
@@ -219,6 +220,7 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
   const can = useCan();
   const canResolve = can(P.RECON_RESOLVE);
   const canRun = can(P.RECON_RUN);
+  const userId = useSession().data?.id;
 
   const [evidence, setEvidence] = React.useState(false);
   const [resolveSet, setResolveSet] = React.useState<ReconException[] | null>(null);
@@ -251,6 +253,8 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
   if (q.error || !d) return <ErrorState message={(q.error as Error | undefined)?.message} onRetry={() => void q.refetch()} />;
 
   const openEx = d.exceptions.filter((x) => x.status === 'OPEN');
+  // exceptions with a proposal waiting for a checker are not proposed again
+  const proposable = openEx.filter((x) => !x.proposal);
   const state = stateOf(d);
   const pd = d.primaryDifference;
   const cur = d.currency ?? d.portfolio?.baseCurrency ?? null;
@@ -352,12 +356,12 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
             <OsButton className="h-[42px] rounded-[10px] px-4 text-[13.5px]" disabled={!canRun || rerun.isPending} loading={rerun.isPending} title={canRun ? `Run matching for ${formatDate(d.batch.businessDate)}` : 'Requires the reconciliation run permission'} onClick={() => rerun.mutate(d.batch.businessDate)}>
               Re-run match
             </OsButton>
-            <OsButton tone="primary" className="h-[42px] rounded-[10px] px-4 text-[13.5px]" disabled={!canResolve || openEx.length === 0} title={openEx.length === 0 ? 'No open exceptions on this item' : canResolve ? undefined : 'Requires the reconciliation resolve permission'} onClick={() => setResolveSet(openEx)}>
+            <OsButton tone="primary" className="h-[42px] rounded-[10px] px-4 text-[13.5px]" disabled={!canResolve || proposable.length === 0} title={openEx.length === 0 ? 'No open exceptions on this item' : proposable.length === 0 ? 'Every open exception already has a proposal waiting for a checker' : canResolve ? undefined : 'Requires the reconciliation resolve permission'} onClick={() => setResolveSet(proposable)}>
               Submit resolution
             </OsButton>
           </div>
           <p className="mt-3 text-[12.5px] leading-relaxed text-[#6d7a8f]">
-            Source values are preserved. The counterparty&apos;s submitted values and Matanho&apos;s internal records are never edited from this screen; a resolution records a note of at least 10 characters with your name and the time.
+            Source values are preserved. The counterparty&apos;s submitted values and Matanho&apos;s internal records are never edited from this screen; a resolution records a note of at least 10 characters with your name and the time. Cash and holdings breaks are closed in two steps: one person proposes, a different person confirms.
           </p>
         </div>
 
@@ -376,7 +380,7 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
               {d.kind === 'DAY_END' && typeof d.internal?.basis === 'string' && <p className="mt-2 text-[11px] leading-relaxed text-ink-3">{d.internal.basis}</p>}
             </DetailSection>
 
-            <DetailSection title="Exceptions" description={d.exceptions.length ? 'Resolve each exception with a note. When all are resolved the item and the custodian record are marked Resolved.' : undefined}>
+            <DetailSection title="Exceptions" description={d.exceptions.length ? 'Resolve each exception with a note. Cash and holdings breaks need a proposal and an independent confirmation. A resolved exception reopens if a later run detects the difference again.' : undefined}>
               {d.exceptions.length === 0 ? (
                 <p className="flex items-center gap-2 text-[12.5px] text-muted-foreground">
                   <Check className="size-4 text-success" /> Every compared field agrees. Nothing to resolve.
@@ -389,7 +393,8 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[12.5px] font-semibold">{EXCEPTION_LABELS[x.type]}</span>
-                            {x.status === 'OPEN' ? <StatusIndicator tone="warning">Open</StatusIndicator> : <StatusIndicator tone="success">Resolved</StatusIndicator>}
+                            {x.status === 'OPEN' ? <StatusIndicator tone="warning">{x.proposal ? 'Open · proposal waiting' : 'Open'}</StatusIndicator> : <StatusIndicator tone="success">Resolved</StatusIndicator>}
+                            {x.reopenCount > 0 && <StatusIndicator tone="danger">{`Reopened${x.reopenCount > 1 ? ` ×${x.reopenCount}` : ''}`}</StatusIndicator>}
                           </div>
                           <p className="mt-1 text-[12.5px] leading-relaxed text-ink-2">{x.description}</p>
                           {(x.expected || x.actual) && (
@@ -398,17 +403,22 @@ export function ReconDetailPanel({ id }: { id: string | null }) {
                             </p>
                           )}
                         </div>
-                        {x.status === 'OPEN' && canResolve && (
+                        {x.status === 'OPEN' && canResolve && !x.proposal && (
                           <Button size="sm" variant="secondary" onClick={() => setResolveSet([x])}>
-                            Resolve…
+                            {x.requiresChecker ? 'Propose resolution…' : 'Resolve…'}
                           </Button>
                         )}
                       </div>
+                      {x.status === 'OPEN' && x.reopenedAt && !x.proposal && <p className="mt-2 text-[11.5px] font-medium text-[#b32b43]">Reopened {formatDateTime(x.reopenedAt)}: a later run detected this difference again, so the earlier resolution no longer holds.</p>}
+                      {x.status === 'OPEN' && x.proposal && <ProposalBox x={x} canResolve={canResolve} userId={userId} onDone={refresh} />}
                       {x.status === 'RESOLVED' && (
                         <div className="mt-2.5 rounded-md border border-border-soft bg-surface-2 px-3 py-2 text-[12px]">
                           <div className="text-ink-2">{x.resolutionNote}</div>
                           <div className="num mt-1 text-[11px] text-muted-foreground">
-                            Resolved by <b className="font-semibold text-foreground">{x.resolvedByName ?? 'unknown'}</b> · {formatDateTime(x.resolvedAt)}
+                            {x.proposal ? 'Proposed by ' : ''}
+                            {x.proposal && <b className="font-semibold text-foreground">{x.proposal.proposedByName ?? 'unknown'}</b>}
+                            {x.proposal ? ' · confirmed by ' : 'Resolved by '}
+                            <b className="font-semibold text-foreground">{x.resolvedByName ?? 'unknown'}</b> · {formatDateTime(x.resolvedAt)}
                           </div>
                         </div>
                       )}

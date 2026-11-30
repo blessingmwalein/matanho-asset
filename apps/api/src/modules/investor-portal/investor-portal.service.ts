@@ -6,6 +6,8 @@ import type { RequestContext } from '../../common/auth/request-context';
 import { D, sum, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { PerformanceEngine, TWR_METHOD_LABEL, type PerfBase, type QuickReturn, type ReturnWindows } from '../performance/performance.engine';
+import { toPct } from '../performance/performance-math';
 import { ServiceDeskService } from '../service-desk/service-desk.service';
 
 type Dec = Prisma.Decimal;
@@ -30,29 +32,15 @@ interface SeriesPoint {
 
 const round2 = (d: Dec) => d.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
 
-/** % change as a display number (not money). */
-function pctChange(from: Dec | null | undefined, to: Dec | null | undefined): number | null {
-  if (!from || !to || from.isZero()) return null;
-  return round2(to.div(from).minus(1).mul(100)).toNumber();
+/** One window's figures for a client-facing screen: percent to 2 dp (null when it cannot be measured honestly). */
+interface WindowFigure {
+  pct: number | null;
+  bench: number | null;
+  /** reference of the locked official return used instead of the engine figure, when one exists for exactly this window */
+  official: string | null;
+  reason: string | null;
 }
-
-/** YTD / 1Y / since-inception change of a NAV + benchmark series (simplified MVP model, not time-weighted). */
-function seriesReturns(points: SeriesPoint[]) {
-  if (points.length < 2) return { ytd: null as number | null, bench: null as number | null, oneYear: null as number | null, sinceInception: null as number | null };
-  const last = points[points.length - 1]!;
-  const yearStart = Date.UTC(last.date.getUTCFullYear(), 0, 1);
-  const base = [...points].reverse().find((p) => p.date.getTime() < yearStart) ?? points[0]!;
-  const yearAgo = new Date(last.date);
-  yearAgo.setUTCFullYear(yearAgo.getUTCFullYear() - 1);
-  const oneYearBase = [...points].reverse().find((p) => p.date.getTime() <= yearAgo.getTime());
-  const first = points[0]!;
-  return {
-    ytd: pctChange(base.value, last.value),
-    bench: base.bench && last.bench ? pctChange(base.bench, last.bench) : null,
-    oneYear: oneYearBase ? pctChange(oneYearBase.value, last.value) : null,
-    sinceInception: pctChange(first.value, last.value),
-  };
-}
+const NONE: WindowFigure = { pct: null, bench: null, official: null, reason: null };
 
 @Injectable()
 export class InvestorPortalService {
@@ -61,7 +49,52 @@ export class InvestorPortalService {
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
     private readonly serviceDesk: ServiceDeskService,
+    private readonly engine: PerformanceEngine,
   ) {}
+
+  // ── returns: always time-weighted (D6) ───────────────────────────────────
+  /** The method label every client-facing return carries (API field `returnMethod`; the portal and the statement print it). */
+  private methodDto(official: string[], window: { start: string; end: string } | null) {
+    return {
+      code: official.length ? ('OFFICIAL_LOCK' as const) : ('TWR' as const),
+      label: official.length ? `Time-weighted return; official locked figure ${official.join(', ')}` : 'Time-weighted return',
+      detail: TWR_METHOD_LABEL,
+      official,
+      window,
+    };
+  }
+
+  private figure(q: QuickReturn | null, lock?: { ref: string; twr: Prisma.Decimal; benchmarkReturn: Prisma.Decimal | null } | null): WindowFigure {
+    if (lock) return { pct: round2(lock.twr).toNumber(), bench: lock.benchmarkReturn ? round2(lock.benchmarkReturn).toNumber() : null, official: lock.ref, reason: null };
+    if (!q) return NONE;
+    return { pct: toPct(q.twr, 2), bench: toPct(q.benchmark, 2), official: null, reason: q.reason };
+  }
+
+  /**
+   * YTD / 1Y / since-inception for ONE portfolio from the performance engine. A LOCKED official return whose period is exactly the window is used
+   * in place of the engine figure (the official return exists only on a locked row).
+   */
+  private async portfolioReturns(base: PerfBase) {
+    const windows: ReturnWindows = this.engine.windows(base.points.map((p) => p.date));
+    const locks = await this.prisma.performanceLock.findMany({
+      where: { portfolioId: base.portfolio.id, status: 'LOCKED' },
+      select: { ref: true, periodStart: true, periodEnd: true, twr: true, benchmarkReturn: true },
+    });
+    const one = (w: { start: string; end: string } | null): WindowFigure => {
+      if (!w) return NONE;
+      const lock = locks.find((l) => toISODate(l.periodStart) === w.start && toISODate(l.periodEnd) === w.end);
+      return this.figure(this.engine.quickReturn(base, w.start, w.end), lock);
+    };
+    return { windows, ytd: one(windows.ytd), oneYear: one(windows.oneYear), sinceInception: one(windows.sinceInception) };
+  }
+
+  /** The same figures for a set of portfolios: one portfolio uses its own chain (and any locked return); several use the consolidated chain. */
+  private async scopeReturns(bases: PerfBase[]) {
+    if (bases.length === 1) return this.portfolioReturns(bases[0]!);
+    const windows = this.engine.windows(this.engine.consolidate(bases).points.map((p) => p.date));
+    const one = (w: { start: string; end: string } | null): WindowFigure => (w ? this.figure(this.engine.quickConsolidated(bases, w.start, w.end)) : NONE);
+    return { windows, ytd: one(windows.ytd), oneYear: one(windows.oneYear), sinceInception: one(windows.sinceInception) };
+  }
 
   // ── scoping ─────────────────────────────────────────────────────────────
   private investorOf(ctx: RequestContext): string {
@@ -247,8 +280,17 @@ export class InvestorPortalService {
 
     const visible = await this.visibleDocIds(investorId, [nextCall?.noticeDocumentId]);
 
-    const series = this.consolidatedSeries(portfolios);
-    const returns = seriesReturns(series);
+    const rawSeries = this.consolidatedSeries(portfolios);
+    // performance: time-weighted figures from the engine (contributions and withdrawals neutralised), never the NAV ratio
+    const bases = await Promise.all(portfolios.map((p) => this.engine.load(p.id)));
+    const returns = bases.length ? await this.scopeReturns(bases) : { windows: this.engine.windows([]), ytd: NONE, oneYear: NONE, sinceInception: NONE };
+    // the chart's portfolio line is the cumulative time-weighted index on the first NAV's scale; a point where the chain cannot continue is left out
+    const cons = this.engine.consolidate(bases);
+    const twrAt = new Map(this.engine.twrIndex(cons.points, cons.flows).map((v, k) => [cons.points[k]!.date, v] as const));
+    const series: SeriesPoint[] = rawSeries.flatMap((p) => {
+      const v = twrAt.get(toISODate(p.date));
+      return v ? [{ ...p, value: round2(v) }] : [];
+    });
 
     // allocation by asset class (holdings) + private funds (commitment NAV)
     const alloc = new Map<string, Dec>();
@@ -302,9 +344,10 @@ export class InvestorPortalService {
       nav,
       publicValue,
       privateValue,
-      ytdReturnPct: returns.ytd,
-      benchmarkYtdPct: returns.bench,
-      oneYearReturnPct: returns.oneYear,
+      ytdReturnPct: returns.ytd.pct,
+      benchmarkYtdPct: returns.ytd.bench,
+      oneYearReturnPct: returns.oneYear.pct,
+      returnMethod: this.methodDto([...new Set([returns.ytd.official, returns.oneYear.official].filter((x): x is string => !!x))], returns.windows.ytd),
       unfundedCommitments: unfunded,
       distributionsYtd: sum(ytdDistributions.map((d) => d.amount)),
       distributionsToDate,
@@ -321,12 +364,14 @@ export class InvestorPortalService {
     const account = await this.resolveAccount(investorId, accountIdParam);
     const { portfolios, commitments } = await this.loadScope(investorId, account?.id ?? null);
 
-    const mandates = portfolios.map((p) => {
+    const bases = await Promise.all(portfolios.map((p) => this.engine.load(p.id)));
+    const mandateReturns = await Promise.all(bases.map((b) => this.portfolioReturns(b)));
+    const mandates = portfolios.map((p, i) => {
       const value = this.portfolioValue(p);
       const byClass = new Map<string, Dec>();
       for (const h of p.holdings) byClass.set(h.security.assetClass, (byClass.get(h.security.assetClass) ?? D(0)).add(h.marketValue));
       const top = [...byClass.entries()].sort((a, b) => b[1].comparedTo(a[1]))[0];
-      const returns = seriesReturns(p.valuations.map((v) => ({ date: v.asOf, value: D(v.nav), bench: v.benchmarkIndex ? D(v.benchmarkIndex) : null })));
+      const returns = { ytd: mandateReturns[i]!.ytd.pct, bench: mandateReturns[i]!.ytd.bench };
       return {
         kind: 'portfolio' as const,
         id: p.id,
@@ -381,8 +426,15 @@ export class InvestorPortalService {
       });
       if (!p) throw new NotFoundException('Investment not found');
       const value = this.portfolioValue(p);
-      const points: SeriesPoint[] = p.valuations.map((v) => ({ date: v.asOf, value: D(v.nav), bench: v.benchmarkIndex ? D(v.benchmarkIndex) : null }));
-      const returns = seriesReturns(points);
+      const base = await this.engine.load(p.id);
+      const pr = await this.portfolioReturns(base);
+      // the performance line is the cumulative time-weighted index (flows neutralised); the benchmark line is the stored benchmark index
+      const twrAt = new Map(this.engine.twrIndex(base.points, this.engine.externalFlows(base)).map((v, k) => [base.points[k]!.date, v] as const));
+      const points: SeriesPoint[] = p.valuations.flatMap((v) => {
+        const t = twrAt.get(toISODate(v.asOf));
+        return t ? [{ date: v.asOf, value: round2(t), bench: v.benchmarkIndex ? D(v.benchmarkIndex) : null }] : [];
+      });
+      const returns = { ytd: pr.ytd.pct, bench: pr.ytd.bench, oneYear: pr.oneYear.pct, sinceInception: pr.sinceInception.pct };
       const holdings = [...p.holdings]
         .sort((a, b) => b.marketValue.comparedTo(a.marketValue))
         .map((h) => ({
@@ -411,6 +463,7 @@ export class InvestorPortalService {
         description: p.description,
         value,
         returns,
+        returnMethod: this.methodDto([...new Set([pr.ytd.official, pr.oneYear.official, pr.sinceInception.official].filter((x): x is string => !!x))], pr.windows.ytd),
         series: this.seriesDto(points),
         holdings,
         documents,
@@ -600,14 +653,16 @@ export class InvestorPortalService {
       include: {
         fund: { select: { name: true } },
         portfolio: { select: { name: true } },
-        versions: { orderBy: { versionNo: 'desc' }, take: 1 },
+        versions: { orderBy: { versionNo: 'desc' } },
       },
       take: 300,
     });
 
     return rows
       .map((d) => {
-        const v = d.versions[0];
+        // the investor sees the approved version, never a later draft
+        const approvedNo = d.approvedVersionNo ?? d.currentVersionNo;
+        const v = d.versions.find((x) => x.versionNo === approvedNo) ?? d.versions[0];
         const date = d.reportDate ?? d.publishedAt ?? d.createdAt;
         return {
           id: d.id,

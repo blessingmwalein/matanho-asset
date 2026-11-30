@@ -30,6 +30,16 @@ export interface ReconSummary {
   needsAction: number;
   waitingSource: number;
   unreconciledSubmissions: { executions: number; dayEnds: number; total: number };
+  /** resolutions proposed by a maker that wait for an independent checker */
+  pendingConfirmation: number;
+  /** Ready only when a run exists, it reconciled something, every expected source arrived and no break or pending confirmation is open */
+  closeReadiness: {
+    ready: boolean;
+    reasons: string[];
+    batch: { ref: string; businessDate: string; status: string; items: number } | null;
+    expectedSources: number;
+    missingSources: string[];
+  };
   lastRun: { batchRef: string | null; businessDate: string | null; at: string; by: string | null; processed: number | null } | null;
 }
 
@@ -79,6 +89,13 @@ export interface ReconException {
   resolvedById: string | null;
   resolvedByName: string | null;
   resolvedAt: string | null;
+  resolutionCode: string | null;
+  resolutionLabel: string | null;
+  /** cash and holdings breaks are closed only by propose (maker) then confirm (a different checker) */
+  requiresChecker: boolean;
+  proposal: { code: string | null; codeLabel: string | null; note: string | null; evidenceRef: string | null; proposedById: string | null; proposedByName: string | null; proposedAt: string } | null;
+  reopenedAt: string | null;
+  reopenCount: number;
   createdAt: string;
 }
 

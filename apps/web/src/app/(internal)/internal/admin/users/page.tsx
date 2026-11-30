@@ -8,7 +8,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { KeyRound, Pencil, Plus, UserCheck, UserX } from 'lucide-react';
 import { toast } from 'sonner';
 import { z } from 'zod';
-import { formatDateTime, ROLE_LABELS, type RoleKey } from '@nexus/shared';
+import { formatDateTime } from '@nexus/shared';
 import { api, type Paged } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useListState } from '@/lib/use-list-state';
@@ -30,7 +30,7 @@ interface UserRow {
   organisation: { id: string; name: string; type: string } | null;
   role: { id: string; key: string; name: string } | null;
 }
-interface RoleRow { id: string; key: string; name: string; orgType: string }
+interface RoleRow { id: string; key: string; name: string; orgType: string; isSystem: boolean }
 
 const editSchema = z.object({ name: z.string().trim().min(2, 'Name is required'), roleKey: z.string().min(1) });
 type EditForm = z.infer<typeof editSchema>;
@@ -50,7 +50,7 @@ function EditUserDialog({ user, onClose }: { user: UserRow | null; onClose: () =
         <FormProvider {...form}>
           <form onSubmit={form.handleSubmit((v) => save.mutate(v))} className="grid gap-3.5">
             <TextField<EditForm> name="name" label="Full name" required />
-            <SelectField<EditForm> name="roleKey" label="Role" options={(roles.data ?? []).filter((r) => r.orgType === user?.organisation?.type).map((r) => ({ value: r.key, label: r.name }))} />
+            <SelectField<EditForm> name="roleKey" label="Role" options={(roles.data ?? []).filter((r) => r.orgType === user?.organisation?.type).map((r) => ({ value: r.key, label: r.isSystem ? r.name : `${r.name} (custom)` }))} />
             <DialogFooter>
               <Button type="button" variant="secondary" onClick={onClose}>Cancel</Button>
               <Button type="submit" variant="primary" loading={save.isPending}>Save changes</Button>
@@ -108,7 +108,7 @@ export default function UsersPage() {
         <div className="min-w-0"><div className="truncate font-semibold">{u.name}{u.id === me?.id && <span className="ml-1.5 text-[10px] font-bold uppercase text-primary">You</span>}</div><div className="truncate text-[11px] text-muted-foreground">{u.email}</div></div>
       ) },
       { id: 'org', header: 'Organisation', cell: ({ row }) => row.original.organisation?.name ?? '—' },
-      { id: 'role', header: 'Role', cell: ({ row }) => (row.original.role ? (ROLE_LABELS[row.original.role.key as RoleKey] ?? row.original.role.name) : '—') },
+      { id: 'role', header: 'Role', cell: ({ row }) => row.original.role?.name ?? '—' },
       { id: 'status', header: 'Status', meta: { sortKey: 'status' }, cell: ({ row }) => <SimpleStatus value={row.original.status} /> },
       { id: 'last', header: 'Last sign-in', meta: { sortKey: 'lastLoginAt' }, cell: ({ row }) => <span className="num text-muted-foreground">{row.original.lastLoginAt ? formatDateTime(row.original.lastLoginAt) : 'Never'}</span> },
     ],

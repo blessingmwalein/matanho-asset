@@ -85,7 +85,7 @@ function FlowStrip({ s, onSources }: { s: ReconSummary | undefined; onSources: (
     { label: 'Validate', dot: total + unrec > 0 ? 'green' : 'grey' },
     { label: 'Match', dot: unrec > 0 ? 'blue' : s?.lastRun ? 'green' : 'grey' },
     { label: 'Resolve', dot: open > 0 ? ((s?.needsAction ?? 0) > 0 ? 'red' : 'amber') : total > 0 ? 'green' : 'grey' },
-    { label: 'Close', dot: total > 0 && open === 0 && unrec === 0 ? 'green' : 'grey' },
+    { label: 'Close', dot: s?.closeReadiness.ready ? 'green' : 'grey' },
   ];
   const activeIdx = steps.findIndex((x) => x.dot !== 'green');
 
@@ -155,13 +155,28 @@ export function ReconWorkspace() {
   const s = summary.data;
   const rows = items.data?.data ?? [];
 
-  // select the first row when nothing is chosen, or when the chosen row disappears from the queue after an action
+  // A deep-linked case stays open until the user changes the filters or picks another row.
+  const pinned = React.useRef<string | null>(deepLink);
+  const filterKey = `${list.state.q}|${bucket}|${list.state.filters.kind ?? ''}|${list.state.filters.date ?? ''}`;
+  const lastFilterKey = React.useRef(filterKey);
   React.useEffect(() => {
-    if (!items.data) return;
-    if (!selected && rows[0]) setSelected(rows[0].id);
-  }, [items.data, rows, selected]);
+    if (lastFilterKey.current !== filterKey) {
+      lastFilterKey.current = filterKey;
+      pinned.current = null;
+    }
+  }, [filterKey]);
 
-  const close = s ? (s.openExceptions === 0 ? { value: 'Ready', sub: 'No open exceptions' } : { value: 'Conditional', sub: `${s.openExceptions} open exception${s.openExceptions === 1 ? '' : 's'}` }) : null;
+  // Revalidate the selection against the loaded queue (D21): when a filter, a search or an action (resolve, confirm, re-run) removes the chosen row,
+  // the detail must not keep showing a case that is no longer in the list. Select the first remaining row, or nothing when the list is empty.
+  React.useEffect(() => {
+    if (!items.data || items.isPlaceholderData) return;
+    if (selected && rows.some((r) => r.id === selected)) return;
+    if (selected && selected === pinned.current) return;
+    setSelected(rows[0]?.id ?? null);
+  }, [items.data, items.isPlaceholderData, rows, selected]);
+
+  // Ready only when the server says so: a run exists, it reconciled something, every expected source arrived and no break or pending confirmation is open
+  const close = s ? (s.closeReadiness.ready ? { value: 'Ready', sub: 'Run complete, no open break' } : { value: 'Not ready', sub: `${s.closeReadiness.reasons[0] ?? 'Conditions not met'}${s.closeReadiness.reasons.length > 1 ? ` (+${s.closeReadiness.reasons.length - 1} more)` : ''}` }) : null;
   const filtered = !!list.state.q || list.state.filters.kind || list.state.filters.date || bucket !== 'open';
 
   return (
@@ -185,7 +200,7 @@ export function ReconWorkspace() {
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <OsKpiCard label="Needs action" value={s?.needsAction ?? '–'} sub="True breaks requiring work" loading={summary.isLoading} className="[&>div]:min-h-[104px]" />
         <OsKpiCard label="Waiting source" value={s?.waitingSource ?? '–'} sub="Not yet a break" loading={summary.isLoading} className="[&>div]:min-h-[104px]" />
-        <OsKpiCard label="Ready checker" value={s?.counts.RESOLVED ?? '–'} sub="Maker work complete" loading={summary.isLoading} className="[&>div]:min-h-[104px]" />
+        <OsKpiCard label="Awaiting checker" value={s?.pendingConfirmation ?? '–'} sub="Proposed, not yet confirmed" loading={summary.isLoading} className="[&>div]:min-h-[104px]" />
         <OsKpiCard label="Close readiness" value={close?.value ?? '–'} sub={close?.sub ?? 'Depends on material exceptions'} loading={summary.isLoading} className="[&>div]:min-h-[104px]" />
       </div>
 
@@ -252,7 +267,7 @@ export function ReconWorkspace() {
             ) : (
               <ul>
                 {rows.map((r) => (
-                  <QueueRow key={r.id} r={r} active={r.id === selected} onSelect={() => setSelected(r.id)} />
+                  <QueueRow key={r.id} r={r} active={r.id === selected} onSelect={() => { pinned.current = null; setSelected(r.id); }} />
                 ))}
               </ul>
             )}

@@ -11,21 +11,24 @@ import {
   listQuerySchema,
   type CreateOrderInput,
   type OrderStatus,
-  type PreTradeResult,
+  type PreTradeAssessment,
   type RecordFillInput,
   type RecordTransactionInput,
   type UpdateOrderInput,
 } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
+import { assertInvestorCanDeal } from '../../common/eligibility';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, dateOnly, money, todayUtc, toISODate } from '../../common/decimal';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
-import { LimitEngine } from '../limits/limit-engine.service';
+import { ReservationsService } from '../cash/reservations.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { TransactionsService } from '../portfolios/transactions.service';
 import { SettingsService } from '../settings/settings.service';
+import { assertTradable, orderFail } from './order-rules';
+import { PreTradeService } from './pre-trade.service';
 
 /** `status=APPROVED,PARTIALLY_FILLED` (comma separated) or a single status. */
 const statusFilter = z
@@ -43,13 +46,15 @@ export const orderListSchema = listQuerySchema.extend({
 export type OrderListQuery = z.infer<typeof orderListSchema>;
 
 const ORDER_INCLUDE = {
-  portfolio: { select: { id: true, ref: true, name: true, baseCurrency: true } },
-  security: { select: { id: true, ticker: true, name: true, currency: true, assetClass: true, lastPrice: true, exchange: true } },
+  portfolio: { select: { id: true, ref: true, name: true, baseCurrency: true, status: true, investorId: true } },
+  security: { select: { id: true, ticker: true, name: true, currency: true, assetClass: true, lastPrice: true, exchange: true, isActive: true } },
 } satisfies Prisma.OrderInclude;
 type OrderRow = Prisma.OrderGetPayload<{ include: typeof ORDER_INCLUDE }>;
 
 const FINAL: OrderStatus[] = ['FILLED', 'REJECTED', 'CANCELLED'];
-const fail = (message: string, errors?: Record<string, string>) => new UnprocessableEntityException({ message, ...(errors ? { errors } : {}) });
+const fail = orderFail;
+/** Settlement cycles an order may carry (the options of the ticket's Settlement field). */
+const SETTLEMENT_CYCLES = ['T+0', 'T+1', 'T+2', 'T+3'];
 const label = (s: OrderStatus) => ORDER_STATUS_LABELS[s].toLowerCase();
 const num = (v: Prisma.Decimal | null | undefined) => (v ? v.toString() : null);
 /** Interactive transactions run several sequential statements against a remote database: give them room (the Prisma default is 5s). */
@@ -65,8 +70,12 @@ const six = (v: number) => D(v).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP)
  *
  * Every transition runs inside one DB transaction with the order row locked (so concurrent approve / fill / cancel
  * serialise and a wrong state is a 409) and is audited in that same transaction. A fill posts a real TRADE through
- * TransactionsService.record in the same transaction, so holdings, cash, valuation, the fill and the order update
+ * TransactionsService.record in the same transaction, so holdings, cash, the ledger journal, valuation, the fill and the order update
  * commit or roll back together.
+ *
+ * Cash reservations (Wave 2, modules/cash): submitting a BUY reserves consideration plus estimated fee in the same transaction as the
+ * submit (one ACTIVE reservation per order); cancelling or rejecting releases it; each fill consumes it in proportion. The pre-trade
+ * check of an order that already holds a reservation leaves that reservation out of available cash (`excludeOrderId`).
  */
 @Injectable()
 export class OrdersService {
@@ -75,9 +84,10 @@ export class OrdersService {
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
     private readonly settings: SettingsService,
-    private readonly engine: LimitEngine,
+    private readonly preTrade: PreTradeService,
     private readonly notifications: NotificationsService,
     private readonly transactions: TransactionsService,
+    private readonly reservations: ReservationsService,
   ) {}
 
   // ── views ─────────────────────────────────────────────────────────────────
@@ -95,7 +105,7 @@ export class OrdersService {
       id: o.id,
       ref: o.ref,
       status: o.status,
-      portfolio: o.portfolio,
+      portfolio: { id: o.portfolio.id, ref: o.portfolio.ref, name: o.portfolio.name, baseCurrency: o.portfolio.baseCurrency, status: o.portfolio.status },
       security: { id: o.security.id, ticker: o.security.ticker, name: o.security.name, currency: o.security.currency, assetClass: o.security.assetClass, exchange: o.security.exchange, lastPrice: o.security.lastPrice.toString() },
       side: o.side,
       orderType: o.orderType,
@@ -111,6 +121,12 @@ export class OrdersService {
       filledValue: o.avgFillPrice ? money(o.filledQuantity.mul(o.avgFillPrice)).toFixed(2) : null,
       limitOutcome: o.limitOutcome,
       note: o.note,
+      rationale: o.rationale,
+      broker: o.broker,
+      settlementCycle: o.settlementCycle,
+      executionRoute: o.executionRoute,
+      feePct: num(o.feePct),
+      estFee: o.estFee ? o.estFee.toFixed(2) : null,
       decisionNote: o.decisionNote,
       createdById: o.createdById,
       createdBy: nm(o.createdById),
@@ -247,25 +263,42 @@ export class OrdersService {
     return o;
   }
 
-  // ── validation shared by create and submit ────────────────────────────────
+  // ── validation shared by create, edit, submit, approve and fill ───────────
   /** Active portfolio, tradeable (non-cash, active) security, security currency = portfolio base currency (same rule as TransactionsService.record). */
   private async target(portfolioId: string, securityId: string) {
     const portfolio = await this.prisma.portfolio.findUnique({ where: { id: portfolioId } });
     if (!portfolio) throw fail('Portfolio not found', { portfolioId: 'Select a portfolio' });
-    if (portfolio.status !== 'ACTIVE') throw new ConflictException(`${portfolio.ref} is ${portfolio.status.toLowerCase().replace('_', ' ')}; orders can only be placed on active portfolios.`);
     const security = await this.prisma.security.findUnique({ where: { id: securityId } });
     if (!security) throw fail('Security not found', { securityId: 'Select a security' });
-    if (!security.isActive) throw fail(`${security.ticker} is inactive and cannot be traded.`, { securityId: 'This security is inactive' });
-    if (security.assetClass === 'CASH') throw fail('Cash lines are not traded. Record a cash event instead.', { securityId: 'Select a non-cash security' });
-    if (security.currency !== portfolio.baseCurrency) {
-      throw fail(`${security.ticker} is priced in ${security.currency}; ${portfolio.ref} is in ${portfolio.baseCurrency}. FX translation is outside the MVP valuation model.`, { securityId: `Security currency (${security.currency}) differs from the portfolio` });
-    }
+    assertTradable(portfolio, security);
     return { portfolio, security };
+  }
+
+  /** Broker, execution route and settlement cycle must come from the `trading.defaults` lists (a value an existing draft already carries is kept). */
+  private async checkTicketLists(input: { broker?: string; executionRoute?: string; settlementCycle?: string }, current?: { broker: string | null; executionRoute: string | null; settlementCycle: string | null }) {
+    const d = await this.settings.get('trading.defaults');
+    const errors: Record<string, string> = {};
+    if (input.broker && !d.brokers.includes(input.broker) && input.broker !== current?.broker) errors.broker = 'Choose a broker from the approved list';
+    if (input.executionRoute && !d.executionRoutes.includes(input.executionRoute) && input.executionRoute !== current?.executionRoute) errors.executionRoute = 'Choose an execution route from the approved list';
+    if (input.settlementCycle && !SETTLEMENT_CYCLES.includes(input.settlementCycle) && input.settlementCycle !== current?.settlementCycle) errors.settlementCycle = `Choose ${SETTLEMENT_CYCLES.join(', ')}`;
+    if (Object.keys(errors).length) throw fail('Check the ticket: ' + Object.values(errors).join('; ') + '.', errors);
+    return d;
+  }
+
+  /** The BLOCK lines of an assessment, joined for a refusal message, and the same lines keyed by check for the web. */
+  private blocks(a: PreTradeAssessment) {
+    const blocking = a.checks.filter((c) => c.outcome === 'BLOCK');
+    return {
+      text: blocking.map((c) => `${c.label}: ${c.message}`).join(' '),
+      errors: Object.fromEntries(blocking.map((c) => [`check.${c.key}`, c.message])),
+    };
   }
 
   // ── create / edit ─────────────────────────────────────────────────────────
   async create(ctx: RequestContext, input: CreateOrderInput) {
     const { portfolio, security } = await this.target(input.portfolioId, input.securityId);
+    await assertInvestorCanDeal(this.prisma, portfolio.investorId, 'ORDER_CREATE');
+    const defaults = await this.checkTicketLists(input);
     const row = await this.prisma.$transaction(async (tx) => {
       const ref = await this.refs.generic('ORD', 6, tx);
       const o = await tx.order.create({
@@ -280,6 +313,10 @@ export class OrdersService {
           tif: input.tif,
           status: 'DRAFT',
           note: input.note || null,
+          rationale: input.rationale || null,
+          broker: input.broker || null,
+          settlementCycle: input.settlementCycle || defaults.settlementCycle,
+          executionRoute: input.executionRoute || null,
           createdById: ctx.userId,
         },
         include: ORDER_INCLUDE,
@@ -290,7 +327,7 @@ export class OrdersService {
           entityType: 'Order',
           entityId: o.id,
           action: 'ORDER_CREATED',
-          after: { ref, portfolio: portfolio.ref, ticker: security.ticker, side: o.side, orderType: o.orderType, quantity: o.quantity.toString(), limitPrice: num(o.limitPrice), tif: o.tif, status: o.status },
+          after: { ref, portfolio: portfolio.ref, ticker: security.ticker, side: o.side, orderType: o.orderType, quantity: o.quantity.toString(), limitPrice: num(o.limitPrice), tif: o.tif, broker: o.broker, settlementCycle: o.settlementCycle, executionRoute: o.executionRoute, status: o.status },
         },
         tx,
       );
@@ -301,6 +338,11 @@ export class OrdersService {
   }
 
   async update(ctx: RequestContext, id: string, input: UpdateOrderInput) {
+    // validate the (possibly changed) portfolio and security before opening the transaction
+    const before = await this.load(id);
+    await this.target(input.portfolioId ?? before.portfolioId, input.securityId ?? before.securityId);
+    await this.checkTicketLists(input, before);
+
     const row = await this.prisma.$transaction(async (tx) => {
       const o = await this.lock(tx, id);
       if (o.createdById !== ctx.userId) throw new ForbiddenException('Only the author can edit this draft.');
@@ -317,22 +359,20 @@ export class OrdersService {
       const data: Prisma.OrderUncheckedUpdateInput = {
         orderType,
         limitPrice: limitPrice === null ? null : six(limitPrice),
+        ...(input.portfolioId !== undefined ? { portfolioId: input.portfolioId } : {}),
+        ...(input.securityId !== undefined ? { securityId: input.securityId } : {}),
+        ...(input.side !== undefined ? { side: input.side } : {}),
         ...(input.quantity !== undefined ? { quantity: six(input.quantity) } : {}),
         ...(input.tif !== undefined ? { tif: input.tif } : {}),
         ...(input.note !== undefined ? { note: input.note || null } : {}),
+        ...(input.rationale !== undefined ? { rationale: input.rationale || null } : {}),
+        ...(input.broker !== undefined ? { broker: input.broker || null } : {}),
+        ...(input.settlementCycle !== undefined ? { settlementCycle: input.settlementCycle || null } : {}),
+        ...(input.executionRoute !== undefined ? { executionRoute: input.executionRoute || null } : {}),
       };
       const u = await tx.order.update({ where: { id }, data, include: ORDER_INCLUDE });
-      await this.audit.record(
-        {
-          ctx,
-          entityType: 'Order',
-          entityId: id,
-          action: 'ORDER_EDITED',
-          before: { orderType: o.orderType, quantity: o.quantity.toString(), limitPrice: num(o.limitPrice), tif: o.tif, note: o.note },
-          after: { orderType: u.orderType, quantity: u.quantity.toString(), limitPrice: num(u.limitPrice), tif: u.tif, note: u.note },
-        },
-        tx,
-      );
+      const snap = (r: OrderRow) => ({ portfolio: r.portfolio.ref, ticker: r.security.ticker, side: r.side, orderType: r.orderType, quantity: r.quantity.toString(), limitPrice: num(r.limitPrice), tif: r.tif, note: r.note, rationale: r.rationale, broker: r.broker, settlementCycle: r.settlementCycle, executionRoute: r.executionRoute });
+      await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_EDITED', before: snap(o), after: snap(u) }, tx);
       return u;
     }, TX);
     return this.viewOne(row);
@@ -340,20 +380,25 @@ export class OrdersService {
 
   // ── submit / approve / reject ─────────────────────────────────────────────
   /**
-   * Run the pre-trade limit check at the estimated price (limit price, else the latest price). BLOCK → 422, the order stays a
-   * draft and ORDER_SUBMIT_BLOCKED is audited. Otherwise the result is stored on the order; it goes to PENDING_APPROVAL when a
-   * limit's action is APPROVAL or the maker-checker policy for orders is on, else it is approved automatically.
+   * Submit runs the full pre-trade assessment on the server (mandate eligibility, cash / position, ADV, issuer concentration and
+   * the limit book) at the estimated price (limit price, else the latest price). BLOCK → 422, the order stays a draft and
+   * ORDER_SUBMIT_BLOCKED is audited. Otherwise the result, the dealing fee and the outcome are stored on the order and it goes to
+   * PENDING_APPROVAL when a limit or the ADV threshold needs approval or the maker-checker policy for orders is on, else it is approved
+   * automatically. The investment rationale is mandatory here.
    */
   async submit(ctx: RequestContext, id: string, opts: { justCreated?: boolean } = {}) {
     const o = await this.load(id);
     if (o.status !== 'DRAFT') throw new ConflictException(`Only a draft order can be submitted (current status: ${label(o.status)}).`);
-    await this.target(o.portfolioId, o.securityId);
+    const { portfolio: submitPortfolio } = await this.target(o.portfolioId, o.securityId);
+    await assertInvestorCanDeal(this.prisma, submitPortfolio.investorId, 'ORDER_SUBMIT');
+    if (!o.rationale?.trim()) throw fail(`${o.ref} needs an investment / implementation rationale before it can be submitted.`, { rationale: 'Enter the investment / implementation rationale' });
     const est = o.limitPrice ?? o.security.lastPrice;
     if (!est.gt(0)) throw fail(`${o.security.ticker} has no reference price. Enter a limit price to submit this order.`, { limitPrice: 'Enter a limit price' });
 
-    const pre: PreTradeResult = await this.engine.preTrade({ portfolioId: o.portfolioId, securityId: o.securityId, side: o.side, quantity: o.quantity.toNumber(), price: est.toNumber() });
+    const pre = await this.preTrade.assess({ portfolioId: o.portfolioId, securityId: o.securityId, side: o.side, quantity: o.quantity, price: est, excludeOrderId: o.id });
 
-    if (pre.outcome === 'BLOCK') {
+    if (pre.blocked) {
+      const b = this.blocks(pre);
       await this.audit.record({
         ctx,
         entityType: 'Order',
@@ -363,17 +408,16 @@ export class OrdersService {
         after: { status: o.status },
         metadata: { outcome: pre.outcome, estPrice: est.toString(), messages: pre.messages },
       });
-      const detail = pre.messages.join(' ');
       throw new UnprocessableEntityException({
-        message: `${opts.justCreated ? `${o.ref} was saved as a draft but cannot be submitted` : `${o.ref} cannot be submitted`}: a hard pre-trade limit would be breached. ${detail}`.trim(),
-        errors: Object.fromEntries(pre.checks.filter((c) => c.triggered).map((c) => [c.ref, `${c.name}: ${c.after}${c.unit} against ${c.threshold}${c.unit} (${c.action.toLowerCase()})`])),
+        message: `${opts.justCreated ? `${o.ref} was saved as a draft but cannot be submitted` : `${o.ref} cannot be submitted`}: a pre-trade control blocks it. ${b.text}`.trim(),
+        errors: b.errors,
       });
     }
 
-    const needsApproval = pre.outcome === 'APPROVAL' || (await this.settings.makerChecker('orders'));
+    const needsApproval = pre.requiresApproval || (await this.settings.makerChecker('orders'));
     const status: OrderStatus = needsApproval ? 'PENDING_APPROVAL' : 'APPROVED';
     const now = new Date();
-    const autoNote = pre.outcome === 'OK' ? 'Auto-approved: within limits' : 'Auto-approved: limit warnings only, no approval limit triggered';
+    const autoNote = pre.outcome === 'OK' ? 'Auto-approved: within limits' : 'Auto-approved: pre-trade warnings only, no approval threshold triggered';
 
     const row = await this.prisma.$transaction(async (tx) => {
       const cur = await this.lock(tx, id);
@@ -384,7 +428,9 @@ export class OrdersService {
           status,
           estPrice: est,
           limitOutcome: pre.outcome,
-          limitChecks: pre.checks as unknown as Prisma.InputJsonValue,
+          limitChecks: pre.limits.checks as unknown as Prisma.InputJsonValue,
+          feePct: D(pre.fee.pct).toDecimalPlaces(4),
+          estFee: D(pre.fee.amount),
           submittedById: ctx.userId,
           submittedAt: now,
           ...(needsApproval ? { decidedById: null, decidedAt: null, decisionNote: null } : { decidedById: null, decidedAt: now, decisionNote: autoNote }),
@@ -392,9 +438,26 @@ export class OrdersService {
         include: ORDER_INCLUDE,
       });
       await this.audit.record(
-        { ctx, entityType: 'Order', entityId: id, action: 'ORDER_SUBMITTED', before: { status: cur.status }, after: { status, estPrice: est.toString(), limitOutcome: pre.outcome }, metadata: { messages: pre.messages, needsApproval } },
+        {
+          ctx,
+          entityType: 'Order',
+          entityId: id,
+          action: 'ORDER_SUBMITTED',
+          before: { status: cur.status },
+          after: { status, estPrice: est.toString(), limitOutcome: pre.outcome, estFee: pre.fee.amount, feePct: pre.fee.pct },
+          metadata: { messages: pre.messages, needsApproval, checks: pre.checks.map((c) => ({ key: c.key, outcome: c.outcome })) },
+        },
         tx,
       );
+      if (u.side === 'BUY') {
+        // a submitted buy reserves consideration plus the estimated fee; refused (409) when the locked cash account cannot cover it any more
+        await this.reservations.reserve(tx, ctx, {
+          order: { id: u.id, ref: u.ref, side: u.side },
+          portfolio: u.portfolio,
+          amount: D(pre.consideration.amount).add(D(pre.fee.amount)),
+          reason: `Buy ${formatQuantity(u.quantity.toString())} ${u.security.ticker} at ${est.toString()}: consideration plus estimated dealing fee`,
+        });
+      }
       if (!needsApproval) {
         await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_AUTO_APPROVED', before: { status: 'PENDING_APPROVAL' }, after: { status }, metadata: { note: autoNote } }, tx);
       } else {
@@ -415,7 +478,27 @@ export class OrdersService {
     return this.viewOne(row);
   }
 
+  /**
+   * Approval re-runs the full pre-trade assessment against today's holdings, cash and prices (the submit-time result may be stale)
+   * and refuses a BLOCK with 409. The portfolio must still be ACTIVE. The re-run happens before the transaction because it makes several
+   * round trips; the transaction then re-locks the order and re-checks its status.
+   */
   async approve(ctx: RequestContext, id: string, note?: string) {
+    const o0 = await this.load(id);
+    if (o0.status !== 'PENDING_APPROVAL') throw new ConflictException(`Only an order pending approval can be approved (current status: ${label(o0.status)}).`);
+    if ((await this.independentApproval(o0)) && (o0.createdById === ctx.userId || o0.submittedById === ctx.userId)) {
+      throw new ForbiddenException('Independent approval required: you created or submitted this order and cannot approve it.');
+    }
+    assertTradable(o0.portfolio, o0.security);
+    await assertInvestorCanDeal(this.prisma, o0.portfolio.investorId, 'ORDER_APPROVE');
+    const px = o0.limitPrice ?? (o0.security.lastPrice.gt(0) ? o0.security.lastPrice : o0.estPrice);
+    const pre = await this.preTrade.assess({ portfolioId: o0.portfolioId, securityId: o0.securityId, side: o0.side, quantity: o0.quantity, price: px, excludeOrderId: o0.id });
+    if (pre.blocked) {
+      const b = this.blocks(pre);
+      await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_APPROVE_BLOCKED', before: { status: o0.status }, after: { status: o0.status }, metadata: { outcome: pre.outcome, messages: pre.messages } });
+      throw new ConflictException(`${o0.ref} cannot be approved: the pre-trade check now blocks it. ${b.text}`);
+    }
+
     const row = await this.prisma.$transaction(async (tx) => {
       const o = await this.lock(tx, id);
       if (o.status !== 'PENDING_APPROVAL') throw new ConflictException(`Only an order pending approval can be approved (current status: ${label(o.status)}).`);
@@ -423,7 +506,7 @@ export class OrdersService {
         throw new ForbiddenException('Independent approval required: you created or submitted this order and cannot approve it.');
       }
       const u = await tx.order.update({ where: { id }, data: { status: 'APPROVED', decidedById: ctx.userId, decidedAt: new Date(), decisionNote: note || null }, include: ORDER_INCLUDE });
-      await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_APPROVED', before: { status: o.status }, after: { status: u.status, ref: u.ref }, metadata: { note } }, tx);
+      await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_APPROVED', before: { status: o.status }, after: { status: u.status, ref: u.ref }, metadata: { note, recheck: pre.outcome, messages: pre.messages } }, tx);
       await this.notifications.notify({ userId: o.createdById, type: 'ORDER_APPROVED', title: `Order ${u.ref} approved`, body: note || 'The order is ready for execution.', link: '/internal/orders', entityType: 'Order', entityId: id }, tx);
       return u;
     }, TX);
@@ -435,6 +518,7 @@ export class OrdersService {
       const o = await this.lock(tx, id);
       if (o.status !== 'PENDING_APPROVAL') throw new ConflictException(`Only an order pending approval can be rejected (current status: ${label(o.status)}).`);
       const u = await tx.order.update({ where: { id }, data: { status: 'REJECTED', decidedById: ctx.userId, decidedAt: new Date(), decisionNote: reason }, include: ORDER_INCLUDE });
+      if (o.side === 'BUY') await this.reservations.releaseForOrder(tx, ctx, { id: o.id, ref: o.ref }, `Order ${o.ref} rejected: ${reason}`);
       await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_REJECTED', before: { status: o.status }, after: { status: u.status, ref: u.ref }, metadata: { reason } }, tx);
       await this.notifications.notify({ userId: o.createdById, type: 'ORDER_REJECTED', title: `Order ${u.ref} rejected`, body: reason, link: '/internal/orders', entityType: 'Order', entityId: id }, tx);
       return u;
@@ -444,13 +528,33 @@ export class OrdersService {
 
   // ── execution ─────────────────────────────────────────────────────────────
   /**
-   * Record a manual fill. One transaction: lock the order, validate, post a TRADE through TransactionsService.record (cash / oversell
-   * checks, holding update, valuation sync, its own audit), write the OrderFill, update filledQuantity / weighted avgFillPrice / status,
-   * audit. Any failure (insufficient cash, oversell, duplicate reference) rolls all of it back and leaves the order untouched.
-   * The trade reference is `<order ref>-F<n>` unless the caller supplies an execution reference; the unique [portfolio, tradeReference]
+   * Record a manual fill. Controls first (outside the transaction, which would otherwise hold a lock across several round trips):
+   * the portfolio must be ACTIVE, the fill cannot exceed the open quantity, and the full pre-trade assessment is re-run for this fill
+   * (fill quantity at the execution price against today's holdings, cash and limits), refusing a BLOCK with 409. Then one transaction:
+   * lock the order, re-validate, post a TRADE through TransactionsService.record (cash / oversell checks, holding update, valuation sync,
+   * its own audit), write the OrderFill, update filledQuantity / weighted avgFillPrice / status, audit. Any failure (insufficient cash,
+   * oversell, duplicate reference) rolls all of it back and leaves the order untouched.
+   * The broker's or exchange's execution reference is mandatory and becomes the trade reference; the unique [portfolio, tradeReference]
    * index plus the global Idempotency-Key header make a retried request unable to post twice.
    */
   async recordFill(ctx: RequestContext, id: string, input: RecordFillInput) {
+    const o0 = await this.load(id);
+    if (o0.status !== 'APPROVED' && o0.status !== 'PARTIALLY_FILLED') {
+      throw new ConflictException(`Fills can only be recorded on an approved or partly filled order (current status: ${label(o0.status)}).`);
+    }
+    assertTradable(o0.portfolio, o0.security);
+    await assertInvestorCanDeal(this.prisma, o0.portfolio.investorId, 'ORDER_FILL');
+    const open = o0.quantity.sub(o0.filledQuantity);
+    if (six(input.quantity).gt(open)) {
+      throw fail(`Fill quantity ${formatQuantity(six(input.quantity).toString())} exceeds the ${formatQuantity(open.toString())} remaining on ${o0.ref}.`, { quantity: `Exceeds the ${formatQuantity(open.toString())} remaining` });
+    }
+    const pre = await this.preTrade.assess({ portfolioId: o0.portfolioId, securityId: o0.securityId, side: o0.side, quantity: six(input.quantity), price: six(input.price), excludeOrderId: o0.id });
+    if (pre.blocked) {
+      const b = this.blocks(pre);
+      await this.audit.record({ ctx, entityType: 'Order', entityId: id, action: 'ORDER_FILL_BLOCKED', before: { status: o0.status, filledQuantity: o0.filledQuantity.toString() }, after: { status: o0.status, filledQuantity: o0.filledQuantity.toString() }, metadata: { outcome: pre.outcome, messages: pre.messages, quantity: input.quantity, price: input.price } });
+      throw new ConflictException(`The fill on ${o0.ref} cannot be recorded: the pre-trade check blocks it. ${b.text}`);
+    }
+
     const result = await this.prisma.$transaction(
       async (tx) => {
         const o = await this.lock(tx, id);
@@ -475,7 +579,7 @@ export class OrdersService {
         if (executedDate > toISODate(todayUtc())) throw fail('The execution date cannot be in the future.', { executedAt: 'Cannot be in the future' });
 
         const seq = (await tx.orderFill.count({ where: { orderId: id } })) + 1;
-        const tradeReference = input.tradeReference?.trim() || `${o.ref}-F${seq}`;
+        const tradeReference = input.tradeReference.trim();
         const txn = await this.transactions.record(
           ctx,
           {
@@ -488,12 +592,19 @@ export class OrdersService {
             currency: o.portfolio.baseCurrency as RecordTransactionInput['currency'],
             tradeDate: executedDate,
             tradeReference,
-            broker: input.broker || undefined,
+            broker: input.broker || o.broker || undefined,
             notes: `Order ${o.ref} fill ${seq}`,
             status: 'COMPLETED',
           },
           tx,
+          {
+            dealingKind: 'ORDER_FILL',
+            // the ledger journal of the fill: "ORD-000022 BUY_SETTLEMENT", linked to the order, filled by this user, order approved by its checker
+            cash: { orderId: o.id, sourceRef: `${o.ref} ${o.side}_SETTLEMENT`, description: `${o.side === 'BUY' ? 'Purchase' : 'Sale'} of ${formatQuantity(qty.toString())} ${o.security.ticker} at ${price.toString()} (${o.ref} fill ${seq})`, makerId: ctx.userId, checkerId: o.decidedById ?? null },
+          },
         );
+        // the reservation of a buy is consumed in proportion to this fill's share of the quantity still open
+        if (o.side === 'BUY') await this.reservations.consumeForFill(tx, ctx, { id: o.id, ref: o.ref }, { quantity: qty, openBefore: remaining, journalId: txn.journal?.id ?? null });
 
         const fill = await tx.orderFill.create({
           data: { orderId: id, quantity: qty, price, executedAt: input.executedAt ? dateOnly(input.executedAt) : new Date(), transactionId: txn.id, recordedById: ctx.userId },
@@ -510,7 +621,7 @@ export class OrdersService {
             action: status === 'FILLED' ? 'ORDER_FILLED' : 'ORDER_PARTIALLY_FILLED',
             before: { status: o.status, filledQuantity: o.filledQuantity.toString(), avgFillPrice: num(o.avgFillPrice) },
             after: { status, filledQuantity: filled.toString(), avgFillPrice: avg.toString(), fill: { seq, quantity: qty.toString(), price: price.toString(), tradeReference, transaction: txn.ref } },
-            metadata: { holdingChanges: txn.holdingChanges, fillId: fill.id },
+            metadata: { holdingChanges: txn.holdingChanges, fillId: fill.id, recheck: pre.outcome, messages: pre.messages },
           },
           tx,
         );
@@ -537,6 +648,8 @@ export class OrdersService {
         throw new ForbiddenException('Only the order desk can cancel a submitted order; an author may cancel their own draft.');
       }
       const u = await tx.order.update({ where: { id }, data: { status: 'CANCELLED', cancelledAt: new Date() }, include: ORDER_INCLUDE });
+      // a draft holds no reservation; a submitted buy (also a partly filled one) releases whatever is left of it
+      if (o.side === 'BUY' && o.status !== 'DRAFT') await this.reservations.releaseForOrder(tx, ctx, { id: o.id, ref: o.ref }, reason ? `Order ${o.ref} cancelled: ${reason}` : `Order ${o.ref} cancelled`);
       await this.audit.record(
         {
           ctx,

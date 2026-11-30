@@ -1,0 +1,1 @@
+{"name":"@matanho/nexus-integration","version":"3.2.0","private":true,"type":"module","engines":{"node":">=24"},"scripts":{"test":"node --test client.test.mjs","typecheck":"tsc -p tsconfig.json"},"devDependencies":{"typescript":"~5.8.3"}}

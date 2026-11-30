@@ -23,6 +23,8 @@ export interface StatementInput {
   currency: string;
   generatedAt?: string | Date;
   preparedBy?: string;
+  /** How the period return was measured (printed under the portfolio summary). Required wherever a return is shown. */
+  returnMethod?: string;
   portfolios: Array<{
     ref: string;
     name: string;
@@ -31,6 +33,10 @@ export interface StatementInput {
     closingValue: Num;
     periodReturnPct?: Num;
     benchmarkReturnPct?: Num;
+    /** The valuation window the return was measured over, e.g. "30 Sep 2026 to 31 Oct 2026". */
+    returnWindow?: string;
+    /** Why a return is not shown (never replaced by a different method). */
+    returnNote?: string;
   }>;
   holdings: Array<{ portfolio: string; ticker: string; name: string; assetClass: string; quantity: Num; price: Num; marketValue: Num; weightPct?: Num }>;
   activity: Array<{ date: string; portfolio: string; description: string; amount?: Num }>;
@@ -131,7 +137,7 @@ export function renderStatementHtml(input: StatementInput): string {
     .map(
       (p) => `<tr><td><strong>${e(p.name)}</strong><span class="sub">${e(p.ref)}${p.type ? ` · ${e(p.type)}` : ''}</span></td>
 <td class="r">${p.openingValue === undefined ? '—' : money(p.openingValue, 0)}</td><td class="r">${money(p.closingValue, 0)}</td>
-<td class="r ${signClass(p.periodReturnPct)}">${pct(p.periodReturnPct)}</td><td class="r">${pct(p.benchmarkReturnPct)}</td></tr>`,
+<td class="r ${signClass(p.periodReturnPct)}">${pct(p.periodReturnPct)}${p.returnWindow ? `<span class="sub">${e(p.returnWindow)}</span>` : ''}${p.returnNote ? `<span class="sub">${e(p.returnNote)}</span>` : ''}</td><td class="r">${pct(p.benchmarkReturnPct)}</td></tr>`,
     )
     .join('');
 
@@ -168,6 +174,7 @@ ${input.investor.registrationNumber ? `Registration: ${e(input.investor.registra
 <h2>Portfolio summary</h2>
 <table><thead><tr><th>Mandate</th><th class="r">Opening value</th><th class="r">Closing value</th><th class="r">Period return</th><th class="r">Benchmark</th></tr></thead><tbody>${portfolioRows || '<tr><td colspan="5">No active mandates.</td></tr>'}
 <tr class="total"><td>Total mandates</td><td class="r"></td><td class="r">${money(input.portfolios.reduce((a, p) => a + num(p.closingValue), 0), 0)}</td><td class="r"></td><td class="r"></td></tr></tbody></table>
+${input.returnMethod ? `<p><strong>Return method.</strong> ${e(input.returnMethod)}</p>` : ''}
 <h2>Holdings</h2>
 <table><thead><tr><th>Security</th><th>Asset class</th><th class="r">Quantity</th><th class="r">Price</th><th class="r">Market value</th><th class="r">Weight</th></tr></thead><tbody>${holdingRows || '<tr><td colspan="6">No holdings at the reporting date.</td></tr>'}</tbody></table>
 <h2>Activity in the period</h2>

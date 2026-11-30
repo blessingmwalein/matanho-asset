@@ -31,9 +31,11 @@ import { AllocationDonut, PerformanceChart } from '@/components/nx/charts';
 import { DataTable, type RowAction } from '@/components/nx/data-table';
 import { ErrorState, InfoList, InfoRow, KpiStrip, Panel, PanelBody, PanelHeader, PanelSkeleton } from '@/components/nx/layout';
 import { OsButton, OsPageHeader } from '@/components/os/os-ui';
-import { DocumentStatus, SimpleStatus, StatusIndicator, Tag, TransactionStatus } from '@/components/nx/status';
+import { DocumentStatus, SimpleStatus, Tag, TransactionStatus } from '@/components/nx/status';
 import { DocumentPreviewSheet, type PreviewTarget } from '@/components/features/investors/document-preview-sheet';
 import { HoldingDialog } from './holding-dialog';
+import { PortfolioStatusTag } from './portfolio-status';
+import { ActivationRecord, SetupBanner, SetupSections, usePortfolioSetup } from './setup-gates';
 import { TransactionDialog } from './transaction-dialog';
 import { PORTFOLIO_QUERY_KEYS, type HoldingRow, type PortfolioDetail } from './types';
 
@@ -55,6 +57,9 @@ export function PortfolioDetailView() {
   const query = useQuery({ queryKey: ['portfolio', id], queryFn: () => api<PortfolioDetail>(`/portfolios/${id}`), enabled: !!id });
   const p = query.data;
   useCrumbs(p ? [{ label: p.name }] : null);
+  // mandate, risk controls and activation gates exist only for portfolios created through the controlled setup
+  const setupQuery = usePortfolioSetup(id, !!p?.hasSetup);
+  const setup = setupQuery.data;
 
   const invalidate = () => {
     for (const k of PORTFOLIO_QUERY_KEYS) void qc.invalidateQueries({ queryKey: k });
@@ -217,25 +222,34 @@ export function PortfolioDetailView() {
             </Link>
             {' · '}
             {PORTFOLIO_TYPE_LABELS[p.type]}
+            {p.code ? ` · ${p.code}` : ''}
             {p.benchmark ? ` · Benchmark: ${p.benchmark}` : ''}
           </>
         }
         actions={
           <>
-            <SimpleStatus value={p.status} />
+            <PortfolioStatusTag status={p.status} />
             {canManageHoldings && (
               <OsButton onClick={() => setHoldingDialog({ open: true, holding: null })}>
                 <Plus /> Add holding
               </OsButton>
             )}
             {canRecord && (
-              <OsButton tone="primary" onClick={() => setTxnOpen(true)} disabled={p.status !== 'ACTIVE'}>
-                <ArrowLeftRight /> Record transaction
+              <OsButton tone="primary" onClick={() => setTxnOpen(true)} disabled={p.status !== 'ACTIVE'} title={p.status === 'SETUP' ? 'This portfolio is in setup and not tradable until its gates are approved and it is activated' : undefined}>
+                <ArrowLeftRight /> Record cash event
               </OsButton>
             )}
           </>
         }
       />
+
+      {p.status === 'SETUP' && setup && <SetupBanner portfolioId={p.id} setup={setup} />}
+      {p.status === 'SETUP' && setupQuery.isError && (
+        <div role="status" className="mb-4 rounded-[12px] border border-[#e0c397] bg-[#fffaf0] px-[18px] py-3 text-[13.5px] text-[#8c5a0b]">
+          <b>In setup: not tradable.</b> The setup record could not be loaded ({(setupQuery.error as Error).message}).
+        </div>
+      )}
+      {p.status === 'SETUP' && setup && <SetupSections portfolioId={p.id} setup={setup} status={p.status} onPreview={setPreview} />}
 
       <KpiStrip
         className="mb-4"
@@ -314,12 +328,22 @@ export function PortfolioDetailView() {
             <InfoRow label="Investor">{p.investor.legalName} ({p.investor.ref})</InfoRow>
             <InfoRow label="Account">{p.account ? `${p.account.name} (${p.account.ref})` : '—'}</InfoRow>
             <InfoRow label="Type">{PORTFOLIO_TYPE_LABELS[p.type]}</InfoRow>
+            {p.code && <InfoRow label="Code">{p.code}</InfoRow>}
             <InfoRow label="Benchmark">{p.benchmark}</InfoRow>
-            <InfoRow label="Status"><StatusIndicator tone={p.status === 'ACTIVE' ? 'success' : 'warning'}>{p.status === 'ACTIVE' ? 'Active' : p.status === 'ON_HOLD' ? 'On hold' : 'Closed'}</StatusIndicator></InfoRow>
+            <InfoRow label="Status"><PortfolioStatusTag status={p.status} /></InfoRow>
+            {p.investmentTeam && <InfoRow label="Team / desk">{p.investmentTeam}</InfoRow>}
+            {p.accountingEntity && <InfoRow label="Accounting entity">{p.accountingEntity}</InfoRow>}
             <InfoRow label="Mandate">{p.description}</InfoRow>
           </InfoList>
         </PanelBody>
       </Panel>
+
+      {p.status !== 'SETUP' && setup && (
+        <div className="mt-4">
+          <ActivationRecord portfolioId={p.id} setup={setup} />
+          <SetupSections portfolioId={p.id} setup={setup} status={p.status} onPreview={setPreview} />
+        </div>
+      )}
 
       <HoldingDialog open={holdingDialog.open} onOpenChange={(o) => setHoldingDialog((s) => ({ ...s, open: o }))} portfolioId={p.id} currency={p.baseCurrency} holding={holdingDialog.holding} />
       <TransactionDialog open={txnOpen} onOpenChange={setTxnOpen} portfolioId={p.id} />

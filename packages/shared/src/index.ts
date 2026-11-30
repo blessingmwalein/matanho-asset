@@ -12,3 +12,6 @@ export * from './schemas/settings';
 export * from './schemas/market-orders';
 export * from './schemas/liquidity-performance';
 export * from './schemas/operations-service';
+export * from './schemas/portfolio-setup';
+export * from './schemas/cash';
+export * from './schemas/nav';

@@ -2,19 +2,23 @@
 
 import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { PRESENTATION_FX, SETTING_DEFINITIONS, isMarketOpen, type MarketHours } from '@nexus/shared';
+import { PRESENTATION_FX, SETTING_DEFINITIONS, isMarketOpen, type DisplaySettings, type MarketHours, type TradingDefaults } from '@nexus/shared';
 import { api } from './api';
 
 /** Settings every signed-in user may read (GET /settings/public). */
 export interface PublicSettings {
   'fx.presentation'?: unknown;
   'market.hours'?: unknown;
+  'app.display'?: unknown;
+  'trading.defaults'?: unknown;
 }
 
 export const PUBLIC_SETTINGS_KEY = ['settings', 'public'] as const;
 
 const DEFAULT_HOURS = SETTING_DEFINITIONS['market.hours'].defaults as MarketHours;
 const DEFAULT_FX = PRESENTATION_FX as Record<string, number>;
+const DEFAULT_DISPLAY = SETTING_DEFINITIONS['app.display'].defaults as DisplaySettings;
+const DEFAULT_TRADING = SETTING_DEFINITIONS['trading.defaults'].defaults as TradingDefaults;
 
 export const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
@@ -39,8 +43,9 @@ export function describeHours(h: MarketHours): string {
 }
 
 /**
- * Presentation FX rates and market hours for the shells. Falls back to the shared defaults while loading
- * or when the request fails, so the top bar and the investor currency selector never break.
+ * Presentation FX rates, market hours, display-currency options and order-ticket defaults for the shells.
+ * Falls back to the shared defaults while loading or when the request fails, so the top bar, the display
+ * currency switch and the investor currency selector never break.
  */
 export function usePublicSettings() {
   const q = useQuery({ queryKey: PUBLIC_SETTINGS_KEY, queryFn: () => api<PublicSettings>('/settings/public'), staleTime: 5 * 60_000, retry: 1 });
@@ -55,7 +60,17 @@ export function usePublicSettings() {
     return parsed.success && isValidTimezone(parsed.data.timezone) ? parsed.data : DEFAULT_HOURS;
   }, [q.data]);
 
-  return { fx, hours, loaded: !!q.data, failed: q.isError };
+  const display = React.useMemo<DisplaySettings>(() => {
+    const parsed = SETTING_DEFINITIONS['app.display'].schema.safeParse(q.data?.['app.display']);
+    return parsed.success ? parsed.data : DEFAULT_DISPLAY;
+  }, [q.data]);
+
+  const trading = React.useMemo<TradingDefaults>(() => {
+    const parsed = SETTING_DEFINITIONS['trading.defaults'].schema.safeParse(q.data?.['trading.defaults']);
+    return parsed.success ? parsed.data : DEFAULT_TRADING;
+  }, [q.data]);
+
+  return { fx, hours, display, trading, loaded: !!q.data, failed: q.isError };
 }
 
 /** Market open/closed for a config at a moment in time. Never throws: a bad config reports closed. */

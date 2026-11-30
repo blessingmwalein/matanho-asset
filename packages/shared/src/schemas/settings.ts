@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { PRESENTATION_FX } from '../constants';
+import { CURRENCIES } from '../enums';
 
 /**
  * Typed system-settings registry (stored in the SystemSetting table as JSON, validated per key).
@@ -22,8 +23,8 @@ export const marketHoursSchema = z.object({
 export const makerCheckerSchema = z.object({
   /** statement / report publication: approver must differ from the generator */
   reports: z.boolean().default(true),
-  /** reviewer who started the review cannot also approve it (off by default: one compliance officer may do both) */
-  onboarding: z.boolean().default(false),
+  /** reviewer who started the review cannot also approve it (on by default: KYC approval is an independent decision) */
+  onboarding: z.boolean().default(true),
   limits: z.boolean().default(true),
   orders: z.boolean().default(true),
   performanceLock: z.boolean().default(true),
@@ -91,7 +92,78 @@ export const settlementLagSchema = z.object({
   OTHER: z.number().int().min(0).max(30).default(2),
 });
 
+/** Dealing costs used by the order ticket estimate and stored on each order at submit time. */
+export const tradingFeesSchema = z.object({
+  /** percent of consideration, e.g. 0.65 */
+  dealerFeePct: z.number().min(0).max(10).default(0.65),
+  /** floor per order, in the portfolio currency */
+  minimumFee: z.number().min(0).default(0),
+});
+
+/** Order-ticket pick lists and the liquidity-impact guides (average daily volume participation). */
+export const tradingDefaultsSchema = z.object({
+  settlementCycle: z.enum(['T+0', 'T+1', 'T+2', 'T+3']).default('T+3'),
+  brokers: z.array(z.string().trim().min(1)).min(1).default(['ABC Securities', 'Morgan & Co']),
+  executionRoutes: z.array(z.string().trim().min(1)).min(1).default(['Best execution', 'Direct market access', 'Voice / dealer desk']),
+  quantityChips: z.array(z.number().int().positive()).min(1).max(6).default([5000, 10000, 25000]),
+  /** order size above this share of average daily volume is flagged "Above guide" */
+  advGuidePct: z.number().min(0).max(100).default(12),
+  /** above this share the pre-trade check needs approval */
+  advApprovalPct: z.number().min(0).max(100).default(25),
+});
+
+/** Which currencies a user may switch the display to, and the default (USD). Conversion uses fx.presentation. */
+export const displaySchema = z.object({
+  defaultCurrency: z.enum(CURRENCIES).default('USD'),
+  currencies: z.array(z.enum(CURRENCIES)).min(1).default(['USD', 'ZWG', 'ZAR']),
+});
+
+/**
+ * NAV & valuation policy (Wave 3). Read by the NAV calculation and stored on every run. Changing it changes the inputs hash of
+ * open runs (they are invalidated and must be recalculated), never a released NAV. Cut-off is HH:MM in Africa/Harare (CAT).
+ */
+export const navPolicySchema = z.object({
+  /** A listed price older than this many business days (Monday to Friday) before the valuation date is stale: STALE_PRICE, material. */
+  maxPriceAgeBusinessDays: z.number().int().min(0).max(30).default(1),
+  /** A private or illiquid position (private equity, private credit, real estate) is stale when its valuation is older than this many calendar days. */
+  maxPrivateValuationAgeDays: z.number().int().min(1).max(366).default(120),
+  /** Percent of the position value that must carry a current price (or an approved override) before a NAV can be released. */
+  minPriceCoveragePct: z.number().min(0).max(100).default(99),
+  /** Management fee, percent per annum, used to seed a fee policy when the portfolio setup records none. */
+  defaultManagementFeePct: z.number().min(0).max(10).default(1),
+  /** Valuation cut-off, HH:MM Africa/Harare. A run cannot be released before the cut-off of its valuation date. */
+  cutOffTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Use HH:MM (24 hour)').default('16:00'),
+  /** Price per unit of the opening issue (the first official NAV of a portfolio). */
+  unitIssuePrice: z.number().positive().max(1_000_000).default(1),
+  /** A private position price that moves more than this percent from the last official valuation raises PRIVATE_VALUATION_DIFFERENCE. */
+  privateValuationTolerancePct: z.number().min(0).max(100).default(2),
+});
+
 export const SETTING_DEFINITIONS = {
+  'nav.policy': {
+    label: 'NAV & valuation policy',
+    description: 'Price age and coverage limits that block an official NAV, the default management fee, the valuation cut-off (HH:MM Africa/Harare) and the opening unit price.',
+    schema: navPolicySchema,
+    defaults: navPolicySchema.parse({}),
+  },
+  'trading.fees': {
+    label: 'Dealing fees',
+    description: 'Dealer fee applied to the order estimate and stored on each order. A setting, not a constant.',
+    schema: tradingFeesSchema,
+    defaults: tradingFeesSchema.parse({}),
+  },
+  'trading.defaults': {
+    label: 'Order ticket defaults',
+    description: 'Settlement cycle, approved brokers, execution routes, quantity shortcuts and the liquidity guides used by the pre-trade check.',
+    schema: tradingDefaultsSchema,
+    defaults: tradingDefaultsSchema.parse({}),
+  },
+  'app.display': {
+    label: 'Display currency',
+    description: 'Currencies a user can switch the display to (USD by default). Values are converted for display only, using the presentation FX rates.',
+    schema: displaySchema,
+    defaults: displaySchema.parse({}),
+  },
   'servicedesk.sla': {
     label: 'Service desk SLA (hours)',
     description: 'How long the team has to respond to an investor request, by priority.',
@@ -148,12 +220,16 @@ export type SettingValue<K extends SettingKey> = z.infer<(typeof SETTING_DEFINIT
 export type MarketHours = z.infer<typeof marketHoursSchema>;
 export type MakerCheckerPolicy = z.infer<typeof makerCheckerSchema>;
 export type RiskParams = z.infer<typeof riskParamsSchema>;
+export type TradingFees = z.infer<typeof tradingFeesSchema>;
+export type TradingDefaults = z.infer<typeof tradingDefaultsSchema>;
+export type DisplaySettings = z.infer<typeof displaySchema>;
 export type LiquidityScenarios = z.infer<typeof liquidityScenariosSchema>;
 export type SlaHours = z.infer<typeof slaHoursSchema>;
 export type SettlementLag = z.infer<typeof settlementLagSchema>;
+export type NavPolicy = z.infer<typeof navPolicySchema>;
 
 /** Settings every signed-in user may read (the shell needs them). */
-export const PUBLIC_SETTING_KEYS: SettingKey[] = ['fx.presentation', 'market.hours'];
+export const PUBLIC_SETTING_KEYS: SettingKey[] = ['fx.presentation', 'market.hours', 'app.display', 'trading.defaults'];
 
 /** Evaluate "is the market open now" for a MarketHours config (pure; used by shell and API). */
 export function isMarketOpen(h: MarketHours, now: Date = new Date()): boolean {

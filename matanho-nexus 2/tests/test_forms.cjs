@@ -1,0 +1,5 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const context={window:{}};vm.createContext(context);vm.runInContext(fs.readFileSync('frontend/forms.js','utf8'),context);const forms=context.window.NexusForms;
+test('all schemas render labelled sections with required inputs',()=>{for(const k of Object.keys(forms.schemas)){const html=forms.render(k);assert.ok(html.includes('<legend>'));assert.ok(html.includes('data-nx-form="'+k+'"'));for(const f of forms.schemas[k].fields)assert.ok(html.includes('data-nx-field="'+f.key+'"'))}});
+test('collector retains decimal strings without conversion',()=>{const root={querySelectorAll:()=>[{dataset:{nxField:'estimated_fees'},value:' 0.30 '}]};assert.equal(forms.collect(root).estimated_fees,'0.30')});
+test('browser/server schema keys agree',()=>{const server=JSON.parse(fs.readFileSync('backend/app/services/form_schemas.json','utf8'));assert.deepEqual(JSON.parse(JSON.stringify(forms.schemas)),server)});

@@ -3,8 +3,10 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import {
   ASSET_CLASSES,
+  ORDER_OPEN_STATUSES,
   PORTFOLIO_STATUSES,
   PORTFOLIO_TYPES,
+  formatQuantity,
   listQuerySchema,
   type CreatePortfolioInput,
   type CreateSecurityInput,
@@ -16,6 +18,7 @@ import { D, dateOnly, sum } from '../../common/decimal';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
+import { CashAccountsService } from '../cash/cash-accounts.service';
 import { buildAllocation, buildSeries } from './valuation';
 
 export const portfolioListSchema = listQuerySchema.extend({
@@ -74,6 +77,7 @@ export class PortfoliosService {
     private readonly prisma: PrismaService,
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
+    private readonly cashAccounts: CashAccountsService,
   ) {}
 
   /** Sum of holdings.marketValue per portfolio id. */
@@ -158,6 +162,7 @@ export class PortfoliosService {
         investor: { select: { id: true, ref: true, legalName: true } },
         manager: { select: { id: true, name: true } },
         account: { select: { id: true, ref: true, name: true } },
+        setup: { select: { id: true } },
       },
     });
     if (!p) throw new NotFoundException('Portfolio not found');
@@ -186,6 +191,11 @@ export class PortfoliosService {
       id: p.id,
       ref: p.ref,
       name: p.name,
+      code: p.code,
+      investmentTeam: p.investmentTeam,
+      accountingEntity: p.accountingEntity,
+      /** true when the portfolio was created through the controlled setup (mandate, risk controls and activation gates exist) */
+      hasSetup: !!p.setup,
       description: p.description,
       investor: p.investor,
       account: p.account,
@@ -241,6 +251,35 @@ export class PortfoliosService {
     if (!m) throw new UnprocessableEntityException({ message: 'Portfolio manager must be an active internal user', errors: { managerId: 'Select an active internal user' } });
   }
 
+  /**
+   * The investment account a new portfolio sits under: the one the caller named (must belong to the investor), else the investor's
+   * first active MANDATE account, else a new "Main investment account". Shared by `create` and the controlled setup.
+   */
+  async resolveAccountId(tx: Prisma.TransactionClient, a: { investorId: string; baseCurrency: string; accountId?: string | null; createdById: string }): Promise<string> {
+    if (a.accountId) {
+      const acct = await tx.investmentAccount.findUnique({ where: { id: a.accountId } });
+      if (!acct || acct.investorId !== a.investorId) throw new UnprocessableEntityException({ message: 'Account does not belong to this investor', errors: { accountId: 'Select one of the investor’s accounts' } });
+      return acct.id;
+    }
+    const existing = await tx.investmentAccount.findFirst({ where: { investorId: a.investorId, type: 'MANDATE', status: 'ACTIVE' }, orderBy: { createdAt: 'asc' } });
+    if (existing) return existing.id;
+    const created = await tx.investmentAccount.create({
+      data: { ref: await this.refs.generic('ACC', 4, tx), investorId: a.investorId, name: 'Main investment account', type: 'MANDATE', baseCurrency: a.baseCurrency, createdById: a.createdById },
+    });
+    return created.id;
+  }
+
+  /** Next free portfolio reference (`BGF-001` style, prefix from the name). */
+  async nextRef(tx: Prisma.TransactionClient, name: string): Promise<string> {
+    const prefix = slugPrefix(name);
+    let ref = '';
+    for (let i = 0; i < 50; i++) {
+      ref = await this.refs.generic(prefix, 3, tx);
+      if (!(await tx.portfolio.findUnique({ where: { ref }, select: { id: true } }))) break;
+    }
+    return ref;
+  }
+
   async create(ctx: RequestContext, input: CreatePortfolioInput) {
     const investor = await this.prisma.investor.findUnique({ where: { id: input.investorId } });
     if (!investor) throw new UnprocessableEntityException({ message: 'Investor not found', errors: { investorId: 'Select an investor' } });
@@ -249,27 +288,8 @@ export class PortfoliosService {
 
     return this.prisma.$transaction(
       async (tx) => {
-        let accountId = input.accountId ?? null;
-        if (accountId) {
-          const acct = await tx.investmentAccount.findUnique({ where: { id: accountId } });
-          if (!acct || acct.investorId !== investor.id) throw new UnprocessableEntityException({ message: 'Account does not belong to this investor', errors: { accountId: 'Select one of the investor’s accounts' } });
-        } else {
-          const existing = await tx.investmentAccount.findFirst({ where: { investorId: investor.id, type: 'MANDATE', status: 'ACTIVE' }, orderBy: { createdAt: 'asc' } });
-          if (existing) accountId = existing.id;
-          else {
-            const created = await tx.investmentAccount.create({
-              data: { ref: await this.refs.generic('ACC', 4, tx), investorId: investor.id, name: 'Main investment account', type: 'MANDATE', baseCurrency: input.baseCurrency, createdById: ctx.userId },
-            });
-            accountId = created.id;
-          }
-        }
-
-        const prefix = slugPrefix(input.name);
-        let ref = '';
-        for (let i = 0; i < 50; i++) {
-          ref = await this.refs.generic(prefix, 3, tx);
-          if (!(await tx.portfolio.findUnique({ where: { ref }, select: { id: true } }))) break;
-        }
+        const accountId = await this.resolveAccountId(tx, { investorId: investor.id, baseCurrency: input.baseCurrency, accountId: input.accountId, createdById: ctx.userId });
+        const ref = await this.nextRef(tx, input.name);
 
         const portfolio = await tx.portfolio.create({
           data: {
@@ -287,6 +307,8 @@ export class PortfoliosService {
             createdById: ctx.userId,
           },
         });
+        // every portfolio gets its cash account (zero opening) in the same transaction
+        await this.cashAccounts.ensureAccount(tx, portfolio, ctx);
         await this.audit.record(
           {
             ctx,
@@ -307,6 +329,12 @@ export class PortfoliosService {
     const before = await this.prisma.portfolio.findUnique({ where: { id } });
     if (!before) throw new NotFoundException('Portfolio not found');
     if (input.managerId !== undefined) await this.assertManager(input.managerId);
+    if (before.status === 'SETUP' && input.status !== undefined) {
+      throw new ConflictException('A portfolio in setup becomes active only through its activation gates (approve each gate, then activate).');
+    }
+    if (input.status !== undefined && input.status !== before.status && (input.status === 'CLOSED' || input.status === 'ON_HOLD')) {
+      await this.assertCanLeaveActive(before, input.status);
+    }
     const snap = (p: typeof before) => ({ name: p.name, managerId: p.managerId, benchmark: p.benchmark, description: p.description, status: p.status });
     return this.prisma.$transaction(async (tx) => {
       const u = await tx.portfolio.update({
@@ -333,6 +361,40 @@ export class PortfoliosService {
       );
       return { id: u.id, ref: u.ref, name: u.name, status: u.status };
     });
+  }
+
+  /**
+   * Closing or holding a portfolio is refused (409) while work is still open (consolidation defect D16 / UAT POR-005):
+   *   CLOSED   : open orders (draft, pending approval, approved, part filled), unsettled trades (settlement pending, instructed or failed,
+   *              or a pending transaction) and any remaining holding, cash included.
+   *   ON_HOLD  : open orders only. A hold freezes new activity (the order controls already refuse every step on a non-active portfolio, so an
+   *              open order would be stuck); settlements keep running and positions may remain, so neither blocks a hold.
+   * The response lists what blocks, in the message and as `blockers`.
+   */
+  private async assertCanLeaveActive(p: { id: string; ref: string }, to: 'CLOSED' | 'ON_HOLD') {
+    const closing = to === 'CLOSED';
+    const [orders, settlements, pendingTxns, holdings] = await Promise.all([
+      this.prisma.order.findMany({ where: { portfolioId: p.id, status: { in: ORDER_OPEN_STATUSES } }, select: { ref: true, status: true }, orderBy: { ref: 'asc' }, take: 50 }),
+      closing ? this.prisma.settlement.findMany({ where: { portfolioId: p.id, status: { not: 'SETTLED' } }, select: { status: true, transaction: { select: { ref: true } } }, take: 50 }) : Promise.resolve([]),
+      closing ? this.prisma.investmentTransaction.findMany({ where: { portfolioId: p.id, status: 'PENDING' }, select: { ref: true }, take: 50 }) : Promise.resolve([]),
+      closing ? this.prisma.holding.findMany({ where: { portfolioId: p.id, quantity: { gt: 0 } }, select: { quantity: true, security: { select: { ticker: true } } }, take: 50 }) : Promise.resolve([]),
+    ]);
+    const blockers = {
+      openOrders: orders.map((o) => ({ ref: o.ref, status: o.status })),
+      unsettledTrades: [
+        ...settlements.map((s) => ({ ref: s.transaction.ref, status: s.status })),
+        ...pendingTxns.map((t) => ({ ref: t.ref, status: 'PENDING' })),
+      ],
+      holdings: holdings.map((h) => ({ ticker: h.security.ticker, quantity: h.quantity.toString() })),
+    };
+    const parts: string[] = [];
+    const list = (xs: string[]) => (xs.length > 4 ? `${xs.slice(0, 4).join(', ')} and ${xs.length - 4} more` : xs.join(', '));
+    if (blockers.openOrders.length) parts.push(`${blockers.openOrders.length} open order${blockers.openOrders.length === 1 ? '' : 's'} (${list(blockers.openOrders.map((o) => `${o.ref} ${o.status.toLowerCase().replace(/_/g, ' ')}`))}): cancel or reject ${blockers.openOrders.length === 1 ? 'it' : 'them'}`);
+    if (blockers.unsettledTrades.length) parts.push(`${blockers.unsettledTrades.length} unsettled trade${blockers.unsettledTrades.length === 1 ? '' : 's'} (${list(blockers.unsettledTrades.map((t) => `${t.ref} ${t.status.toLowerCase()}`))}): settle or resolve ${blockers.unsettledTrades.length === 1 ? 'it' : 'them'}`);
+    if (blockers.holdings.length) parts.push(`${blockers.holdings.length} holding${blockers.holdings.length === 1 ? '' : 's'} remain (${list(blockers.holdings.map((h) => `${h.ticker} ${formatQuantity(h.quantity)}`))}): sell, transfer or withdraw ${blockers.holdings.length === 1 ? 'it' : 'them'}`);
+    if (parts.length) {
+      throw new ConflictException({ statusCode: 409, message: `${p.ref} cannot be ${closing ? 'closed' : 'put on hold'}: ${parts.join('; ')}.`, blockers });
+    }
   }
 
   // ── securities ────────────────────────────────────────────────────────────

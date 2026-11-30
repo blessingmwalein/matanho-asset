@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Check, TriangleAlert } from 'lucide-react';
 import { OsButton, OsCard, StatusChip } from '@/components/os/os-ui';
 import { Skeleton } from '@/components/ui/controls';
-import { ROLE_SHORT, type AccessInsight } from './types';
+import { roleShort, type AccessInsight } from './types';
 
 /** Live segregation-of-duties scan over the current role permissions. */
 export function SodPanel({ data, scanning, onScan }: { data: AccessInsight | undefined; scanning: boolean; onScan: () => void }) {
@@ -33,7 +33,7 @@ export function SodPanel({ data, scanning, onScan }: { data: AccessInsight | und
                 </span>
                 <div>
                   <div className="text-[14.5px] font-extrabold">No blocking SoD conflicts</div>
-                  <p className="mt-0.5 text-[13.5px] leading-snug text-[#4a5568]">No role combines administration with transaction making, or recording a trade with resolving its reconciliation break.</p>
+                  <p className="mt-0.5 text-[13.5px] leading-snug text-[#4a5568]">No role combines administration with transaction making or approval authority, or recording a trade with resolving its reconciliation break.</p>
                 </div>
               </div>
             ) : (
@@ -60,7 +60,7 @@ export function SodPanel({ data, scanning, onScan }: { data: AccessInsight | und
                         {f.severity === 'blocking' ? 'Blocking' : 'Controlled'}
                       </StatusChip>
                     </div>
-                    <div className="mt-1 text-[13px] font-semibold text-[#2e3a4d]">{ROLE_SHORT[f.roleKey] ?? f.roleName}</div>
+                    <div className="mt-1 text-[13px] font-semibold text-[#2e3a4d]">{roleShort(f.roleKey, f.roleName)}</div>
                     <p className="mt-1 text-[13px] leading-snug text-[#4a5568]">{f.description}</p>
                     <p className="mt-1.5 break-words font-mono text-[11.5px] text-[#6d7a8f]">{f.permissions.join(' + ')}</p>
                     {f.mitigation && <p className="mt-1.5 text-[12.5px] font-semibold leading-snug text-[#8c5a0b]">{f.mitigation}</p>}

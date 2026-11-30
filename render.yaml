@@ -47,13 +47,23 @@ services:
         sync: false
       - key: S3_FORCE_PATH_STYLE
         value: "true"
-      # Demo data: seeds only when the database is empty. Set both to "false" for anything that is not a demo.
+      # ── Demo switch ────────────────────────────────────────────────────────────────────────────────
+      # Safe defaults: no demo users, no seeding on start, no demo logins on the sign-in page. A first deploy with these defaults
+      # has an EMPTY database, so nobody can sign in until users exist (see "The demo switch" in docs/DEPLOY_RENDER.md).
+      # For a DEMO: set SEED_DEMO_USERS, SEED_ON_BOOT and DEMO_LOGINS to "true" in the Render dashboard (and DEMO_PASSWORD to your
+      # own demo password), redeploy, then switch all three back to "false" when the demo is over.
       - key: SEED_DEMO_USERS
-        value: "true"
+        value: "false"
       - key: SEED_ON_BOOT
-        value: "true"
+        value: "false"
+      # true = the sign-in page lists the demo accounts (served by the API at /public-config, never bundled in the web app).
+      - key: DEMO_LOGINS
+        value: "false"
       - key: DEMO_PASSWORD
         sync: false
+      # true = the API refuses to start while GET /health would list any production warning (short JWT secret, demo seeding, ...).
+      - key: STRICT_PRODUCTION
+        value: "false"
 
   - type: web
     name: nexus-web
@@ -70,7 +80,4 @@ services:
       # Public URL of the API service, e.g. https://nexus-api.onrender.com (used server-side by the Next.js proxy)
       - key: API_URL
         sync: false
-      - key: NEXT_PUBLIC_SHOW_DEMO_LOGINS
-        value: "true"
-      - key: NEXT_PUBLIC_DEMO_PASSWORD
-        sync: false
+      # Demo logins are decided by the API (DEMO_LOGINS on nexus-api), not by a build-time flag: nothing demo-related is in this image.

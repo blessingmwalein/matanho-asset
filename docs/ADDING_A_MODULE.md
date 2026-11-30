@@ -30,7 +30,7 @@ The smallest complete example is **saved items** (`apps/api/src/modules/saved-it
 ## 2. Contract: enums, zod schemas, permissions (`packages/shared`)
 - Enums and labels: `src/enums.ts` (see `LIMIT_*`, `ALERT_*`). Input schemas: `src/schemas/<module>.ts`; export from `src/index.ts`.
   The **same zod schema** validates the API body (`ZodPipe`) and the web form (`zodResolver`).
-- Permissions: add strings to `P` in `src/permissions.ts`, add them to the role defaults there, and to `PHASE3_PERMISSIONS`-style lists so existing roles pick them up. Add a label and a matrix row in `apps/api/src/modules/insights/access.service.ts` (`CAPABILITIES`, `MATRIX_ORDER`); the compiler will remind you (`Record<Permission, …>`).
+- Permissions: add strings to `P` in `src/permissions.ts`, add them to the role defaults there, and to `PHASE3_PERMISSIONS`-style lists so existing roles pick them up. Add a label, a module and an `action` (view, edit, approve or other: it decides the matrix column) in `apps/api/src/modules/insights/access.service.ts` (`CAPABILITIES`; `MATRIX_ORDER` is now derived); the compiler will remind you (`Record<Permission, …>`). If the permission approves something, add it to `APPROVAL_PERMISSIONS` in `permissions.ts` so the Administrator does not hold it by default.
 - Build it: `npm run build:shared` (from the repo root).
 - Merge new permissions into the roles that already exist in the database (admin edits are preserved, nothing is removed): `npm run roles:sync` in `apps/api`. The start script and Docker CMD run it on every boot.
 

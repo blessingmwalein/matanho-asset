@@ -121,7 +121,7 @@ export function WorkingOrdersPanel({ security, canCreate, onNewOrder }: { securi
         ),
       },
       { id: 'price', header: 'Limit / est. price', meta: { align: 'right' }, cell: ({ row }) => <span className="num">{row.original.limitPrice ? formatPrice(row.original.limitPrice) : row.original.estPrice ? `~${formatPrice(row.original.estPrice)}` : 'Market'}</span> },
-      { id: 'amount', header: 'Est. value', meta: { align: 'right' }, cell: ({ row }) => <span className="num font-semibold">{row.original.estValue ? formatMoney(row.original.estValue, row.original.currency) : '—'}</span> },
+      { id: 'amount', header: 'Est. value', meta: { align: 'right' }, cell: ({ row }) => <span className="num font-semibold">{row.original.estValue ? formatMoney(row.original.estValue, row.original.currency, { native: true }) : '—'}</span> },
       { id: 'maker', header: 'Maker', cell: ({ row }) => <span className="text-ink-2">{row.original.createdBy ?? '—'}</span> },
       { id: 'status', header: 'Status', cell: ({ row }) => <OrderStatusChip status={row.original.status} /> },
     ],

@@ -3,11 +3,14 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { SIDES, TRANSACTION_STATUSES, TRANSACTION_TYPES, formatMoney, listQuerySchema, type RecordTransactionInput } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
+import { assertInvestorCanDeal, type DealingKind } from '../../common/eligibility';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, dateOnly, marketValue, money, todayUtc } from '../../common/decimal';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
+import { CashAccountsService } from '../cash/cash-accounts.service';
+import { journalLines, LedgerPostingService, type CashPostingOptions } from '../cash/ledger-posting.service';
 import { addBusinessDays } from '../operations/business-days';
 import { SettingsService } from '../settings/settings.service';
 import { syncValuation } from './valuation';
@@ -65,6 +68,8 @@ export class TransactionsService {
     private readonly audit: AuditService,
     private readonly refs: ReferenceService,
     private readonly settings: SettingsService,
+    private readonly cashAccounts: CashAccountsService,
+    private readonly posting: LedgerPostingService,
   ) {}
 
   async list(q: TransactionListQuery) {
@@ -130,12 +135,24 @@ export class TransactionsService {
    *
    * Pass `outerTx` to post inside the caller's transaction instead of opening a new one (orders use this so a fill, its
    * transaction, the holding / cash movement and the order update commit or roll back as one unit). Behaviour is otherwise identical.
+   *
+   * Every transaction type is checked with `assertInvestorCanDeal` (suspended or closed investor, KYC not verified or past its review date
+   * are refused with 409). `opts.dealingKind` only changes the wording (an order fill passes ORDER_FILL); a caller that is booking an explicit
+   * reversal may pass REVERSAL, the one KYC-exempt kind (the cash ledger's approved reversals do).
+   *
+   * Cash ledger (Wave 2): every COMPLETED movement of cash also posts a double-entry journal to the portfolio's cash account in the
+   * same transaction (the cash account and, for a portfolio that already holds cash, its opening balance are created first), so the ledger
+   * book cash and the CASH holding cannot disagree. Journal source by type: CASH_IN CLIENT_DEPOSIT, DIVIDEND, FEE EXTERNAL_FEE, TRADE
+   * ORDER_SETTLEMENT, CASH_OUT CLIENT_WITHDRAWAL. Value date = settlement date, else trade date (for a trade the settlement date is the
+   * one the Settlement row gets: explicit, else the asset class settlement lag). `opts.cash` tells the hook who the maker / checker are,
+   * the order that caused it, or (`skipJournal`) that the caller links a journal it already holds (manual journal and reversal approvals).
    */
-  async record(ctx: RequestContext, input: RecordTransactionInput, outerTx?: Prisma.TransactionClient) {
+  async record(ctx: RequestContext, input: RecordTransactionInput, outerTx?: Prisma.TransactionClient, opts: { dealingKind?: DealingKind; cash?: CashPostingOptions } = {}) {
     const db = outerTx ?? this.prisma;
     const portfolio = await db.portfolio.findUnique({ where: { id: input.portfolioId } });
     if (!portfolio) throw fail('Portfolio not found', { portfolioId: 'Select a portfolio' });
     if (portfolio.status !== 'ACTIVE') throw new ConflictException(`${portfolio.ref} is ${portfolio.status.toLowerCase().replace('_', ' ')}; transactions can only be recorded on active portfolios.`);
+    await assertInvestorCanDeal(db, portfolio.investorId, opts.dealingKind ?? 'TRANSACTION');
     if (input.currency !== portfolio.baseCurrency) {
       throw fail(`${portfolio.ref} is held in ${portfolio.baseCurrency}. Record transactions in the portfolio currency; FX translation is outside the MVP valuation model.`, {
         currency: `Must be ${portfolio.baseCurrency} for this portfolio`,
@@ -191,7 +208,20 @@ export class TransactionsService {
         });
 
         const changes: HoldingChange[] = [];
+        let journal: { id: string; ref: string } | null = null;
         if (input.status === 'COMPLETED') {
+          // the cash account (and the opening balance of a portfolio that already holds cash) must exist BEFORE the cash holding moves
+          const cashAccount = await this.cashAccounts.ensureAccount(tx, portfolio, ctx);
+          await this.posting.ensureOpeningBalance(tx, cashAccount, portfolio, ctx.userId, ctx);
+          // the settlement date of a trade (explicit, else the asset-class lag): also the value date of its journal
+          let tradeSettlement: Date | null = null;
+          if (isTrade && security) {
+            const lag = await this.settings.get('operations.settlementLag');
+            const days = lag[security.assetClass as keyof typeof lag] ?? lag.OTHER;
+            const lagged = addBusinessDays(tradeDate, days);
+            const explicit = input.settlementDate ? dateOnly(input.settlementDate) : null;
+            tradeSettlement = explicit && explicit >= tradeDate ? explicit : lagged;
+          }
           if (isTrade && security) {
             if (input.side === 'BUY') {
               await this.moveCash(tx, portfolio, amount.neg(), changes);
@@ -206,12 +236,30 @@ export class TransactionsService {
             await this.moveCash(tx, portfolio, amount.neg(), changes);
           }
           await syncValuation(tx, portfolio.id, 'Transaction');
+          // the double-entry journal of this cash movement (POSTED, same transaction)
+          if (!opts.cash?.skipJournal) {
+            const cashIn = isTrade ? input.side === 'SELL' : input.type === 'CASH_IN' || input.type === 'DIVIDEND';
+            const source = opts.cash?.source ?? (isTrade ? 'ORDER_SETTLEMENT' : input.type === 'CASH_IN' ? 'CLIENT_DEPOSIT' : input.type === 'DIVIDEND' ? 'DIVIDEND' : input.type === 'FEE' ? 'EXTERNAL_FEE' : 'CLIENT_WITHDRAWAL');
+            const event = isTrade ? `${input.side}_SETTLEMENT` : source;
+            const valueDate = isTrade ? (tradeSettlement as Date) : input.settlementDate ? dateOnly(input.settlementDate) : tradeDate;
+            journal = await this.posting.create(tx, {
+              cashAccount,
+              source,
+              sourceRef: opts.cash?.sourceRef ?? `${ref} ${event}`,
+              transactionId: txn.id,
+              orderId: opts.cash?.orderId ?? null,
+              description: opts.cash?.description ?? (isTrade && security ? `${input.side === 'SELL' ? 'Sale' : 'Purchase'} of ${quantity.toString()} ${security.ticker} at ${price.toString()}` : input.notes?.trim() || `${input.type.replace('_', ' ').toLowerCase()} ${ref}`),
+              valueDate,
+              lines: journalLines(source, cashIn ? 'IN' : 'OUT', amount, isTrade ? input.side : undefined),
+              status: 'POSTED',
+              makerId: opts.cash?.makerId ?? ctx.userId,
+              checkerId: opts.cash?.checkerId ?? null,
+              ctx,
+              auditMetadata: { transaction: ref },
+            });
+          }
           // settlement tracking: one Settlement per completed trade, created in the same transaction (see modules/operations)
           if (isTrade && security) {
-            const lag = await this.settings.get('operations.settlementLag');
-            const days = lag[security.assetClass as keyof typeof lag] ?? lag.OTHER;
-            const lagged = addBusinessDays(tradeDate, days);
-            const explicit = input.settlementDate ? dateOnly(input.settlementDate) : null;
             await tx.settlement.create({
               data: {
                 transactionId: txn.id,
@@ -219,7 +267,7 @@ export class TransactionsService {
                 securityId: security.id,
                 side: input.side ?? null,
                 tradeDate,
-                settlementDate: explicit && explicit >= tradeDate ? explicit : lagged,
+                settlementDate: tradeSettlement as Date,
                 amount,
                 currency: input.currency,
                 status: 'PENDING',
@@ -247,11 +295,11 @@ export class TransactionsService {
               status: input.status,
               tradeReference,
             },
-            metadata: { holdingChanges: changes },
+            metadata: { holdingChanges: changes, ...(journal ? { journal: journal.ref } : {}) },
           },
           tx,
         );
-        return { ...mapTxn(txn), holdingChanges: changes };
+        return { ...mapTxn(txn), holdingChanges: changes, journal: journal ? { id: journal.id, ref: journal.ref } : null };
       };
       // inside a caller's transaction a unique-violation aborts that transaction: the 409 below propagates and the caller rolls back
       return outerTx ? await post(outerTx) : await this.prisma.$transaction(post, { maxWait: 10_000, timeout: 30_000 });

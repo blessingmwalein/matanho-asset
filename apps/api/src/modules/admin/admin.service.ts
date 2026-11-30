@@ -1,17 +1,23 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
-import { ALL_PERMISSIONS, P, ROLE_DEFINITIONS, type ListQuery } from '@nexus/shared';
+import { ADMIN_LOCKED_PERMISSIONS, ALL_PERMISSIONS, ROLE_KEYS, roleKeyFromName, type ListQuery, type createRoleSchema, type updateRoleSchema } from '@nexus/shared';
+import type { z } from 'zod';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { env } from '../../common/config/env';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { StorageService } from '../../common/storage/storage.service';
+import { AuthService } from '../auth/auth.service';
 import { SettingsService } from '../settings/settings.service';
 
 /** Permissions the Administrator role may never lose (prevents locking everyone out). */
-export const ADMIN_LOCKED: string[] = [P.ADMIN_USERS, P.ADMIN_ROLES, P.ADMIN_SETTINGS, P.AUDIT_READ];
+export const ADMIN_LOCKED: string[] = [...ADMIN_LOCKED_PERMISSIONS];
+
+type RoleWithCount = Prisma.RoleGetPayload<{ include: { _count: { select: { memberships: true } } } }>;
+const roleRow = (r: RoleWithCount) => ({ id: r.id, key: r.key, name: r.name, description: r.description, orgType: r.orgType, permissions: r.permissions, userCount: r._count.memberships, isSystem: r.isSystem });
+const sameSet = (a: string[], b: string[]) => a.length === b.length && a.every((p) => b.includes(p));
 
 @Injectable()
 export class AdminService {
@@ -20,6 +26,7 @@ export class AdminService {
     private readonly audit: AuditService,
     private readonly storage: StorageService,
     private readonly appSettings: SettingsService,
+    private readonly auth: AuthService,
   ) {}
 
   // ── users ────────────────────────────────────────────────────────────────
@@ -88,6 +95,14 @@ export class AdminService {
     if (id === ctx.userId && (body.status === 'DISABLED' || (body.roleKey && body.roleKey !== m?.role.key))) {
       throw new ForbiddenException('You cannot disable or change the role of your own account.');
     }
+    const nextRoleKey = body.roleKey;
+    const roleChanged = !!nextRoleKey && !!m && nextRoleKey !== m.role.key;
+    const statusChangedToDisabled = body.status === 'DISABLED' && user.status !== 'DISABLED';
+    const passwordChanged = !!body.password;
+    const sessionRevokeReasons: string[] = [];
+    if (passwordChanged) sessionRevokeReasons.push('PASSWORD_RESET');
+    if (statusChangedToDisabled) sessionRevokeReasons.push('USER_DISABLED');
+    if (roleChanged) sessionRevokeReasons.push('ROLE_CHANGED');
 
     const before = { name: user.name, status: user.status, role: m?.role.key };
     await this.prisma.$transaction(async (tx) => {
@@ -95,11 +110,14 @@ export class AdminService {
         where: { id },
         data: { ...(body.name ? { name: body.name } : {}), ...(body.status ? { status: body.status } : {}), ...(body.password ? { passwordHash: await bcrypt.hash(body.password, 10) } : {}) },
       });
-      if (body.roleKey && m && body.roleKey !== m.role.key) {
-        const role = await tx.role.findUnique({ where: { key: body.roleKey } });
+      if (roleChanged && m) {
+        const role = await tx.role.findUnique({ where: { key: nextRoleKey! } });
         if (!role) throw new NotFoundException('Role not found');
         if (role.orgType !== m.organisation.type) throw new BadRequestException('That role does not apply to this organisation type');
         await tx.organisationMembership.update({ where: { id: m.id }, data: { roleId: role.id } });
+      }
+      if (sessionRevokeReasons.length) {
+        await this.auth.revokeUserSessions(id, `ADMIN_UPDATE:${sessionRevokeReasons.join('+')}`, tx);
       }
       await this.audit.record(
         { ctx, entityType: 'User', entityId: id, action: body.password ? 'USER_PASSWORD_RESET' : 'USER_UPDATED', before, after: { name: body.name ?? user.name, status: body.status ?? user.status, role: body.roleKey ?? m?.role.key }, metadata: body.password ? { passwordChanged: true } : undefined },
@@ -109,6 +127,20 @@ export class AdminService {
     return { ok: true };
   }
 
+  async revokeUserSessions(ctx: RequestContext, userId: string) {
+    const user = await this.prisma.user.findUnique({ where: { id: userId }, select: { id: true } });
+    if (!user) throw new NotFoundException('User not found');
+    const revokedSessions = await this.auth.revokeUserSessions(userId, 'ADMIN_REVOKE_ALL_SESSIONS');
+    await this.audit.recordBestEffort({
+      ctx,
+      entityType: 'User',
+      entityId: userId,
+      action: 'USER_SESSIONS_REVOKED',
+      metadata: { revokedSessions },
+    });
+    return { ok: true, revokedSessions };
+  }
+
   organisations() {
     return this.prisma.organisation.findMany({ select: { id: true, name: true, type: true }, orderBy: [{ type: 'asc' }, { name: 'asc' }] });
   }
@@ -116,7 +148,132 @@ export class AdminService {
   // ── roles ────────────────────────────────────────────────────────────────
   async listRoles() {
     const roles = await this.prisma.role.findMany({ include: { _count: { select: { memberships: true } } }, orderBy: [{ orgType: 'asc' }, { name: 'asc' }] });
-    return roles.map((r) => ({ id: r.id, key: r.key, name: r.name, description: r.description, orgType: r.orgType, permissions: r.permissions, userCount: r._count.memberships, isSystem: r.isSystem }));
+    return roles.map(roleRow);
+  }
+
+  private assertKnownPermissions(permissions: string[]) {
+    const unknown = permissions.filter((p) => !(ALL_PERMISSIONS as string[]).includes(p));
+    if (unknown.length) throw new BadRequestException(`Unknown permission(s): ${unknown.join(', ')}`);
+  }
+
+  /** 400 in the same shape the zod pipe uses, so the form shows it under the field. */
+  private fieldError(field: string, message: string): never {
+    throw new BadRequestException({ statusCode: 400, message: 'Validation failed', errors: { [field]: message } });
+  }
+
+  /** Custom roles are for Matanho staff only: the key is slugged from the name and must be unique. */
+  async createRole(ctx: RequestContext, body: z.infer<typeof createRoleSchema>) {
+    const key = roleKeyFromName(body.name);
+    if (key.length < 3) this.fieldError('name', 'Use at least three letters or digits in the name');
+    if ((ROLE_KEYS as readonly string[]).includes(key)) throw new ConflictException(`"${body.name}" is reserved for a system role. Choose a different name.`);
+    const [byKey, byName, clone] = await Promise.all([
+      this.prisma.role.findUnique({ where: { key } }),
+      this.prisma.role.findFirst({ where: { name: { equals: body.name, mode: 'insensitive' } } }),
+      body.cloneFromId ? this.prisma.role.findUnique({ where: { id: body.cloneFromId } }) : Promise.resolve(null),
+    ]);
+    if (byKey || byName) throw new ConflictException(`A role named "${(byName ?? byKey)!.name}" already exists. Choose a different name.`);
+    if (body.cloneFromId && !clone) throw new NotFoundException('The role to copy was not found');
+    if (clone && clone.orgType !== 'ASSET_MANAGER') throw new BadRequestException('Only staff roles can be copied.');
+
+    const permissions = Array.from(new Set(body.permissions ?? clone?.permissions ?? [])).sort();
+    this.assertKnownPermissions(permissions);
+    if (permissions.some((p) => p.startsWith('portal.'))) throw new BadRequestException('Custom staff roles cannot hold portal permissions.');
+
+    const role = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.role.create({
+        data: { key, name: body.name, description: body.description || null, orgType: 'ASSET_MANAGER', permissions, isSystem: false },
+        include: { _count: { select: { memberships: true } } },
+      });
+      await this.audit.record(
+        { ctx, entityType: 'Role', entityId: created.id, action: 'ROLE_CREATED', after: { key, name: body.name, description: body.description ?? null, permissions }, metadata: { custom: true, ...(clone ? { clonedFrom: clone.key } : {}) } },
+        tx,
+      );
+      return created;
+    });
+    return roleRow(role);
+  }
+
+  /** Name, description and permissions. The key never changes. Takes effect on the affected users' next request. */
+  async updateRole(ctx: RequestContext, id: string, body: z.infer<typeof updateRoleSchema>) {
+    const role = await this.prisma.role.findUnique({ where: { id }, include: { _count: { select: { memberships: true } } } });
+    if (!role) throw new NotFoundException('Role not found');
+
+    let permissions: string[] | undefined;
+    if (body.permissions !== undefined) {
+      this.assertKnownPermissions(body.permissions);
+      if (role.key === 'ADMIN') {
+        const missing = ADMIN_LOCKED.filter((p) => !body.permissions!.includes(p));
+        if (missing.length) throw new ForbiddenException(`The Administrator role must keep: ${missing.join(', ')}`);
+      }
+      // external roles may only hold their own portal permission
+      if (role.orgType !== 'ASSET_MANAGER' && body.permissions.some((p) => !p.startsWith('portal.'))) {
+        throw new BadRequestException('External roles can only hold portal permissions.');
+      }
+      permissions = Array.from(new Set(body.permissions)).sort();
+    }
+
+    const nameChanged = body.name !== undefined && body.name !== role.name;
+    if (nameChanged) {
+      const clash = await this.prisma.role.findFirst({ where: { id: { not: id }, name: { equals: body.name, mode: 'insensitive' } } });
+      if (clash) throw new ConflictException(`A role named "${clash.name}" already exists.`);
+    }
+    const descriptionChanged = body.description !== undefined && (body.description || null) !== (role.description ?? null);
+    const permissionsChanged = permissions !== undefined && !sameSet(permissions, role.permissions);
+    if (!nameChanged && !descriptionChanged && !permissionsChanged) return { ok: true, changed: false, role: roleRow(role) };
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.role.update({
+        where: { id },
+        data: {
+          ...(permissionsChanged ? { permissions } : {}),
+          ...(nameChanged ? { name: body.name } : {}),
+          ...(descriptionChanged ? { description: body.description || null } : {}),
+        },
+        include: { _count: { select: { memberships: true } } },
+      });
+      if (permissionsChanged) {
+        await this.audit.record(
+          {
+            ctx,
+            entityType: 'Role',
+            entityId: id,
+            action: 'ROLE_PERMISSIONS_CHANGED',
+            before: { permissions: role.permissions },
+            after: { permissions },
+            metadata: { role: role.key, usersAffected: role._count.memberships, added: permissions!.filter((p) => !role.permissions.includes(p)), removed: role.permissions.filter((p) => !permissions!.includes(p)) },
+          },
+          tx,
+        );
+      }
+      if (nameChanged || descriptionChanged) {
+        await this.audit.record(
+          { ctx, entityType: 'Role', entityId: id, action: 'ROLE_UPDATED', before: { name: role.name, description: role.description }, after: { name: next.name, description: next.description }, metadata: { role: role.key } },
+          tx,
+        );
+      }
+      return next;
+    });
+    return { ok: true, changed: true, role: roleRow(updated) };
+  }
+
+  /** Custom roles only, and only when nobody holds them. System roles are edited, never deleted. */
+  async deleteRole(ctx: RequestContext, id: string) {
+    const role = await this.prisma.role.findUnique({ where: { id }, include: { _count: { select: { memberships: true } } } });
+    if (!role) throw new NotFoundException('Role not found');
+    if (role.isSystem) throw new ForbiddenException('System roles cannot be deleted. Remove their permissions instead.');
+    const holders = role._count.memberships;
+    if (holders > 0) throw new ConflictException(`${holders} user${holders === 1 ? '' : 's'} still hold the ${role.name} role. Move them to another role first.`);
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.role.delete({ where: { id } });
+        await this.audit.record({ ctx, entityType: 'Role', entityId: id, action: 'ROLE_DELETED', before: { key: role.key, name: role.name, description: role.description, permissions: role.permissions }, metadata: { custom: true } }, tx);
+      });
+    } catch (e) {
+      // a user was given the role between the check and the delete
+      if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2003') throw new ConflictException('A user was just given this role. Move them to another role first.');
+      throw e;
+    }
+    return { ok: true };
   }
 
   /** Catalogue grouped by area for the permission editor. */
@@ -127,31 +284,6 @@ export class AdminService {
       groups.set(area, [...(groups.get(area) ?? []), p]);
     }
     return Array.from(groups, ([area, permissions]) => ({ area, permissions }));
-  }
-
-  async updateRole(ctx: RequestContext, id: string, body: { permissions: string[]; description?: string }) {
-    const role = await this.prisma.role.findUnique({ where: { id } });
-    if (!role) throw new NotFoundException('Role not found');
-    const unknown = body.permissions.filter((p) => !(ALL_PERMISSIONS as string[]).includes(p));
-    if (unknown.length) throw new BadRequestException(`Unknown permission(s): ${unknown.join(', ')}`);
-    if (role.key === 'ADMIN') {
-      const missing = ADMIN_LOCKED.filter((p) => !body.permissions.includes(p));
-      if (missing.length) throw new ForbiddenException(`The Administrator role must keep: ${missing.join(', ')}`);
-    }
-    // external roles may only hold their own portal permission
-    const def = ROLE_DEFINITIONS.find((d) => d.key === role.key);
-    if (def && def.orgType !== 'ASSET_MANAGER' && body.permissions.some((p) => !p.startsWith('portal.'))) {
-      throw new BadRequestException('External roles can only hold portal permissions.');
-    }
-    const permissions = Array.from(new Set(body.permissions)).sort();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.role.update({ where: { id }, data: { permissions, ...(body.description !== undefined ? { description: body.description } : {}) } });
-      await this.audit.record(
-        { ctx, entityType: 'Role', entityId: id, action: 'ROLE_PERMISSIONS_CHANGED', before: { permissions: role.permissions }, after: { permissions }, metadata: { role: role.key, added: permissions.filter((p) => !role.permissions.includes(p)), removed: role.permissions.filter((p) => !permissions.includes(p)) } },
-        tx,
-      );
-    });
-    return { ok: true };
   }
 
   // ── audit viewer ─────────────────────────────────────────────────────────

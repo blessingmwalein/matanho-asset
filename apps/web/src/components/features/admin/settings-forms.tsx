@@ -42,10 +42,10 @@ export function useSettingsList() {
   });
 }
 
-type SetErr = (name: never, e: { type: string; message: string }) => void;
+export type SetErr = (name: never, e: { type: string; message: string }) => void;
 
 /** PUT /settings/:key with `{ value }`. Field errors from the API are mapped onto the form by the caller. */
-function useSaveSetting(key: SettingKey) {
+export function useSaveSetting(key: SettingKey) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (value: unknown) => api<{ key: string; value: unknown }>(`/settings/${key}`, { method: 'PUT', body: { value } }),
@@ -53,7 +53,7 @@ function useSaveSetting(key: SettingKey) {
   });
 }
 
-function applyServer(err: unknown, setError: SetErr, alias: (path: string) => string = (p) => p): string {
+export function applyServer(err: unknown, setError: SetErr, alias: (path: string) => string = (p) => p): string {
   if (err instanceof ApiError) {
     if (err.errors) for (const [path, message] of Object.entries(err.errors)) setError(alias(path) as never, { type: 'server', message });
     return err.message;
@@ -62,7 +62,7 @@ function applyServer(err: unknown, setError: SetErr, alias: (path: string) => st
 }
 
 /* ═══ Card + form chrome ═════════════════════════════════════════════════════ */
-function SettingCard({
+export function SettingCard({
   eyebrow,
   title,
   description,
@@ -116,7 +116,7 @@ function SettingCard({
 }
 
 /** Re-initialise a form when the stored value changes (after a save, or when another admin changes it). */
-function useSyncForm<V extends FieldValues>(form: UseFormReturn<V>, row: SettingRow | undefined, toForm: (value: never) => V) {
+export function useSyncForm<V extends FieldValues>(form: UseFormReturn<V>, row: SettingRow | undefined, toForm: (value: never) => V) {
   const sig = row ? JSON.stringify(row.value) : '';
   const toFormRef = React.useRef(toForm);
   toFormRef.current = toForm;
@@ -126,7 +126,7 @@ function useSyncForm<V extends FieldValues>(form: UseFormReturn<V>, row: Setting
   }, [sig]);
 }
 
-function Callout({ children, tone = 'info' }: { children: React.ReactNode; tone?: 'info' | 'warn' }) {
+export function Callout({ children, tone = 'info' }: { children: React.ReactNode; tone?: 'info' | 'warn' }) {
   return (
     <div className={cn('flex items-start gap-2.5 rounded-[10px] border px-3.5 py-3 text-[13px] leading-relaxed', tone === 'warn' ? 'border-[#ecd49a] bg-[#fff8e6] text-[#6f4a0a]' : 'border-[#d3e0ff] bg-[#f3f7ff] text-[#2b3f6b]')}>
       <Info className="mt-0.5 size-4 shrink-0" />
@@ -412,7 +412,7 @@ export function FxCard({ row }: { row: SettingRow<Record<string, number>> | unde
     const parsed = def.schema.safeParse(value);
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'The rates are not valid.');
     save.mutate(parsed.data, {
-      onSuccess: () => toast.success('Presentation FX saved', { description: 'Investors see the new rates in the currency selector of their portal. Valuations are unchanged.' }),
+      onSuccess: () => toast.success('Presentation FX saved', { description: 'Investors and the top-bar display currency switch use the new rates. Valuations are unchanged.' }),
       onError: (e) => {
         const m = applyServer(e, form.setError as unknown as SetErr, (p) => {
           const idx = v.rows.findIndex((r) => r.code.trim().toUpperCase() === p);
@@ -428,7 +428,7 @@ export function FxCard({ row }: { row: SettingRow<Record<string, number>> | unde
     <SettingCard
       eyebrow="Display"
       title="Presentation FX rates"
-      description="Indicative US$ rates used only to display investor values in another currency. They are never used in a valuation."
+      description="Indicative US$ rates used only to show values in another currency: the investor portal selector and the display currency switch in the internal top bar. They are never used in a valuation."
       row={row}
       dirty={form.formState.isDirty}
       saving={save.isPending}

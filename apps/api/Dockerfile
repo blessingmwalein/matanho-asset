@@ -21,8 +21,13 @@ RUN npm run build -w @nexus/shared && npm run build -w @nexus/api
 
 FROM node:22-bookworm-slim AS runtime
 RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-# the runtime stage starts from a clean environment: DATABASE_URL / DIRECT_URL are NOT inherited from the build stage
-ENV NODE_ENV=production
+# the runtime stage starts from a clean environment: DATABASE_URL / DIRECT_URL are NOT inherited from the build stage.
+# SEED_ON_BOOT / SEED_DEMO_USERS / DEMO_LOGINS default to false: a container never seeds demo data or offers demo logins unless the
+# host's environment turns them on explicitly (the "demo switch", docs/DEPLOY_RENDER.md).
+ENV NODE_ENV=production \
+    SEED_ON_BOOT=false \
+    SEED_DEMO_USERS=false \
+    DEMO_LOGINS=false
 WORKDIR /repo
 COPY --from=build /repo /repo
 WORKDIR /repo/apps/api

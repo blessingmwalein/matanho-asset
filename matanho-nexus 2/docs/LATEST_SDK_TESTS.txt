@@ -1,0 +1,14 @@
+✔ readiness uses configured API origin (13.379051ms)
+✔ mutation preserves decimal strings and CSRF (1.358123ms)
+✔ server bearer token attached (0.71313ms)
+✔ API errors remain typed and mutation is not retried (2.399517ms)
+✔ endpoint cannot change API origin (0.494192ms)
+✔ report requires a positive integer identity (0.498931ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 355.47838

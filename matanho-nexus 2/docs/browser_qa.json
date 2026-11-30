@@ -1,0 +1,14 @@
+{
+  "method": "In-memory Chromium using release HTML/CSS/JS and controlled API fixtures because direct localhost navigation is blocked by the execution environment administrator",
+  "index_visible": true,
+  "routes": {"dashboard": true, "portfolios": true, "orders": true, "research": true, "recon": true, "investor": true, "documents": true, "audit": true},
+  "research_zse_vfex": true,
+  "research_sources": ["African Financials", "African Markets", "Financial Gazette Zimbabwe", "Company Investor Relations"],
+  "reconciliation_three_party_ui": true,
+  "seczim_template_register": true,
+  "main_mobile_overflow_px": 0,
+  "public_onboarding_mobile_overflow_px": 0,
+  "counterparty_portal_mobile_overflow_px": 0,
+  "lp_portal_mobile_overflow_px": 0,
+  "javascript_page_errors": 0
+}

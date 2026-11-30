@@ -33,7 +33,7 @@ import { InfoList, InfoRow, Panel, PanelSkeleton } from '@/components/nx/layout'
 import { OsButton, OsPageHeader } from '@/components/os/os-ui';
 import { StatusIndicator, TransactionStatus } from '@/components/nx/status';
 import { TransactionDialog } from './transaction-dialog';
-import type { PortfolioOption, TxnRow } from './types';
+import { portfolioOptionLabel, type PortfolioOption, type TxnRow } from './types';
 
 interface TxnDetail extends TxnRow {
   audit: Array<{ id: string; action: string; actor: string | null; at: string }>;
@@ -118,7 +118,7 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
         actions={
           can(P.TRANSACTIONS_RECORD) ? (
             <OsButton tone="primary" onClick={() => setRecording(true)}>
-              <ArrowLeftRight /> Record transaction
+              <ArrowLeftRight /> Record cash event
             </OsButton>
           ) : undefined
         }
@@ -126,7 +126,7 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
       <Panel>
         <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={list.reset}>Clear filters</Button> : undefined}>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search reference, security, portfolio, broker…" />
-          <FilterSelect label="Portfolio" value={f.portfolioId} onChange={(v) => list.setFilter('portfolioId', v)} options={(portfolios.data ?? []).map((p) => ({ value: p.id, label: `${p.ref} · ${p.name}` }))} />
+          <FilterSelect label="Portfolio" value={f.portfolioId} onChange={(v) => list.setFilter('portfolioId', v)} options={(portfolios.data ?? []).map((p) => ({ value: p.id, label: portfolioOptionLabel(p) }))} />
           <FilterSelect label="Type" value={f.type} onChange={(v) => list.setFilter('type', v)} options={TRANSACTION_TYPES.map((t) => ({ value: t, label: TRANSACTION_TYPE_LABELS[t] }))} />
           <FilterSelect label="Side" value={f.side} onChange={(v) => list.setFilter('side', v)} options={SIDES.map((s) => ({ value: s, label: titleCase(s) }))} />
           <FilterSelect label="Status" value={f.status} onChange={(v) => list.setFilter('status', v)} options={TRANSACTION_STATUSES.map((s) => ({ value: s, label: titleCase(s) }))} />
@@ -149,7 +149,7 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
           activeId={openId ?? undefined}
           emptyTitle="No transactions"
           emptyDescription="No transactions match the current search or filters."
-          emptyAction={can(P.TRANSACTIONS_RECORD) ? <Button variant="secondary" size="sm" onClick={() => setRecording(true)}>Record transaction</Button> : undefined}
+          emptyAction={can(P.TRANSACTIONS_RECORD) ? <Button variant="secondary" size="sm" onClick={() => setRecording(true)}>Record cash event</Button> : undefined}
           footer={<div className="border-t border-border bg-surface-2 px-3 py-2.5 text-[11.5px] text-muted-foreground">{SIMPLIFIED_VALUATION_NOTICE}</div>}
         />
       </Panel>

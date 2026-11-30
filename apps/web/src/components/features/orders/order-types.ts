@@ -1,4 +1,4 @@
-import type { AssetClass, OrderStatus, OrderTif, OrderType, PreTradeCheck, PreTradeResult, Side, TradeOutcome } from '@nexus/shared';
+import type { AssetClass, OrderStatus, OrderTif, OrderType, PortfolioStatus, PreTradeCheck, PreTradeResult, Side, TradeOutcome } from '@nexus/shared';
 import type { ChipTone } from '@/components/os/os-ui';
 
 /** One order as returned by `GET /orders` and `GET /orders/:id`. Quantities and prices are decimal strings; money is a string with 2dp. */
@@ -6,7 +6,7 @@ export interface OrderRow {
   id: string;
   ref: string;
   status: OrderStatus;
-  portfolio: { id: string; ref: string; name: string; baseCurrency: string };
+  portfolio: { id: string; ref: string; name: string; baseCurrency: string; status: PortfolioStatus };
   security: { id: string; ticker: string; name: string; currency: string; assetClass: AssetClass; exchange: string | null; lastPrice: string };
   side: Side;
   orderType: OrderType;
@@ -22,6 +22,14 @@ export interface OrderRow {
   filledValue: string | null;
   limitOutcome: TradeOutcome | null;
   note: string | null;
+  /** investment / implementation rationale (mandatory to submit) */
+  rationale: string | null;
+  broker: string | null;
+  settlementCycle: string | null;
+  executionRoute: string | null;
+  /** dealing fee at submit time: rate in percent and amount in the portfolio currency */
+  feePct: string | null;
+  estFee: string | null;
   decisionNote: string | null;
   createdById: string;
   createdBy: string | null;
@@ -94,6 +102,12 @@ export const ORDER_KEYS = {
   preTrade: (p: unknown) => ['order-book', 'pre-trade', p] as const,
 };
 
+/** Order-ticket queries live under their own prefix so saving an order (which invalidates `order-book`) never refetches the price history. */
+export const TICKET_KEYS = {
+  market: (securityId: string) => ['order-ticket', 'market', securityId] as const,
+  assess: (p: unknown) => ['order-ticket', 'assess', p] as const,
+};
+
 /** Everything a fill (or a posted trade) can change on other screens. */
 export const ORDER_FILL_INVALIDATE = [['order-book'], ['orders', 'position'], ['portfolio'], ['portfolios'], ['holdings'], ['transactions'], ['dashboard'], ['investor']] as const;
 
@@ -123,7 +137,9 @@ export const AUDIT_LABEL: Record<string, { title: string; tone: 'neutral' | 'inf
   ORDER_CREATED: { title: 'Order created as a draft', tone: 'neutral' },
   ORDER_EDITED: { title: 'Draft edited', tone: 'neutral' },
   ORDER_SUBMITTED: { title: 'Submitted: pre-trade limits checked', tone: 'info' },
-  ORDER_SUBMIT_BLOCKED: { title: 'Submission blocked by a hard limit', tone: 'danger' },
+  ORDER_SUBMIT_BLOCKED: { title: 'Submission blocked by a pre-trade control', tone: 'danger' },
+  ORDER_APPROVE_BLOCKED: { title: 'Approval refused: the pre-trade check blocks it now', tone: 'danger' },
+  ORDER_FILL_BLOCKED: { title: 'Fill refused: the pre-trade check blocks it', tone: 'danger' },
   ORDER_AUTO_APPROVED: { title: 'Approved automatically', tone: 'success' },
   ORDER_APPROVED: { title: 'Approved', tone: 'success' },
   ORDER_REJECTED: { title: 'Rejected', tone: 'danger' },

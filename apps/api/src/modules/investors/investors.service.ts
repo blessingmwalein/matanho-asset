@@ -1,6 +1,6 @@
-import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import type { KycStatus, ListQuery } from '@nexus/shared';
+import type { KycStatus, ListQuery, approveKycReverificationSchema, requestKycReverificationSchema } from '@nexus/shared';
 import { z } from 'zod';
 import { INVESTOR_STATUSES, INVESTOR_TYPES, KYC_STATUSES, RISK_RATINGS } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
@@ -34,6 +34,9 @@ export const updateInvestorSchema = z
   })
   .refine((v) => Object.keys(v).length > 0, { message: 'Nothing to update' });
 export type UpdateInvestorInput = z.infer<typeof updateInvestorSchema>;
+
+/** Audit actions that carry the KYC re-verification workflow (the audit trail is the record of who requested and who approved). */
+const REVERIFY_ACTIONS = ['INVESTOR_KYC_REVERIFICATION_REQUESTED', 'INVESTOR_KYC_REVERIFIED'] as const;
 
 @Injectable()
 export class InvestorsService {
@@ -162,7 +165,7 @@ export class InvestorsService {
     if (!inv) throw new NotFoundException('Investor not found');
 
     const portfolioIds = inv.portfolios.map((p) => p.id);
-    const [values, documents, txns, auditRows] = await Promise.all([
+    const [values, documents, txns, auditRows, reverify] = await Promise.all([
       this.valueByPortfolio(portfolioIds),
       this.prisma.document.findMany({
         where: { investorId: id },
@@ -188,6 +191,7 @@ export class InvestorsService {
         orderBy: { createdAt: 'desc' },
         take: 20,
       }),
+      this.reverification(id),
     ]);
 
     const totalValue = sum(inv.portfolios.map((p) => values.get(p.id)));
@@ -246,6 +250,8 @@ export class InvestorsService {
         reviewedAt: inv.kycReviewedAt,
         nextReviewAt: inv.kycNextReviewAt,
         riskFlags: d?.riskFlags ?? inv.application?.riskFlags ?? [],
+        /** KYC re-verification waiting for an independent approver (null when none is pending) */
+        reverification: reverify,
         declaration: d
           ? {
               pep: d.pep,
@@ -339,11 +345,12 @@ export class InvestorsService {
     if (input.status !== undefined) data.status = input.status;
     if (input.riskRating !== undefined) data.riskRating = input.riskRating;
     if (input.kycStatus !== undefined && input.kycStatus !== before.kycStatus) {
-      data.kycStatus = input.kycStatus;
+      // KYC can be lowered here (pending, in review, expired, rejected restrict dealing) but never raised to VERIFIED, and the review date is
+      // never extended here: verification needs the application approval or an approved re-verification (request, then a different approver).
       if (input.kycStatus === 'VERIFIED') {
-        data.kycReviewedAt = new Date();
-        data.kycNextReviewAt = new Date(Date.now() + 365 * 86400000);
+        throw new ConflictException('KYC cannot be set to verified here. It is verified when an onboarding application is approved, or through a KYC re-verification: one person requests it with a reason, a different person who can approve onboarding approves it.');
       }
+      data.kycStatus = input.kycStatus;
     }
 
     const snapshot = (i: typeof before) => ({
@@ -373,6 +380,82 @@ export class InvestorsService {
       return u;
     });
     return { id: updated.id, ref: updated.ref, status: updated.status, kycStatus: updated.kycStatus };
+  }
+
+  /** The pending re-verification request (the latest of requested / verified is a request), or null. */
+  async reverification(investorId: string) {
+    const last = await this.prisma.auditEvent.findFirst({
+      where: { entityType: 'Investor', entityId: investorId, action: { in: [...REVERIFY_ACTIONS] } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!last || last.action !== 'INVESTOR_KYC_REVERIFICATION_REQUESTED') return null;
+    const meta = (last.metadata ?? {}) as { reason?: string; actorName?: string };
+    return { requestId: last.id, requestedById: last.actorId, requestedBy: meta.actorName ?? last.actorEmail ?? null, requestedAt: last.createdAt, reason: meta.reason ?? null };
+  }
+
+  /** Step 1 (INVESTORS_MANAGE): ask for KYC to be re-verified, with a reason. Changes nothing but the audit trail; dealing is not affected until the review date passes. */
+  async requestKycReverification(ctx: RequestContext, id: string, body: z.infer<typeof requestKycReverificationSchema>) {
+    const inv = await this.prisma.investor.findUnique({ where: { id }, select: { id: true, ref: true, status: true, kycStatus: true, kycNextReviewAt: true } });
+    if (!inv) throw new NotFoundException('Investor not found');
+    if (inv.status === 'CLOSED') throw new ConflictException('This investor relationship is closed.');
+    if (await this.reverification(id)) throw new ConflictException('A KYC re-verification is already waiting for approval.');
+    // the audit row IS the request (it carries the requester), so it must be written in a transaction where a failure surfaces
+    await this.prisma.$transaction((tx) =>
+      this.audit.record(
+        {
+          ctx,
+          entityType: 'Investor',
+          entityId: id,
+          action: 'INVESTOR_KYC_REVERIFICATION_REQUESTED',
+          before: { kycStatus: inv.kycStatus, kycNextReviewAt: inv.kycNextReviewAt },
+          after: { kycStatus: inv.kycStatus, pendingApproval: true },
+          metadata: { ref: inv.ref, reason: body.reason, actorName: ctx.name },
+        },
+        tx,
+      ),
+    );
+    return { id, ref: inv.ref, kycStatus: inv.kycStatus, pendingApproval: true };
+  }
+
+  /**
+   * Step 2 (ONBOARDING_APPROVE): a different user records the evidence reviewed and verifies KYC (review date +365 days). The requester can never
+   * approve their own request (403). The investor row is locked so two approvals cannot both pass.
+   */
+  async approveKycReverification(ctx: RequestContext, id: string, body: z.infer<typeof approveKycReverificationSchema>) {
+    const inv0 = await this.prisma.investor.findUnique({ where: { id }, select: { id: true } });
+    if (!inv0) throw new NotFoundException('Investor not found');
+    return this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "Investor" WHERE id = ${id} FOR UPDATE`;
+        const inv = await tx.investor.findUniqueOrThrow({ where: { id } });
+        if (inv.status === 'CLOSED') throw new ConflictException('This investor relationship is closed.');
+        const req = await tx.auditEvent.findFirst({ where: { entityType: 'Investor', entityId: id, action: { in: [...REVERIFY_ACTIONS] } }, orderBy: { createdAt: 'desc' } });
+        if (!req || req.action !== 'INVESTOR_KYC_REVERIFICATION_REQUESTED') throw new ConflictException('There is no KYC re-verification waiting for approval. Ask for one first (with a reason).');
+        if (req.actorId && req.actorId === ctx.userId) {
+          throw new ForbiddenException('Independent approval required: you requested this KYC re-verification, so a different person must approve it.');
+        }
+        const now = new Date();
+        const u = await tx.investor.update({
+          where: { id },
+          data: { kycStatus: 'VERIFIED', kycReviewedAt: now, kycNextReviewAt: new Date(now.getTime() + 365 * 86400000), ...(body.riskRating ? { riskRating: body.riskRating } : {}) },
+        });
+        const reqMeta = (req.metadata ?? {}) as { reason?: string; actorName?: string };
+        await this.audit.record(
+          {
+            ctx,
+            entityType: 'Investor',
+            entityId: id,
+            action: 'INVESTOR_KYC_REVERIFIED',
+            before: { kycStatus: inv.kycStatus, kycNextReviewAt: inv.kycNextReviewAt, riskRating: inv.riskRating },
+            after: { kycStatus: u.kycStatus, kycNextReviewAt: u.kycNextReviewAt, riskRating: u.riskRating },
+            metadata: { ref: inv.ref, reason: body.reason, actorName: ctx.name, requestId: req.id, requestedBy: reqMeta.actorName ?? req.actorEmail ?? null, requestReason: reqMeta.reason ?? null },
+          },
+          tx,
+        );
+        return { id: u.id, ref: u.ref, kycStatus: u.kycStatus, kycNextReviewAt: u.kycNextReviewAt };
+      },
+      { maxWait: 10_000, timeout: 20_000 },
+    );
   }
 }
 

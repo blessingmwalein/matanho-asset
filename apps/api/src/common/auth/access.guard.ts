@@ -9,6 +9,7 @@ import type { RequestContext } from './request-context';
 export interface JwtPayload {
   sub: string;
   oid: string;
+  sid?: string;
 }
 
 /**
@@ -76,6 +77,15 @@ export class AccessGuard implements CanActivate {
     } catch {
       throw new UnauthorizedException('Session expired or invalid. Please sign in again.');
     }
+    const session = payload.sid
+      ? await this.prisma.session.findUnique({
+          where: { id: payload.sid },
+          select: { id: true, userId: true, revokedAt: true, expiresAt: true },
+        })
+      : null;
+    if (payload.sid && (!session || session.userId !== payload.sub || session.revokedAt || session.expiresAt <= new Date())) {
+      throw new UnauthorizedException('Session expired or invalid. Please sign in again.');
+    }
 
     const m = await this.prisma.organisationMembership.findUnique({
       where: { userId_organisationId: { userId: payload.sub, organisationId: payload.oid } },
@@ -89,6 +99,7 @@ export class AccessGuard implements CanActivate {
 
     return {
       userId: m.user.id,
+      sessionId: session?.id,
       email: m.user.email,
       name: m.user.name,
       orgId: m.organisation.id,

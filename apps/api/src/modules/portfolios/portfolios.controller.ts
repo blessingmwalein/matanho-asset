@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, ConflictException, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiQuery, ApiTags } from '@nestjs/swagger';
 import type { z } from 'zod';
 import {
@@ -152,6 +152,10 @@ export class TransactionsController {
   @Perms(P.TRANSACTIONS_RECORD)
   @ApiZodBody(recordTransactionSchema)
   record(@Ctx() ctx: RequestContext, @Body(new ZodPipe(recordTransactionSchema)) body: z.infer<typeof recordTransactionSchema>) {
+    // a trade without an order would bypass pre-trade limits and order approval: trades are booked by order fills only (CASH_IN, DIVIDEND, FEE stay here)
+    if (body.type === 'TRADE') throw new ConflictException('Trades are booked through approved orders');
+    // there is no withdrawal workflow (beneficiary check, maker and checker) yet, so a cash-out cannot be posted by one person with transactions.record
+    if (body.type === 'CASH_OUT') throw new ConflictException('Withdrawals are requested in Cash & ledgers and booked when an independent approver approves them');
     return this.svc.record(ctx, body);
   }
 }

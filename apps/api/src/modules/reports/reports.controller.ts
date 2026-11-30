@@ -19,6 +19,10 @@ const runQuery = z.object({
   status: z.string().optional(),
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+}).superRefine((v, ctx) => {
+  if (v.from && v.to && v.from > v.to) {
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['to'], message: '`to` must be on or after `from`.' });
+  }
 });
 
 @ApiTags('Reports')

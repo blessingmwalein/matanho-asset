@@ -1,0 +1,70 @@
+Forms enhancement checks — 12 November 2026
+test_bad_side (test_financial_controls_stdlib.FinancialControls.test_bad_side) ... ok
+test_balanced (test_financial_controls_stdlib.FinancialControls.test_balanced) ... ok
+test_currency_break (test_financial_controls_stdlib.FinancialControls.test_currency_break) ... ok
+test_decimal_sum (test_financial_controls_stdlib.FinancialControls.test_decimal_sum) ... ok
+test_duplicate_lines (test_financial_controls_stdlib.FinancialControls.test_duplicate_lines) ... ok
+test_exact_match (test_financial_controls_stdlib.FinancialControls.test_exact_match) ... ok
+test_fx_rounding_break (test_financial_controls_stdlib.FinancialControls.test_fx_rounding_break) ... ok
+test_half_up (test_financial_controls_stdlib.FinancialControls.test_half_up) ... ok
+test_missing_fee_not_zero (test_financial_controls_stdlib.FinancialControls.test_missing_fee_not_zero) ... ok
+test_negative_fee (test_financial_controls_stdlib.FinancialControls.test_negative_fee) ... ok
+test_negative_fx (test_financial_controls_stdlib.FinancialControls.test_negative_fx) ... ok
+test_nonfinite (test_financial_controls_stdlib.FinancialControls.test_nonfinite) ... ok
+test_quantity_break (test_financial_controls_stdlib.FinancialControls.test_quantity_break) ... ok
+test_reference_break (test_financial_controls_stdlib.FinancialControls.test_reference_break) ... ok
+test_report_long_period (test_financial_controls_stdlib.FinancialControls.test_report_long_period) ... ok
+test_report_placeholder_blocked (test_financial_controls_stdlib.FinancialControls.test_report_placeholder_blocked) ... ok
+test_report_verified_complete (test_financial_controls_stdlib.FinancialControls.test_report_verified_complete) ... ok
+test_settlement_before_trade (test_financial_controls_stdlib.FinancialControls.test_settlement_before_trade) ... ok
+test_small_fee_break (test_financial_controls_stdlib.FinancialControls.test_small_fee_break) ... ok
+test_subcent_rejected (test_financial_controls_stdlib.FinancialControls.test_subcent_rejected) ... ok
+test_trade_gross (test_financial_controls_stdlib.FinancialControls.test_trade_gross) ... ok
+test_trade_missing_currency (test_financial_controls_stdlib.FinancialControls.test_trade_missing_currency) ... ok
+test_trade_valid (test_financial_controls_stdlib.FinancialControls.test_trade_valid) ... ok
+test_unbalanced (test_financial_controls_stdlib.FinancialControls.test_unbalanced) ... ok
+test_complete_domain_forms (test_form_validation_stdlib.FormValidation.test_complete_domain_forms) ... ok
+test_email (test_form_validation_stdlib.FormValidation.test_email) ... ok
+test_floating_benchmark (test_form_validation_stdlib.FormValidation.test_floating_benchmark) ... ok
+test_legacy_compatible (test_form_validation_stdlib.FormValidation.test_legacy_compatible) ... ok
+test_maturity (test_form_validation_stdlib.FormValidation.test_maturity) ... ok
+test_missing_required (test_form_validation_stdlib.FormValidation.test_missing_required) ... ok
+test_nonfinite_fee_rejected (test_form_validation_stdlib.FormValidation.test_nonfinite_fee_rejected) ... ok
+test_percentage (test_form_validation_stdlib.FormValidation.test_percentage) ... ok
+test_reversal (test_form_validation_stdlib.FormValidation.test_reversal) ... ok
+test_settlement_before_trade (test_form_validation_stdlib.FormValidation.test_settlement_before_trade) ... ok
+test_unknown_rejected (test_form_validation_stdlib.FormValidation.test_unknown_rejected) ... ok
+test_zero_fee_allowed (test_form_validation_stdlib.FormValidation.test_zero_fee_allowed) ... ok
+test_client_services_blocked (test_report_release_stdlib.ReportControls.test_client_services_blocked) ... ok
+test_draft_blocked (test_report_release_stdlib.ReportControls.test_draft_blocked) ... ok
+test_manager_release (test_report_release_stdlib.ReportControls.test_manager_release) ... ok
+test_missing_fee (test_report_release_stdlib.ReportControls.test_missing_fee) ... ok
+test_negative_fee (test_report_release_stdlib.ReportControls.test_negative_fee) ... ok
+test_nonfinite_fee (test_report_release_stdlib.ReportControls.test_nonfinite_fee) ... ok
+test_repeat_blocked (test_report_release_stdlib.ReportControls.test_repeat_blocked) ... ok
+test_short_note (test_report_release_stdlib.ReportControls.test_short_note) ... ok
+test_subcent_fee (test_report_release_stdlib.ReportControls.test_subcent_fee) ... ok
+test_unverified_blocked (test_report_release_stdlib.ReportControls.test_unverified_blocked) ... ok
+test_zero_fee_needs_evidence (test_report_release_stdlib.ReportControls.test_zero_fee_needs_evidence) ... ok
+test_zero_with_evidence (test_report_release_stdlib.ReportControls.test_zero_with_evidence) ... ok
+
+----------------------------------------------------------------------
+Ran 48 tests in 0.007s
+
+OK
+✔ all schemas render labelled sections with required inputs (7.199466ms)
+✔ collector retains decimal strings without conversion (0.492248ms)
+✔ browser/server schema keys agree (3.231963ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 270.447663
+
+Backend syntax, frontend JS, 42 preview scripts and 3 release-asset checks PASS
+
+Not run: browser rendering/interaction, SQLAlchemy/FastAPI persistence integration and PostgreSQL migration.
+

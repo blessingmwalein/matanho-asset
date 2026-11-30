@@ -12,12 +12,8 @@ RUN npm ci --no-audit --no-fund --workspace=@nexus/shared --workspace=@nexus/web
 COPY packages/shared packages/shared
 COPY apps/web apps/web
 
-# NEXT_PUBLIC_* values are inlined at build time
-ARG NEXT_PUBLIC_SHOW_DEMO_LOGINS=true
-ARG NEXT_PUBLIC_DEMO_PASSWORD=
-ENV NEXT_PUBLIC_SHOW_DEMO_LOGINS=$NEXT_PUBLIC_SHOW_DEMO_LOGINS \
-    NEXT_PUBLIC_DEMO_PASSWORD=$NEXT_PUBLIC_DEMO_PASSWORD \
-    NEXT_TELEMETRY_DISABLED=1
+# Nothing demo-related is baked into this image: the sign-in page asks the API (GET /public-config) whether demo logins are on.
+ENV NEXT_TELEMETRY_DISABLED=1
 RUN npm run build -w @nexus/shared && npm run build -w @nexus/web
 
 FROM node:22-bookworm-slim AS runtime

@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Input, Label } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/controls';
-import type { PortfolioOption } from '@/components/features/portfolios/types';
+import { portfolioOptionLabel, type PortfolioOption } from '@/components/features/portfolios/types';
 import type { RevalueResult } from './types';
 
 const ALL = '__all__';
@@ -78,7 +78,8 @@ export function RevalueDialog({ open, onOpenChange }: { open: boolean; onOpenCha
   });
 
   const result = applied ?? preview;
-  const options = (portfolios.data ?? []).filter((p) => p.status !== 'CLOSED');
+  // a portfolio in setup holds nothing and is not tradable: never offered for a revaluation
+  const options = (portfolios.data ?? []).filter((p) => p.status !== 'CLOSED' && p.status !== 'SETUP');
   const delta = result ? Number(result.navDelta) : 0;
   const skippedTotal = result ? result.skipped.cash + result.skipped.currencyMismatch + result.skipped.noPrice + result.skipped.changedConcurrently : 0;
 
@@ -107,7 +108,7 @@ export function RevalueDialog({ open, onOpenChange }: { open: boolean; onOpenCha
                 <SelectItem value={ALL}>All open portfolios</SelectItem>
                 {options.map((p) => (
                   <SelectItem key={p.id} value={p.id}>
-                    {p.ref} · {p.name}
+                    {portfolioOptionLabel(p)}
                   </SelectItem>
                 ))}
               </SelectContent>

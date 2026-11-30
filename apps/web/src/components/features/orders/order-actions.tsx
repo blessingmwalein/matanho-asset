@@ -12,7 +12,8 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/input';
 import { ComboboxField, CurrencyField, DateField, FormSection, FullWidth, NumberField, TextField } from '@/components/form/fields';
-import { BROKERS, setZodErrors, todayIso } from '@/components/features/portfolios/form-utils';
+import { setZodErrors, todayIso } from '@/components/features/portfolios/form-utils';
+import { usePublicSettings } from '@/lib/public-settings';
 import { ORDER_FILL_INVALIDATE, ORDER_KEYS, type FillResult, type OrderRow } from './order-types';
 
 export type OrderActionKind = 'approve' | 'reject' | 'cancel' | 'submit';
@@ -35,7 +36,7 @@ export function OrderSummaryLine({ o }: { o: OrderRow }) {
       <div className="num text-muted-foreground">
         {o.portfolio.ref} · {ORDER_TYPE_LABELS[o.orderType]}
         {o.limitPrice ? ` at ${formatPrice(o.limitPrice)}` : ''}
-        {o.estValue ? ` · about ${formatMoney(o.estValue, o.currency)}` : ''}
+        {o.estValue ? ` · about ${formatMoney(o.estValue, o.currency, { native: true })}` : ''}
       </div>
     </div>
   );
@@ -161,13 +162,14 @@ interface FillValues {
 export function FillDialog({ order, onClose }: { order: OrderRow | null; onClose: () => void }) {
   const qc = useQueryClient();
   const key = useIdempotencyKey();
+  const { trading } = usePublicSettings();
   const [serverError, setServerError] = React.useState<string | null>(null);
   const form = useForm<FillValues>({ defaultValues: { quantity: undefined, price: undefined, executedAt: todayIso(), broker: '', tradeReference: '' } });
 
   React.useEffect(() => {
     if (!order) return;
     const px = Number(order.limitPrice ?? order.estPrice ?? order.security.lastPrice);
-    form.reset({ quantity: Number(order.remainingQuantity), price: px > 0 ? px : undefined, executedAt: todayIso(), broker: '', tradeReference: '' });
+    form.reset({ quantity: Number(order.remainingQuantity), price: px > 0 ? px : undefined, executedAt: todayIso(), broker: order.broker ?? '', tradeReference: '' });
     setServerError(null);
     key.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -194,6 +196,8 @@ export function FillDialog({ order, onClose }: { order: OrderRow | null; onClose
   if (!order) return null;
   const remaining = Number(order.remainingQuantity);
   const limit = order.limitPrice ? Number(order.limitPrice) : null;
+  // brokers come from the dealing settings; a broker already on the order stays selectable even if it has since left the list
+  const brokerOptions = order.broker && !trading.brokers.includes(order.broker) ? [order.broker, ...trading.brokers] : trading.brokers;
 
   const onSubmit = (v: FillValues) => {
     setServerError(null);
@@ -214,7 +218,7 @@ export function FillDialog({ order, onClose }: { order: OrderRow | null; onClose
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent title={`Record fill · ${order.ref}`} description="Enter what the broker or exchange executed. This posts a real trade to the portfolio: holdings, cash and valuation update immediately." size="lg">
+      <DialogContent title={`Record fill · ${order.ref}`} description="Enter what the broker or exchange executed, with its execution reference. The pre-trade check is run again for this fill and a block refuses it. A recorded fill posts a real trade to the portfolio: holdings, cash and valuation update immediately." size="lg">
         <FormProvider {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
             <div className="mb-4 grid gap-1 rounded-md border border-border-soft bg-surface-2 px-3 py-2.5 text-[12.5px]">
@@ -231,9 +235,9 @@ export function FillDialog({ order, onClose }: { order: OrderRow | null; onClose
               <NumberField<FillValues> name="quantity" label="Filled quantity" required decimals={6} help={`Up to ${formatQuantity(order.remainingQuantity)}. A smaller fill leaves the order partly filled.`} />
               <CurrencyField<FillValues> name="price" label="Execution price" required currency={order.currency} decimals={6} help={limit !== null ? `Limit ${order.side === 'BUY' ? 'ceiling' : 'floor'}: ${formatPrice(limit)}` : 'Market order: any execution price is accepted.'} />
               <DateField<FillValues> name="executedAt" label="Execution date" required fromYear={2015} toYear={new Date().getFullYear()} />
-              <ComboboxField<FillValues> name="broker" label="Broker" options={BROKERS} placeholder="Select or type a broker" />
+              <ComboboxField<FillValues> name="broker" label="Broker" options={brokerOptions} placeholder="Select or type a broker" />
               <FullWidth>
-                <TextField<FillValues> name="tradeReference" label="Execution reference" optional placeholder="e.g. the broker trade ID" help={`Left empty it defaults to ${order.ref}-F1, -F2 and so on. A reference must be unique in the portfolio, which also stops the same fill being booked twice.`} />
+                <TextField<FillValues> name="tradeReference" label="Execution reference" required placeholder="The broker or exchange trade ID" help="Required: the reference the broker or exchange gave this execution. It must be unique in the portfolio, which also stops the same fill being booked twice." />
               </FullWidth>
             </FormSection>
             <div className="mt-3 flex items-start gap-2 rounded-md border border-[#d3e0ff] bg-[#f3f7ff] px-3 py-2.5 text-[12.5px] leading-relaxed text-[#2b3f6b]">

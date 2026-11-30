@@ -46,15 +46,22 @@ export class DashboardService {
   constructor(private readonly prisma: PrismaService) {}
 
   // ── sidebar badges ────────────────────────────────────────────────────────
-  async navCounts() {
-    const [applications, executions, dayEnds, exceptions, reporting] = await Promise.all([
+  /**
+   * `cash`: cash journals and withdrawals the caller could approve right now (pending, entered by someone else); 0 for a caller without
+   * `cash.approve`, so the Cash badge never counts work the person cannot do.
+   */
+  async navCounts(ctx: RequestContext) {
+    const mayApproveCash = ctx.permissions.includes(P.CASH_APPROVE);
+    const [applications, executions, dayEnds, exceptions, reporting, cashJournals, cashWithdrawals] = await Promise.all([
       this.prisma.investorApplication.count({ where: { status: { in: ['SUBMITTED', 'RESUBMITTED', 'UNDER_REVIEW'] } } }),
       this.prisma.custodianExecution.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
       this.prisma.custodianDayEndSubmission.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
       this.prisma.reconciliationException.count({ where: { status: 'OPEN' } }),
       this.prisma.companyReportingSubmission.count({ where: { status: { in: ['SUBMITTED', 'RESUBMITTED'] } } }),
+      mayApproveCash ? this.prisma.ledgerJournal.count({ where: { status: 'PENDING_APPROVAL', makerId: { not: ctx.userId } } }) : Promise.resolve(0),
+      mayApproveCash ? this.prisma.withdrawal.count({ where: { status: 'PENDING_APPROVAL', requestedById: { not: ctx.userId } } }) : Promise.resolve(0),
     ]);
-    return { applications, submissions: executions + dayEnds, exceptions, reporting };
+    return { applications, submissions: executions + dayEnds, exceptions, reporting, cash: cashJournals + cashWithdrawals };
   }
 
   // ── command-centre overview ───────────────────────────────────────────────

@@ -210,7 +210,7 @@ export interface PackCompletion {
  * required scalar fields, required repeater rows, required file slots.
  * @param fileKeys keys of file slots that have at least one uploaded document
  */
-export function computePackCompletion(values: PackValues, fileKeys: readonly string[]): PackCompletion {
+export function computePackCompletion(values: PackValues, fileKeys: readonly string[], now: Date = new Date()): PackCompletion {
   const sections: SectionCompletion[] = REPORTING_PACK.map((s) => {
     let total = 0;
     let done = 0;
@@ -225,7 +225,10 @@ export function computePackCompletion(values: PackValues, fileKeys: readonly str
       total++;
       const rows = Array.isArray(values[r.key]) ? (values[r.key] as Record<string, unknown>[]) : [];
       const ok = rows.filter((row) => rowIsComplete(row, r.columns)).length >= r.minRows;
-      if (ok) done++;
+      // required evidence that carries an expiry date (compliance certificates) must be current: an expired one blocks submission
+      const expired = r.columns.some((c) => c.key === 'expiry_date') ? expiredCertificates(rows, now) : [];
+      if (ok && expired.length === 0) done++;
+      else if (ok) missing.push(`${r.label}: renew ${expired.map((e) => `${e.label} (expired ${e.expiry})`).join(', ')}`);
       else missing.push(r.label);
     }
     for (const f of s.files.filter((x) => x.required)) {
@@ -280,6 +283,22 @@ export interface CertificateStatus {
   current: number;
   expiring: number; // within 60 days
   expired: number;
+}
+
+/** Certificates whose expiry date is before today (UTC date), with a readable label (type, reference). */
+export function expiredCertificates(certificates: unknown, now: Date = new Date()): Array<{ label: string; expiry: string }> {
+  const rows = Array.isArray(certificates) ? (certificates as Record<string, unknown>[]) : [];
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  const out: Array<{ label: string; expiry: string }> = [];
+  for (const r of rows) {
+    const expiry = typeof r.expiry_date === 'string' ? r.expiry_date : '';
+    const d = Date.parse(expiry);
+    if (Number.isNaN(d) || d >= today) continue;
+    const kind = typeof r.certificate_type === 'string' && r.certificate_type ? r.certificate_type : 'Certificate';
+    const ref = typeof r.reference === 'string' && r.reference ? ` ${r.reference}` : '';
+    out.push({ label: `${kind}${ref}`, expiry });
+  }
+  return out;
 }
 
 /** Covenant / compliance evidence status derived from certificate expiry dates. */

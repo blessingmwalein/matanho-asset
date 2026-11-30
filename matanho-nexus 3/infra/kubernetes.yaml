@@ -1,0 +1,51 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: matanho-nexus
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: matanho-nexus}
+  template:
+    metadata:
+      labels: {app: matanho-nexus}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: app
+          image: registry.example/matanho-nexus:2.0.0
+          ports: [{containerPort: 8000}]
+          envFrom:
+            - secretRef: {name: matanho-nexus-secrets}
+            - configMapRef: {name: matanho-nexus-config}
+          readinessProbe:
+            httpGet: {path: /api/ready, port: 8000}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: {path: /api/health, port: 8000}
+            periodSeconds: 20
+          resources:
+            requests: {cpu: "250m", memory: "256Mi"}
+            limits: {cpu: "1", memory: "1Gi"}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: documents, mountPath: /data/documents}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: documents
+          persistentVolumeClaim: {claimName: matanho-documents-rwx}
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: matanho-nexus
+spec:
+  selector: {app: matanho-nexus}
+  ports: [{port: 80, targetPort: 8000}]

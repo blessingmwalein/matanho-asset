@@ -6,7 +6,7 @@ import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Plus, Search, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
-import { P, PORTFOLIO_TYPES, PORTFOLIO_TYPE_LABELS, SIMPLIFIED_VALUATION_NOTICE, formatCompactMoney, formatPercent, titleCase } from '@nexus/shared';
+import { P, PORTFOLIO_TYPES, PORTFOLIO_TYPE_LABELS, SIMPLIFIED_VALUATION_NOTICE, formatCompactMoney, formatPercent } from '@nexus/shared';
 import { ApiError, api } from '@/lib/api';
 import { useSavedItems } from '@/lib/saved-items';
 import { cn } from '@/lib/utils';
@@ -16,6 +16,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menus';
 import { DataTable } from '@/components/nx/data-table';
 import { OsButton, OsCard, OsPageHeader, StatusChip, IndicativeTag, type ChipTone } from '@/components/os/os-ui';
 import { CreatePortfolioDialog } from './create-portfolio-dialog';
+import { PortfolioStatusTag } from './portfolio-status';
 import type { PortfolioRegister, RegisterRisk, RegisterRow } from './types';
 
 /** The register's saved view is one personal item per user: /saved-items kind VIEW, scope "portfolios", name "default". */
@@ -49,6 +50,14 @@ function parseView(p: Record<string, unknown>): ViewState {
     order: p.order === 'asc' ? 'asc' : 'desc',
   };
 }
+
+/** Status filter: SETUP portfolios (non-tradable) are listed with an "In setup" tag. */
+const STATUS_FILTERS = [
+  { value: 'ACTIVE', label: 'Active' },
+  { value: 'SETUP', label: 'In setup' },
+  { value: 'ON_HOLD', label: 'On hold' },
+  { value: 'CLOSED', label: 'Closed' },
+] as const;
 
 const RISK_RANK: Record<RegisterRisk, number> = { within: 0, amber: 1, breach: 2 };
 const RISK_TONE: Record<RegisterRisk, ChipTone> = { within: 'green', amber: 'amber', breach: 'red' };
@@ -92,10 +101,24 @@ export function PortfoliosRegister() {
   const router = useRouter();
   const can = useCan();
   const [creating, setCreating] = React.useState(false);
+  const [newForInvestor, setNewForInvestor] = React.useState<string | undefined>(undefined);
   const [view, setView] = React.useState<ViewState>(DEFAULT_VIEW);
   const [savedApplied, setSavedApplied] = React.useState(false);
   const [page, setPage] = React.useState(1);
   const [pageSize, setPageSize] = React.useState(20);
+
+  // entry point from the investor page: /internal/portfolios?new=1&investorId=<id> opens the wizard for that client
+  React.useEffect(() => {
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      if (sp.get('new') !== '1') return;
+      setNewForInvestor(sp.get('investorId') || undefined);
+      setCreating(true);
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch {
+      /* no browser history access: the button still opens the wizard */
+    }
+  }, []);
 
   const query = useQuery({ queryKey: ['portfolios', 'register'], queryFn: () => api<PortfolioRegister>('/insights/portfolios'), refetchInterval: 60_000 });
 
@@ -176,7 +199,17 @@ export function PortfoliosRegister() {
 
   const columns = React.useMemo<ColumnDef<RegisterRow>[]>(
     () => [
-      { id: 'name', header: 'Portfolio', meta: { sortKey: 'name' }, cell: ({ row }) => <span title={`${row.original.ref} · ${row.original.investor.legalName}`} className="font-bold">{row.original.name}</span> },
+      {
+        id: 'name',
+        header: 'Portfolio',
+        meta: { sortKey: 'name' },
+        cell: ({ row }) => (
+          <span className="inline-flex flex-wrap items-center gap-2">
+            <span title={`${row.original.ref} · ${row.original.investor.legalName}`} className="font-bold">{row.original.name}</span>
+            {row.original.status === 'SETUP' && <PortfolioStatusTag status="SETUP" />}
+          </span>
+        ),
+      },
       { id: 'type', header: 'Type', meta: { sortKey: 'type' }, cell: ({ row }) => <span className="text-[#2e3a4d]">{PORTFOLIO_TYPE_LABELS[row.original.type]}</span> },
       { id: 'currency', header: 'Base CCY', meta: { sortKey: 'currency' }, cell: ({ row }) => row.original.baseCurrency },
       { id: 'aum', header: 'AUM', meta: { sortKey: 'aum' }, cell: ({ row }) => <span className="num font-extrabold">{formatCompactMoney(row.original.aum, row.original.baseCurrency)}</span> },
@@ -219,7 +252,7 @@ export function PortfoliosRegister() {
           <>
             <OsButton onClick={saveView} loading={views.save.isPending}>Save view</OsButton>
             {can(P.PORTFOLIOS_MANAGE) && (
-              <OsButton tone="primary" onClick={() => setCreating(true)}>
+              <OsButton tone="primary" onClick={() => { setNewForInvestor(undefined); setCreating(true); }}>
                 <Plus /> New portfolio
               </OsButton>
             )}
@@ -271,9 +304,9 @@ export function PortfoliosRegister() {
                 Status
                 <select value={view.status} onChange={(e) => patch({ status: e.target.value })} className={cn(selectCls, 'h-[42px] text-[14px]')} style={{ backgroundImage: CHEVRON }}>
                   <option value="">Open portfolios</option>
-                  {['ACTIVE', 'ON_HOLD', 'CLOSED'].map((s) => (
-                    <option key={s} value={s}>
-                      {titleCase(s)}
+                  {STATUS_FILTERS.map((s) => (
+                    <option key={s.value} value={s.value}>
+                      {s.label}
                     </option>
                   ))}
                 </select>
@@ -339,7 +372,7 @@ export function PortfoliosRegister() {
           {SIMPLIFIED_VALUATION_NOTICE} Risk status compares calculated exposures with {indicativePolicy ? <><b>indicative</b> policy thresholds</> : 'the approved limit book'}{policy ? ` (${policy.note})` : ''}.
         </p>
       </div>
-      <CreatePortfolioDialog open={creating} onOpenChange={setCreating} />
+      <CreatePortfolioDialog open={creating} onOpenChange={setCreating} defaultInvestorId={newForInvestor} />
     </>
   );
 }

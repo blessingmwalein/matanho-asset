@@ -370,16 +370,23 @@ export class ApplicationsService {
   async addNote(ctx: RequestContext, id: string, body: z.infer<typeof addNoteSchema>) {
     const app = await this.prisma.investorApplication.findUnique({ where: { id }, select: { id: true, reference: true } });
     if (!app) throw new NotFoundException('Application not found');
-    const note = await this.prisma.applicationNote.create({
-      data: { applicationId: id, authorId: ctx.userId, authorName: ctx.name, kind: 'NOTE', body: body.body },
-    });
-    await this.audit.record({
-      ctx,
-      entityType: 'InvestorApplication',
-      entityId: id,
-      action: 'APPLICATION_NOTE_ADDED',
-      after: { noteId: note.id, kind: 'NOTE' },
-      metadata: { reference: app.reference },
+    // the note and its audit row commit together (an action must not succeed unaudited)
+    const note = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.applicationNote.create({
+        data: { applicationId: id, authorId: ctx.userId, authorName: ctx.name, kind: 'NOTE', body: body.body },
+      });
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'InvestorApplication',
+          entityId: id,
+          action: 'APPLICATION_NOTE_ADDED',
+          after: { noteId: created.id, kind: 'NOTE' },
+          metadata: { reference: app.reference },
+        },
+        tx,
+      );
+      return created;
     });
     return { id: note.id, kind: note.kind, body: note.body, authorName: note.authorName, createdAt: note.createdAt };
   }
@@ -438,11 +445,13 @@ export class ApplicationsService {
       );
     }
 
-    // Optional maker-checker (policy.makerChecker.onboarding, off by default): whoever started the review cannot also approve it.
+    // Maker-checker (policy.makerChecker.onboarding, on by default): whoever started the review cannot also approve it.
     if (app.assignedReviewerId === ctx.userId && (await this.settings.makerChecker('onboarding'))) {
       throw new ForbiddenException('Independent approval required: you started this review, so a different compliance officer must approve it.');
     }
 
+    // KYC becomes VERIFIED here only if the file is complete: no readiness blocker (every required evidence document uploaded, ownership,
+    // declarations, consent) and every declaration flag acknowledged by the approver in this decision.
     const payload = effectivePayload(app);
     const readiness = computeReadiness(payload, uploadedSlots(app.documents));
     if (!readiness.canSubmit) {
@@ -451,6 +460,24 @@ export class ApplicationsService {
         errors: Object.fromEntries(readiness.missing.map((m) => [m.key, m.detail])),
       });
     }
+    const flags = Array.from(new Set([...(app.riskFlags ?? []), ...deriveRiskFlags(payload)]));
+    if (flags.length && !body.acknowledgeFlags) {
+      throw new UnprocessableEntityException({
+        message: `Approval blocked: acknowledge the ${flags.length} declaration flag${flags.length === 1 ? '' : 's'} before KYC can be verified (${flags.join('; ')}).`,
+        errors: { acknowledgeFlags: `Confirm you have reviewed: ${flags.join('; ')}` },
+        flags,
+      });
+    }
+    // the evidence the decision rests on: every non-rejected document at its current version, with its fingerprint
+    const evidenceDocs = await this.prisma.document.findMany({
+      where: { applicationId: id, status: { not: 'REJECTED' } },
+      orderBy: { createdAt: 'asc' },
+      select: { ref: true, title: true, requirementKey: true, currentVersionNo: true, versions: { select: { versionNo: true, fileName: true, sha256: true } } },
+    });
+    const evidence = evidenceDocs.map((d) => {
+      const v = d.versions.find((x) => x.versionNo === d.currentVersionNo) ?? d.versions[d.versions.length - 1];
+      return { ref: d.ref, title: d.title, requirementKey: d.requirementKey, versionNo: v?.versionNo ?? d.currentVersionNo, fileName: v?.fileName ?? null, sha256: v?.sha256 ?? null };
+    });
     if (body.relationshipManagerId) {
       const rm = await this.prisma.user.findFirst({
         where: { id: body.relationshipManagerId, status: 'ACTIVE', memberships: { some: { organisation: { type: 'ASSET_MANAGER' } } } },
@@ -582,7 +609,7 @@ export class ApplicationsService {
               authorId: ctx.userId,
               authorName: ctx.name,
               kind: 'DECISION',
-              body: `Approved. Investor ${investor.ref} created (risk rating ${body.riskRating.toLowerCase()}).${body.note ? ` ${body.note}` : ''}`,
+              body: `Approved. Investor ${investor.ref} created (risk rating ${body.riskRating.toLowerCase()}). KYC verified on ${evidence.length} evidence document${evidence.length === 1 ? '' : 's'} (${evidence.map((e) => `${e.ref} v${e.versionNo}`).join(', ')})${flags.length ? `; ${flags.length} declaration flag${flags.length === 1 ? '' : 's'} acknowledged` : ''}.${body.note ? ` ${body.note}` : ''}`,
             },
           });
 
@@ -595,7 +622,7 @@ export class ApplicationsService {
               action: 'APPLICATION_APPROVED',
               before: snapshot(app),
               after: { ...snapshot(after), investorId: investor.id, investorRef: investor.ref, accountId: account.id, riskRating: body.riskRating },
-              metadata: { reference: app.reference },
+              metadata: { reference: app.reference, evidence, acknowledgedFlags: flags, readinessScore: readiness.score },
             },
             tx,
           );

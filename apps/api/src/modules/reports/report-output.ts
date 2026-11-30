@@ -8,6 +8,22 @@ const csvCell = (v: unknown): string => {
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 };
 
+const formatCat = (iso: string): string => {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return (
+    d.toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: 'Africa/Harare',
+    }) + ' CAT'
+  );
+};
+
 /** UTF-8 CSV with BOM so Excel opens it correctly. Raw (unformatted) values. */
 export function toCsv(r: ReportResult): string {
   const lines = [r.columns.map((c) => csvCell(c.label)).join(',')];
@@ -59,7 +75,7 @@ tr.t td{font-weight:700;border-top:1.5px solid #0f1b2d;border-bottom:0}
 </style></head><body>
 <div class="brand">matanho</div>
 <h1>${esc(r.title)}</h1>
-<div class="meta">${esc(r.description)}<br>Generated ${esc(r.generatedAt.replace('T', ' ').slice(0, 16))} UTC · ${r.rows.length} row(s)</div>
+<div class="meta">${esc(r.description)}<br>Generated ${esc(formatCat(r.generatedAt))} · ${r.rows.length} row(s)</div>
 <table><thead><tr>${head}</tr></thead><tbody>${body}${foot}</tbody></table>
 <div class="foot">Confidential. Synthetic demonstration data. MVP valuation model: market value = quantity × price.</div>
 </body></html>`;

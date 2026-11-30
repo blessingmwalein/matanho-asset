@@ -24,7 +24,11 @@ export const HOLDINGS_TOLERANCE_PCT = new Prisma.Decimal('0.001'); // 0.10 %
 export const DAY_END_BASIS_NOTE =
   'Internal figures are taken from current holdings (MVP simplification): they are not a historical snapshot as at the statement date.';
 
-const OPEN_STATES: ReconStatus[] = ['NOT_STARTED', 'UNMATCHED', 'DIFFERENCE', 'PENDING_REVIEW'];
+/**
+ * Submissions a run evaluates. RESOLVED ones are included on purpose: a resolution closes a break only while the difference stays gone,
+ * so every run re-checks them and reopens an exception that is detected again (consolidation defect D4 / UAT REC-011, REC-012).
+ */
+const OPEN_STATES: ReconStatus[] = ['NOT_STARTED', 'UNMATCHED', 'DIFFERENCE', 'PENDING_REVIEW', 'RESOLVED'];
 
 export interface Diff {
   field: string;
@@ -92,6 +96,21 @@ export interface RunResult {
   pendingReview: number;
   internalOrphans: number;
   openExceptions: number;
+  /** Exceptions that were resolved earlier and detected again by this run (reopened). */
+  reopened: number;
+  /** A run is complete only when it found something to reconcile, every expected source arrived and no break is open. */
+  complete: boolean;
+  completeness: RunCompleteness;
+}
+
+export interface RunCompleteness {
+  complete: boolean;
+  itemCount: number;
+  expectedSources: number;
+  receivedSources: number;
+  /** Custodian accounts (linked to a portfolio) with no day-end package for the business date. */
+  missingSources: string[];
+  reasons: string[];
 }
 
 @Injectable()
@@ -136,7 +155,7 @@ export class ReconciliationEngine {
         include: { custodianAccount: { include: { custodianOrg: { select: { name: true } } } }, reconItem: { include: ITEM_WITH_EX } },
         orderBy: [{ statementDate: 'asc' }, { createdAt: 'asc' }],
       }),
-      this.prisma.custodianAccount.findMany({ where: { portfolioId: { not: null } }, select: { portfolioId: true } }),
+      this.prisma.custodianAccount.findMany({ where: { portfolioId: { not: null } }, select: { id: true, portfolioId: true, accountNumber: true } }),
     ]);
 
     const coveredIds = new Set(covered.map((c) => c.portfolioId as string));
@@ -312,6 +331,7 @@ export class ReconciliationEngine {
     const orphansToDelete = [...new Set([...claimed.keys()].map((id) => txs.find((t) => t.id === id)?.reconItem).filter((i): i is NonNullable<Tx['reconItem']> => !!i && i.kind === 'INTERNAL_ORPHAN' && i.status !== 'RESOLVED').map((i) => i.id))];
 
     // ── persist (one transaction; in-place updates; audit per status change) ──
+    const reopenedTotal = { n: 0 };
     await this.prisma.$transaction(
       async (tx) => {
         for (const id of orphansToDelete) {
@@ -356,7 +376,7 @@ export class ReconciliationEngine {
             internalSnapshot: json(o.internalSnapshot),
             differences: json(o.diffs),
           };
-          await this.writeItem(tx, ctx, batch, { existing: e.reconItem, fields, outcome: o, submission: { kind: 'EXECUTION', id: e.id }, label: e.tradeReference });
+          await this.writeItem(tx, ctx, batch, { existing: e.reconItem, fields, outcome: o, submission: { kind: 'EXECUTION', id: e.id }, label: e.tradeReference, reopened: reopenedTotal });
         }
 
         for (const d of dayEnds) {
@@ -392,7 +412,7 @@ export class ReconciliationEngine {
             internalSnapshot: json(o.internalSnapshot),
             differences: json(o.diffs),
           };
-          await this.writeItem(tx, ctx, batch, { existing: d.reconItem, fields, outcome: o, submission: { kind: 'DAY_END', id: d.id }, label: `Day-end ${toISODate(d.statementDate)}` });
+          await this.writeItem(tx, ctx, batch, { existing: d.reconItem, fields, outcome: o, submission: { kind: 'DAY_END', id: d.id }, label: `Day-end ${toISODate(d.statementDate)}`, reopened: reopenedTotal });
         }
 
         for (const t of orphans) {
@@ -435,17 +455,41 @@ export class ReconciliationEngine {
     );
 
     // ── batch summary + audit ─────────────────────────────────────────────────
-    const [grouped, openExceptions] = await Promise.all([
+    const accountIds = covered.map((c) => c.id);
+    const [grouped, openExceptions, dayEndsForDate, unreconciled] = await Promise.all([
       this.prisma.reconciliationItem.groupBy({ by: ['status'], where: { batchId: batch.id }, _count: { _all: true } }),
       this.prisma.reconciliationException.count({ where: { status: 'OPEN', item: { batchId: batch.id } } }),
+      accountIds.length
+        ? this.prisma.custodianDayEndSubmission.findMany({ where: { isCurrent: true, statementDate: businessDate, custodianAccountId: { in: accountIds } }, select: { custodianAccountId: true } })
+        : Promise.resolve([]),
+      this.prisma.custodianExecution.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
     ]);
     const counts = Object.fromEntries(grouped.map((g) => [g.status, g._count._all])) as Record<string, number>;
     const outstanding = (counts.UNMATCHED ?? 0) + (counts.DIFFERENCE ?? 0) + (counts.PENDING_REVIEW ?? 0);
+    const itemCount = Object.values(counts).reduce((a, n) => a + n, 0);
+
+    // A run is complete only when (1) it reconciled something, (2) every expected source arrived (one day-end package per custodian account
+    // linked to a portfolio, dated the business date) and (3) nothing is outstanding. An empty or partial run is never "completed".
+    const received = new Set(dayEndsForDate.map((x) => x.custodianAccountId));
+    const missingSources = covered.filter((c) => !received.has(c.id)).map((c) => c.accountNumber);
+    const reasons: string[] = [];
+    if (itemCount === 0) reasons.push('The run found nothing to reconcile: no custodian records were available.');
+    if (missingSources.length) reasons.push(`No day-end package for ${businessDay} from ${missingSources.length} custodian account${missingSources.length === 1 ? '' : 's'} (${missingSources.join(', ')}).`);
+    if (unreconciled > 0) reasons.push(`${unreconciled} custodian execution${unreconciled === 1 ? ' has' : 's have'} not been reconciled.`);
+    if (outstanding > 0 || openExceptions > 0) reasons.push(`${openExceptions} open break${openExceptions === 1 ? '' : 's'} on ${outstanding} item${outstanding === 1 ? '' : 's'}.`);
+    const completeness: RunCompleteness = {
+      complete: reasons.length === 0,
+      itemCount,
+      expectedSources: covered.length,
+      receivedSources: covered.length - missingSources.length,
+      missingSources,
+      reasons,
+    };
     const prevRuns = Number((batch.summary as { runs?: number } | null)?.runs ?? 0);
-    const summary = { counts, openExceptions, runs: prevRuns + 1, lastRunAt: new Date().toISOString() };
+    const summary = { counts, openExceptions, runs: prevRuns + 1, lastRunAt: new Date().toISOString(), completeness, reopened: reopenedTotal.n };
     await this.prisma.reconciliationBatch.update({
       where: { id: batch.id },
-      data: { summary: summary as Prisma.InputJsonValue, status: outstanding === 0 ? 'COMPLETED' : 'OPEN', completedAt: outstanding === 0 ? new Date() : null },
+      data: { summary: summary as unknown as Prisma.InputJsonValue, status: completeness.complete ? 'COMPLETED' : 'OPEN', completedAt: completeness.complete ? new Date() : null },
     });
 
     const all = [...outcomes.values(), ...deOutcomes.values()];
@@ -458,6 +502,9 @@ export class ReconciliationEngine {
       pendingReview: all.filter((o) => o.status === 'PENDING_REVIEW').length,
       internalOrphans: orphans.length,
       openExceptions,
+      reopened: reopenedTotal.n,
+      complete: completeness.complete,
+      completeness,
     };
     await this.audit.record({
       ctx,
@@ -527,18 +574,21 @@ export class ReconciliationEngine {
     };
   }
 
-  /** Upsert one item and synchronise its exceptions. Resolved exceptions are never re-opened or duplicated. */
+  /**
+   * Upsert one item and synchronise its exceptions. An exception that was resolved and is detected again is REOPENED (never duplicated): the
+   * resolution is cleared from the exception, kept in the audit trail, and `reopenCount` / `reopenedAt` record it. A pending proposal whose figures
+   * changed is withdrawn so the checker never confirms a resolution against numbers that no longer apply.
+   */
   private async writeItem(
     db: Prisma.TransactionClient,
     ctx: RequestContext,
     batch: { id: string; ref: string },
-    a: { existing: ItemWithEx | null; fields: ItemFields; outcome: Outcome; submission: { kind: 'EXECUTION' | 'DAY_END'; id: string }; label: string },
+    a: { existing: ItemWithEx | null; fields: ItemFields; outcome: Outcome; submission: { kind: 'EXECUTION' | 'DAY_END'; id: string }; label: string; reopened: { n: number } },
   ) {
     const { existing, fields, outcome } = a;
     const byType = new Map((existing?.exceptions ?? []).map((x) => [x.type, x]));
     const detectedTypes = new Set(outcome.detected.map((x) => x.type));
-    const allResolved = outcome.detected.length > 0 && outcome.detected.every((x) => byType.get(x.type)?.status === 'RESOLVED');
-    const status: ReconStatus = outcome.status === 'MATCHED' ? 'MATCHED' : allResolved ? 'RESOLVED' : outcome.status;
+    const status: ReconStatus = outcome.status;
 
     const data = {
       kind: fields.kind,
@@ -573,10 +623,48 @@ export class ReconciliationEngine {
         data: toCreate.map((x) => ({ itemId, type: x.type, description: x.description, expected: x.expected ?? null, actual: x.actual ?? null })),
       });
     }
+    const reopenedNow: Array<{ id: string; type: string; resolvedBy: string | null; resolutionNote: string | null }> = [];
     for (const x of outcome.detected) {
       const ex = byType.get(x.type);
-      if (ex && ex.status === 'OPEN') {
-        await db.reconciliationException.update({ where: { id: ex.id }, data: { description: x.description, expected: x.expected ?? null, actual: x.actual ?? null } });
+      if (!ex) continue;
+      if (ex.status === 'OPEN') {
+        const figuresChanged = (ex.expected ?? null) !== (x.expected ?? null) || (ex.actual ?? null) !== (x.actual ?? null);
+        await db.reconciliationException.update({
+          where: { id: ex.id },
+          data: {
+            description: x.description,
+            expected: x.expected ?? null,
+            actual: x.actual ?? null,
+            ...(ex.proposedAt && figuresChanged
+              ? { proposedCode: null, proposedNote: null, proposedEvidenceRef: null, proposedById: null, proposedByName: null, proposedAt: null }
+              : {}),
+          },
+        });
+      } else {
+        // resolved earlier, detected again: reopen
+        reopenedNow.push({ id: ex.id, type: ex.type, resolvedBy: ex.resolvedByName, resolutionNote: ex.resolutionNote });
+        await db.reconciliationException.update({
+          where: { id: ex.id },
+          data: {
+            status: 'OPEN',
+            description: x.description,
+            expected: x.expected ?? null,
+            actual: x.actual ?? null,
+            resolutionNote: null,
+            resolutionCode: null,
+            resolvedById: null,
+            resolvedByName: null,
+            resolvedAt: null,
+            proposedCode: null,
+            proposedNote: null,
+            proposedEvidenceRef: null,
+            proposedById: null,
+            proposedByName: null,
+            proposedAt: null,
+            reopenedAt: new Date(),
+            reopenCount: { increment: 1 },
+          },
+        });
       }
     }
     const cleared = (existing?.exceptions ?? []).filter((x) => x.status === 'OPEN' && !detectedTypes.has(x.type)).map((x) => x.id);
@@ -585,6 +673,22 @@ export class ReconciliationEngine {
         where: { id: { in: cleared } },
         data: { status: 'RESOLVED', resolutionNote: 'Cleared automatically: the difference is no longer present after re-running reconciliation.', resolvedByName: 'System (re-run)', resolvedAt: new Date() },
       });
+    }
+
+    if (reopenedNow.length) {
+      a.reopened.n += reopenedNow.length;
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'ReconciliationItem',
+          entityId: itemId,
+          action: 'RECON_EXCEPTION_REOPENED',
+          before: { itemStatus: existing?.status ?? null, exceptions: reopenedNow.map((r) => ({ id: r.id, type: r.type, status: 'RESOLVED', resolvedBy: r.resolvedBy, resolutionNote: r.resolutionNote })) },
+          after: { itemStatus: status, exceptions: reopenedNow.map((r) => ({ id: r.id, type: r.type, status: 'OPEN' })) },
+          metadata: { actorName: ctx.name, batchRef: batch.ref, label: a.label, reason: 'A later reconciliation run detected the difference again, so the resolution no longer holds.' },
+        },
+        db,
+      );
     }
 
     // keep the submission's reconciliation status in step with its item (source values untouched)

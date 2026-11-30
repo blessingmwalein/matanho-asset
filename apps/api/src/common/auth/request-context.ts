@@ -1,5 +1,5 @@
 import { createParamDecorator, ExecutionContext } from '@nestjs/common';
-import type { OrgType, RoleKey } from '@nexus/shared';
+import type { OrgType } from '@nexus/shared';
 
 /**
  * Built by AccessGuard on every authenticated request from the DB (not from the JWT),
@@ -13,12 +13,15 @@ import type { OrgType, RoleKey } from '@nexus/shared';
  */
 export interface RequestContext {
   userId: string;
+  /** Revocable auth session row (Session.id) that the bearer token was minted for. */
+  sessionId?: string;
   email: string;
   name: string;
   orgId: string;
   orgType: OrgType;
   orgName: string;
-  roleKey: RoleKey | string;
+  /** Role.key from the database: a system key (`RoleKey`) or the key of a custom role, so never narrow it to the union. */
+  roleKey: string;
   roleName: string;
   permissions: string[];
   investorId?: string;

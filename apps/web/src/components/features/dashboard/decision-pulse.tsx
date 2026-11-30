@@ -65,7 +65,8 @@ export function DecisionPulse({ data, currency, onAllWork }: { data: InsightsDas
                     <span className="mt-0.5 block truncate text-[13px] text-[#6d7a8f]">{it.detail}</span>
                   </span>
                   <span className="shrink-0 text-right">
-                    <span className="num block text-[14px] font-extrabold">{it.metric}</span>
+                    {/* the API pre-formats `metric` in US$ whenever amount > 0; render those from the raw amount so the display currency applies */}
+                    <span className="num block text-[14px] font-extrabold">{Number(it.amount) > 0 ? formatCompactMoney(it.amount, currency) : it.metric}</span>
                     <span className={cn('block text-[11.5px] font-bold', SEV_TEXT[it.severity])}>{it.severity}</span>
                   </span>
                 </Link>

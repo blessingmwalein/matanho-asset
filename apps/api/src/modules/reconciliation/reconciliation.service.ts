@@ -1,6 +1,15 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { RECON_STATUS_LABELS, RECON_STATUS_TONES, type ListQuery, type ReconItemKind, type ReconStatus } from '@nexus/shared';
+import {
+  RECON_CHECKER_EXCEPTION_TYPES,
+  RECON_RESOLUTION_LABELS,
+  RECON_STATUS_LABELS,
+  RECON_STATUS_TONES,
+  type ListQuery,
+  type ReconItemKind,
+  type ReconResolutionCode,
+  type ReconStatus,
+} from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, dateOnly, marketValue, toISODate } from '../../common/decimal';
@@ -110,6 +119,9 @@ const TIMELINE_TITLES: Record<string, { title: string; tone: 'neutral' | 'info' 
   CUSTODIAN_DAY_END_SUBMITTED: { title: 'Day-end package submitted by the custodian', tone: 'info' },
   CUSTODIAN_DAY_END_CORRECTED: { title: 'Custodian submitted a corrected day-end package', tone: 'warning' },
   RECON_EXCEPTION_RESOLVED: { title: 'Exception resolved', tone: 'success' },
+  RECON_RESOLUTION_PROPOSED: { title: 'Resolution proposed, waiting for an independent checker', tone: 'info' },
+  RECON_RESOLUTION_REJECTED: { title: 'Proposed resolution rejected', tone: 'warning' },
+  RECON_EXCEPTION_REOPENED: { title: 'Exception reopened: detected again by a later run', tone: 'danger' },
   RECON_NOTE_ADDED: { title: 'Note added', tone: 'neutral' },
   RECON_ORPHAN_CLEARED: { title: 'Internal-only item cleared', tone: 'neutral' },
   RECON_COUNTERPARTY_QUERIED: { title: 'Query sent to the counterparty', tone: 'info' },
@@ -125,7 +137,7 @@ export class ReconciliationService {
 
   // ── summary ─────────────────────────────────────────────────────────────────
   async summary() {
-    const [grouped, openExceptions, notStartedEx, notStartedDe, lastRunEvent, needsAction, waitingSource] = await Promise.all([
+    const [grouped, openExceptions, notStartedEx, notStartedDe, lastRunEvent, needsAction, waitingSource, coveredAccounts, latestBatch, pendingProposals] = await Promise.all([
       this.prisma.reconciliationItem.groupBy({ by: ['status'], where: LIVE_ITEM, _count: { _all: true } }),
       this.prisma.reconciliationException.count({ where: { status: 'OPEN', item: LIVE_ITEM } }),
       this.prisma.custodianExecution.count({ where: { isCurrent: true, reconStatus: 'NOT_STARTED' } }),
@@ -133,7 +145,38 @@ export class ReconciliationService {
       this.prisma.auditEvent.findFirst({ where: { action: 'RECONCILIATION_RUN' }, orderBy: { createdAt: 'desc' } }),
       this.prisma.reconciliationItem.count({ where: { AND: [LIVE_ITEM, bucketWhere('action')] } }),
       this.prisma.reconciliationItem.count({ where: { AND: [LIVE_ITEM, bucketWhere('waiting')] } }),
+      this.prisma.custodianAccount.findMany({ where: { portfolioId: { not: null } }, select: { id: true, accountNumber: true } }),
+      this.prisma.reconciliationBatch.findFirst({ orderBy: { businessDate: 'desc' }, select: { id: true, ref: true, businessDate: true, status: true, _count: { select: { items: true } } } }),
+      this.prisma.reconciliationException.count({ where: { status: 'OPEN', proposedAt: { not: null }, item: LIVE_ITEM } }),
     ]);
+
+    // ── close readiness: Ready only when a run exists, it reconciled something, every expected source arrived and no break is open ──
+    const reasons: string[] = [];
+    let missingSources: string[] = [];
+    if (!latestBatch) reasons.push('No reconciliation run exists yet.');
+    else {
+      if (latestBatch._count.items === 0) reasons.push(`The latest run (${latestBatch.ref}) found nothing to reconcile.`);
+      if (coveredAccounts.length) {
+        const got = await this.prisma.custodianDayEndSubmission.findMany({
+          where: { isCurrent: true, statementDate: latestBatch.businessDate, custodianAccountId: { in: coveredAccounts.map((c) => c.id) } },
+          select: { custodianAccountId: true },
+        });
+        const have = new Set(got.map((g) => g.custodianAccountId));
+        missingSources = coveredAccounts.filter((c) => !have.has(c.id)).map((c) => c.accountNumber);
+        if (missingSources.length) reasons.push(`No day-end package for ${toISODate(latestBatch.businessDate)} from ${missingSources.length} custodian account${missingSources.length === 1 ? '' : 's'} (${missingSources.join(', ')}).`);
+      }
+    }
+    if (notStartedEx + notStartedDe > 0) reasons.push(`${notStartedEx + notStartedDe} custodian submission${notStartedEx + notStartedDe === 1 ? ' has' : 's have'} not been reconciled yet.`);
+    if (waitingSource > 0) reasons.push(`${waitingSource} internal trade${waitingSource === 1 ? ' has' : 's have'} no custodian record yet.`);
+    if (needsAction > 0) reasons.push(`${needsAction} open break${needsAction === 1 ? '' : 's'} need a decision.`);
+    if (pendingProposals > 0) reasons.push(`${pendingProposals} proposed resolution${pendingProposals === 1 ? ' waits' : 's wait'} for an independent checker.`);
+    const closeReadiness = {
+      ready: reasons.length === 0,
+      reasons,
+      batch: latestBatch ? { ref: latestBatch.ref, businessDate: toISODate(latestBatch.businessDate), status: latestBatch.status, items: latestBatch._count.items } : null,
+      expectedSources: coveredAccounts.length,
+      missingSources,
+    };
     const counts: Record<ReconStatus, number> = { NOT_STARTED: notStartedEx + notStartedDe, MATCHED: 0, UNMATCHED: 0, DIFFERENCE: 0, PENDING_REVIEW: 0, RESOLVED: 0 };
     for (const g of grouped) counts[g.status as ReconStatus] = g._count._all;
 
@@ -157,6 +200,9 @@ export class ReconciliationService {
       /** internal trades still waiting for the counterparty's record */
       waitingSource,
       unreconciledSubmissions: { executions: notStartedEx, dayEnds: notStartedDe, total: notStartedEx + notStartedDe },
+      /** resolutions proposed by a maker and waiting for an independent checker */
+      pendingConfirmation: pendingProposals,
+      closeReadiness,
       lastRun,
     };
   }
@@ -288,6 +334,10 @@ export class ReconciliationService {
       } else if (ev.action === 'RECON_EXCEPTION_RESOLVED') {
         const ex = (after.exception ?? {}) as Record<string, unknown>;
         body = [ex.type, ex.resolutionNote].filter(Boolean).join(': ');
+      } else if (ev.action === 'RECON_RESOLUTION_PROPOSED') {
+        const ex = (after.exception ?? {}) as Record<string, unknown>;
+        const code = typeof ex.proposedCode === 'string' ? (RECON_RESOLUTION_LABELS[ex.proposedCode as ReconResolutionCode] ?? ex.proposedCode) : null;
+        body = [ex.type, code, ex.proposedNote, ex.proposedEvidenceRef ? `evidence ${String(ex.proposedEvidenceRef)}` : null].filter(Boolean).join(': ');
       } else if (ev.action === 'RECON_NOTE_ADDED') {
         body = typeof meta.note === 'string' ? meta.note : undefined;
       } else if (typeof meta.reason === 'string') body = meta.reason;
@@ -322,6 +372,23 @@ export class ReconciliationService {
         resolvedById: x.resolvedById,
         resolvedByName: x.resolvedByName,
         resolvedAt: x.resolvedAt?.toISOString() ?? null,
+        resolutionCode: x.resolutionCode,
+        resolutionLabel: x.resolutionCode ? (RECON_RESOLUTION_LABELS[x.resolutionCode as ReconResolutionCode] ?? x.resolutionCode) : null,
+        /** cash and holdings breaks are closed only by propose (maker) then confirm (a different checker) */
+        requiresChecker: (RECON_CHECKER_EXCEPTION_TYPES as readonly string[]).includes(x.type),
+        proposal: x.proposedAt
+          ? {
+              code: x.proposedCode,
+              codeLabel: x.proposedCode ? (RECON_RESOLUTION_LABELS[x.proposedCode as ReconResolutionCode] ?? x.proposedCode) : null,
+              note: x.proposedNote,
+              evidenceRef: x.proposedEvidenceRef,
+              proposedById: x.proposedById,
+              proposedByName: x.proposedByName,
+              proposedAt: x.proposedAt.toISOString(),
+            }
+          : null,
+        reopenedAt: x.reopenedAt?.toISOString() ?? null,
+        reopenCount: x.reopenCount,
         createdAt: x.createdAt.toISOString(),
       })),
       openExceptions: item.exceptions.filter((x) => x.status === 'OPEN').length,
@@ -356,12 +423,25 @@ export class ReconciliationService {
     const ex = await this.prisma.reconciliationException.findUnique({ where: { id: exceptionId }, include: { item: true } });
     if (!ex) throw new NotFoundException('Exception not found');
     if (ex.status === 'RESOLVED') throw new ConflictException('This exception has already been resolved.');
+    if ((RECON_CHECKER_EXCEPTION_TYPES as readonly string[]).includes(ex.type)) {
+      throw new ConflictException('A cash or holdings break cannot be closed with a note alone. One person proposes the resolution (code, note and, where one exists, the posted evidence) and a different person with reconciliation.resolve confirms it.');
+    }
+    return this.closeException(ctx, ex, { note, code: null });
+  }
 
+  /** Close an exception (and its item when nothing else is open). Used by the single-step resolve and by the checker's confirmation. */
+  private async closeException(
+    ctx: RequestContext,
+    ex: Prisma.ReconciliationExceptionGetPayload<{ include: { item: true } }>,
+    r: { note: string; code: ReconResolutionCode | null; proposal?: { byName: string | null; byId: string | null; evidenceRef: string | null } },
+  ) {
+    const exceptionId = ex.id;
+    const note = r.note;
     return this.prisma.$transaction(async (tx) => {
       const resolvedAt = new Date();
       const updated = await tx.reconciliationException.update({
         where: { id: exceptionId },
-        data: { status: 'RESOLVED', resolutionNote: note, resolvedById: ctx.userId, resolvedByName: ctx.name, resolvedAt },
+        data: { status: 'RESOLVED', resolutionNote: note, resolutionCode: r.code, resolvedById: ctx.userId, resolvedByName: ctx.name, resolvedAt },
       });
       const open = await tx.reconciliationException.count({ where: { itemId: ex.itemId, status: 'OPEN' } });
       let itemStatus = ex.item.status;
@@ -378,8 +458,8 @@ export class ReconciliationService {
           entityId: ex.itemId,
           action: 'RECON_EXCEPTION_RESOLVED',
           before: { exception: { id: ex.id, type: ex.type, status: 'OPEN' }, itemStatus: ex.item.status },
-          after: { exception: { id: ex.id, type: ex.type, status: 'RESOLVED', resolutionNote: note }, itemStatus },
-          metadata: { actorName: ctx.name, openRemaining: open },
+          after: { exception: { id: ex.id, type: ex.type, status: 'RESOLVED', resolutionNote: note, resolutionCode: r.code }, itemStatus },
+          metadata: { actorName: ctx.name, openRemaining: open, ...(r.proposal ? { proposedBy: r.proposal.byName, proposedById: r.proposal.byId, evidenceRef: r.proposal.evidenceRef, independent: true } : {}) },
         },
         tx,
       );
@@ -389,6 +469,82 @@ export class ReconciliationService {
         itemResolved: open === 0,
         openRemaining: open,
       };
+    });
+  }
+
+  // ── maker-checker closure ───────────────────────────────────────────────────
+  /**
+   * Maker: propose how a break is resolved (a code, a note and the posted evidence reference when one exists). The exception stays OPEN and
+   * the item stays a break until a different person confirms. Cash and holdings breaks can only be closed this way.
+   */
+  async proposeResolution(ctx: RequestContext, exceptionId: string, input: { code: ReconResolutionCode; note: string; evidenceRef?: string }) {
+    const ex = await this.prisma.reconciliationException.findUnique({ where: { id: exceptionId }, include: { item: true } });
+    if (!ex) throw new NotFoundException('Exception not found');
+    if (ex.status === 'RESOLVED') throw new ConflictException('This exception has already been resolved.');
+    if (ex.proposedAt) throw new ConflictException(`A resolution was already proposed by ${ex.proposedByName ?? 'another user'} and is waiting for an independent checker. Reject it first to propose a different one.`);
+
+    return this.prisma.$transaction(async (tx) => {
+      const now = new Date();
+      const claimed = await tx.reconciliationException.updateMany({
+        where: { id: exceptionId, status: 'OPEN', proposedAt: null },
+        data: { proposedCode: input.code, proposedNote: input.note, proposedEvidenceRef: input.evidenceRef || null, proposedById: ctx.userId, proposedByName: ctx.name, proposedAt: now },
+      });
+      if (claimed.count === 0) throw new ConflictException('This exception changed while you were proposing a resolution. Refresh and try again.');
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'ReconciliationItem',
+          entityId: ex.itemId,
+          action: 'RECON_RESOLUTION_PROPOSED',
+          before: { exception: { id: ex.id, type: ex.type, status: 'OPEN' } },
+          after: { exception: { id: ex.id, type: ex.type, status: 'OPEN', proposedCode: input.code, proposedNote: input.note, proposedEvidenceRef: input.evidenceRef || null } },
+          metadata: { actorName: ctx.name, requiresChecker: (RECON_CHECKER_EXCEPTION_TYPES as readonly string[]).includes(ex.type) },
+        },
+        tx,
+      );
+      return { exceptionId, status: 'OPEN' as const, pendingConfirmation: true, proposedBy: ctx.name, proposedAt: now.toISOString() };
+    });
+  }
+
+  /** Checker: a different user with reconciliation.resolve confirms the proposal, which closes the exception (and the item when nothing else is open). */
+  async confirmResolution(ctx: RequestContext, exceptionId: string, checkerNote?: string) {
+    const ex = await this.prisma.reconciliationException.findUnique({ where: { id: exceptionId }, include: { item: true } });
+    if (!ex) throw new NotFoundException('Exception not found');
+    if (ex.status === 'RESOLVED') throw new ConflictException('This exception has already been resolved.');
+    if (!ex.proposedAt || !ex.proposedCode || !ex.proposedNote) throw new ConflictException('There is no proposed resolution to confirm. A maker must propose one first.');
+    if (ex.proposedById === ctx.userId) {
+      throw new ForbiddenException('Independent confirmation required: you proposed this resolution, so a different person must confirm it.');
+    }
+    const label = RECON_RESOLUTION_LABELS[ex.proposedCode as ReconResolutionCode] ?? ex.proposedCode;
+    const note = `${label}: ${ex.proposedNote}${ex.proposedEvidenceRef ? ` (evidence: ${ex.proposedEvidenceRef})` : ''}${checkerNote ? ` Checker: ${checkerNote}` : ''}`;
+    return this.closeException(ctx, ex, { note, code: ex.proposedCode as ReconResolutionCode, proposal: { byName: ex.proposedByName, byId: ex.proposedById, evidenceRef: ex.proposedEvidenceRef } });
+  }
+
+  /** Checker (or the proposer) withdraws a proposal with a reason; the exception stays open and a new proposal can be made. */
+  async rejectResolution(ctx: RequestContext, exceptionId: string, reason: string) {
+    const ex = await this.prisma.reconciliationException.findUnique({ where: { id: exceptionId } });
+    if (!ex) throw new NotFoundException('Exception not found');
+    if (ex.status === 'RESOLVED') throw new ConflictException('This exception has already been resolved.');
+    if (!ex.proposedAt) throw new ConflictException('There is no proposed resolution to reject.');
+    return this.prisma.$transaction(async (tx) => {
+      const cleared = await tx.reconciliationException.updateMany({
+        where: { id: exceptionId, status: 'OPEN', proposedAt: { not: null } },
+        data: { proposedCode: null, proposedNote: null, proposedEvidenceRef: null, proposedById: null, proposedByName: null, proposedAt: null },
+      });
+      if (cleared.count === 0) throw new ConflictException('The proposal was already confirmed or withdrawn.');
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'ReconciliationItem',
+          entityId: ex.itemId,
+          action: 'RECON_RESOLUTION_REJECTED',
+          before: { exception: { id: ex.id, type: ex.type, proposedCode: ex.proposedCode, proposedNote: ex.proposedNote, proposedBy: ex.proposedByName } },
+          after: { exception: { id: ex.id, type: ex.type, status: 'OPEN' } },
+          metadata: { actorName: ctx.name, reason },
+        },
+        tx,
+      );
+      return { exceptionId, status: 'OPEN' as const, pendingConfirmation: false };
     });
   }
 

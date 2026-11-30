@@ -6,8 +6,10 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { env } from './common/config/env';
+import { enforceProductionGuard } from './common/config/production-guard';
 
 async function bootstrap() {
+  enforceProductionGuard(); // logs the warnings; exits only when STRICT_PRODUCTION=true
   const app = await NestFactory.create<NestExpressApplication>(AppModule);
 
   // Behind Render's load balancer + the Next.js proxy: trust X-Forwarded-For for req.ip / throttling.

@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { z } from 'zod';
-import { executionCorrectionSchema, executionSchema, type ListQuery, type ReconStatus } from '@nexus/shared';
+import { executionCorrectionSchema, executionSchema, isCalendarDate, isCalendarDateTime, type ListQuery, type ReconStatus } from '@nexus/shared';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { dateOnly, toISODate } from '../../common/decimal';
@@ -189,7 +189,7 @@ export class CustodianService {
     });
     if (!acct) throw new NotFoundException('Account not found');
     if (acct.custodianOrgId !== ctx.orgId) {
-      await this.audit.record({
+      await this.audit.recordBestEffort({
         ctx,
         entityType: 'CustodianAccount',
         entityId: acct.id,
@@ -205,7 +205,8 @@ export class CustodianService {
   async submitExecution(ctx: RequestContext, body: ExecutionBody) {
     const acct = await this.ownAccount(ctx, body.custodianAccountId, 'submit execution');
     const executedAt = parseInstant(body.executedAt);
-    if (!executedAt) validationError({ executedAt: 'Enter a valid execution date and time' });
+    if (!executedAt || !isCalendarDateTime(body.executedAt)) validationError({ executedAt: 'Enter a valid execution date and time' });
+    if (!isCalendarDate(body.settlementDate)) validationError({ settlementDate: 'This date does not exist in the calendar' });
     if (body.settlementDate < toISODate(executedAt)) validationError({ settlementDate: 'Settlement date cannot be before the execution date' });
 
     const existing = await this.prisma.custodianExecution.findFirst({
@@ -295,7 +296,8 @@ export class CustodianService {
     if (body.tradeReference !== original.tradeReference) validationError({ tradeReference: 'A correction must keep the original trade reference' });
 
     const executedAt = parseInstant(body.executedAt);
-    if (!executedAt) validationError({ executedAt: 'Enter a valid execution date and time' });
+    if (!executedAt || !isCalendarDateTime(body.executedAt)) validationError({ executedAt: 'Enter a valid execution date and time' });
+    if (!isCalendarDate(body.settlementDate)) validationError({ settlementDate: 'This date does not exist in the calendar' });
     if (body.settlementDate < toISODate(executedAt)) validationError({ settlementDate: 'Settlement date cannot be before the execution date' });
 
     const security = await this.prisma.security.findUnique({ where: { ticker: body.ticker }, select: { id: true } });
@@ -382,7 +384,7 @@ export class CustodianService {
   async submitDayEnd(ctx: RequestContext, body: DayEndBody, file?: IncomingFile) {
     const acct = await this.ownAccount(ctx, body.custodianAccountId, 'submit day-end');
     const statementDate = dateOnly(body.statementDate);
-    if (Number.isNaN(statementDate.getTime())) validationError({ statementDate: 'Use a valid date' });
+    if (Number.isNaN(statementDate.getTime()) || !isCalendarDate(body.statementDate)) validationError({ statementDate: 'Use a valid date' });
     if (file && (file.mimetype === 'text/html' || /\.html?$/i.test(file.originalname))) {
       validationError({ file: 'HTML files are not accepted. Upload CSV, Excel, PDF or text.' });
     }

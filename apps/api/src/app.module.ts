@@ -11,6 +11,7 @@ import { StorageModule } from './common/storage/storage.service';
 import { AdminModule } from './modules/admin/admin.module';
 import { ApplicationsModule } from './modules/applications/applications.module';
 import { AuthModule } from './modules/auth/auth.module';
+import { CashModule } from './modules/cash/cash.module';
 import { CompaniesModule } from './modules/companies/companies.module';
 import { CustodianModule } from './modules/custodian/custodian.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
@@ -23,6 +24,7 @@ import { LimitsModule } from './modules/limits/limits.module';
 import { LiquidityModule } from './modules/liquidity/liquidity.module';
 import { MarketDataModule } from './modules/market-data/market-data.module';
 import { NotificationsModule } from './modules/notifications/notifications.service';
+import { NavModule } from './modules/nav/nav.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { OperationsModule } from './modules/operations/operations.module';
 import { CasesModule } from './modules/cases/cases.module';
@@ -65,8 +67,10 @@ import { SchedulesModule } from './modules/schedules/schedules.module';
     PortfoliosModule,
     PrivateMarketsModule,
     OrdersModule,
+    CashModule,
     OperationsModule,
     CasesModule,
+    NavModule,
     DashboardModule,
     InvestorPortalModule,
     CustodianModule,

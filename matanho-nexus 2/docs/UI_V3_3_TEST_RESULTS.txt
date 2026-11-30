@@ -1,0 +1,15 @@
+✔ PM daily navigation is bounded and secondary tools remain discoverable (4.505723ms)
+✔ permission filter applies to primary and secondary links (0.998769ms)
+✔ multi-role preferred workspace never expands primary navigation to union of all roles (0.460362ms)
+✔ unknown saved role does not grant access (0.418303ms)
+✔ all role policies keep a maximum of six primary destinations (0.27231ms)
+✔ no meaningful literal pixel text sizes below 12 remain in production styles and markup (2.943298ms)
+✔ record views bind module-local handlers to shared panel (1.727874ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 254.286006

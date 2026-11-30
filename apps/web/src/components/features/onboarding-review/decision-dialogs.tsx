@@ -41,6 +41,8 @@ export function ReasonDialog({
   successMessage,
   bodyKey,
   withStep,
+  defaultText,
+  defaultStep,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -57,6 +59,10 @@ export function ReasonDialog({
   bodyKey: 'message' | 'reason';
   /** request-info only: let the reviewer point the applicant at a wizard step */
   withStep?: boolean;
+  /** text the dialog opens with (e.g. a request prefilled for one evidence item) */
+  defaultText?: string;
+  /** wizard step (0-based index into ONBOARDING_STEPS) preselected when the dialog opens */
+  defaultStep?: number;
 }) {
   const qc = useQueryClient();
   const key = useIdempotencyKey();
@@ -65,11 +71,11 @@ export function ReasonDialog({
   const [touched, setTouched] = React.useState(false);
   React.useEffect(() => {
     if (open) {
-      setText('');
-      setStep('none');
+      setText(defaultText ?? '');
+      setStep(defaultStep !== undefined ? String(defaultStep) : 'none');
       setTouched(false);
     }
-  }, [open]);
+  }, [open, defaultText, defaultStep]);
 
   const tooShort = text.trim().length < minLength;
   const mutation = useMutation({
@@ -148,6 +154,7 @@ export function ApproveDialog({
   applicationId,
   legalName,
   readiness,
+  riskFlags = [],
   onApproved,
 }: {
   open: boolean;
@@ -155,6 +162,8 @@ export function ApproveDialog({
   applicationId: string;
   legalName: string;
   readiness: ReadinessResult;
+  /** Flags derived from the applicant's declarations (PEP, sanctions, FATCA…); the approver must acknowledge them. */
+  riskFlags?: string[];
   onApproved?: (investor: { id: string; ref: string }) => void;
 }) {
   const qc = useQueryClient();
@@ -162,11 +171,14 @@ export function ApproveDialog({
   const [risk, setRisk] = React.useState<RiskRating>('MEDIUM');
   const [rm, setRm] = React.useState<string>('none');
   const [note, setNote] = React.useState('');
+  const [acknowledged, setAcknowledged] = React.useState(false);
+  const hasFlags = riskFlags.length > 0;
   React.useEffect(() => {
     if (open) {
       setRisk('MEDIUM');
       setRm('none');
       setNote('');
+      setAcknowledged(false);
     }
   }, [open]);
 
@@ -177,7 +189,7 @@ export function ApproveDialog({
       api<{ alreadyApproved: boolean; investor: { id: string; ref: string; legalName: string } }>(`/applications/${applicationId}/approve`, {
         method: 'POST',
         idempotencyKey: key.get(),
-        body: { riskRating: risk, ...(rm !== 'none' ? { relationshipManagerId: rm } : {}), ...(note.trim() ? { note: note.trim() } : {}) },
+        body: { riskRating: risk, acknowledgeFlags: hasFlags && acknowledged, ...(rm !== 'none' ? { relationshipManagerId: rm } : {}), ...(note.trim() ? { note: note.trim() } : {}) },
       }),
     onSuccess: (res) => {
       toast.success(res.alreadyApproved ? `Already approved: ${res.investor.ref}` : `Approved. Investor ${res.investor.ref} created.`);
@@ -241,6 +253,15 @@ export function ApproveDialog({
               </Select>
             </div>
           </div>
+          {hasFlags && (
+            <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-[#e0c397] bg-[#fffaf0] p-3 text-[12.5px]">
+              <input type="checkbox" className="mt-0.5 size-4 shrink-0 accent-[#245cff]" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+              <span>
+                <span className="font-semibold">I have reviewed every flag on this application and accept responsibility for the decision.</span>
+                <span className="mt-1 block text-[11.5px] text-muted-foreground">Flags: {riskFlags.join(', ')}. The flags and the evidence list are recorded in the audit trail with this approval.</span>
+              </span>
+            </label>
+          )}
           <div className="grid gap-1.5">
             <Label htmlFor="approve-note">Decision note <span className="text-[10.5px] font-normal text-ink-3">optional</span></Label>
             <Textarea id="approve-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Basis for approval, conditions or monitoring requirements." />
@@ -250,7 +271,7 @@ export function ApproveDialog({
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" variant="primary" loading={mutation.isPending} disabled={!readiness.canSubmit} onClick={() => mutation.mutate()}>
+          <Button type="button" variant="primary" loading={mutation.isPending} disabled={!readiness.canSubmit || (hasFlags && !acknowledged)} onClick={() => mutation.mutate()}>
             Approve and create investor
           </Button>
         </DialogFooter>

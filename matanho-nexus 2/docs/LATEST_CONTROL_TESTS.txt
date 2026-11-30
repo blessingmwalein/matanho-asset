@@ -1,0 +1,41 @@
+test_bad_side (test_financial_controls_stdlib.FinancialControls.test_bad_side) ... ok
+test_balanced (test_financial_controls_stdlib.FinancialControls.test_balanced) ... ok
+test_currency_break (test_financial_controls_stdlib.FinancialControls.test_currency_break) ... ok
+test_decimal_sum (test_financial_controls_stdlib.FinancialControls.test_decimal_sum) ... ok
+test_duplicate_lines (test_financial_controls_stdlib.FinancialControls.test_duplicate_lines) ... ok
+test_exact_match (test_financial_controls_stdlib.FinancialControls.test_exact_match) ... ok
+test_fx_rounding_break (test_financial_controls_stdlib.FinancialControls.test_fx_rounding_break) ... ok
+test_half_up (test_financial_controls_stdlib.FinancialControls.test_half_up) ... ok
+test_missing_fee_not_zero (test_financial_controls_stdlib.FinancialControls.test_missing_fee_not_zero) ... ok
+test_negative_fee (test_financial_controls_stdlib.FinancialControls.test_negative_fee) ... ok
+test_negative_fx (test_financial_controls_stdlib.FinancialControls.test_negative_fx) ... ok
+test_nonfinite (test_financial_controls_stdlib.FinancialControls.test_nonfinite) ... ok
+test_quantity_break (test_financial_controls_stdlib.FinancialControls.test_quantity_break) ... ok
+test_reference_break (test_financial_controls_stdlib.FinancialControls.test_reference_break) ... ok
+test_report_long_period (test_financial_controls_stdlib.FinancialControls.test_report_long_period) ... ok
+test_report_placeholder_blocked (test_financial_controls_stdlib.FinancialControls.test_report_placeholder_blocked) ... ok
+test_report_verified_complete (test_financial_controls_stdlib.FinancialControls.test_report_verified_complete) ... ok
+test_settlement_before_trade (test_financial_controls_stdlib.FinancialControls.test_settlement_before_trade) ... ok
+test_small_fee_break (test_financial_controls_stdlib.FinancialControls.test_small_fee_break) ... ok
+test_subcent_rejected (test_financial_controls_stdlib.FinancialControls.test_subcent_rejected) ... ok
+test_trade_gross (test_financial_controls_stdlib.FinancialControls.test_trade_gross) ... ok
+test_trade_missing_currency (test_financial_controls_stdlib.FinancialControls.test_trade_missing_currency) ... ok
+test_trade_valid (test_financial_controls_stdlib.FinancialControls.test_trade_valid) ... ok
+test_unbalanced (test_financial_controls_stdlib.FinancialControls.test_unbalanced) ... ok
+test_client_services_blocked (test_report_release_stdlib.ReportControls.test_client_services_blocked) ... ok
+test_draft_blocked (test_report_release_stdlib.ReportControls.test_draft_blocked) ... ok
+test_manager_release (test_report_release_stdlib.ReportControls.test_manager_release) ... ok
+test_missing_fee (test_report_release_stdlib.ReportControls.test_missing_fee) ... ok
+test_negative_fee (test_report_release_stdlib.ReportControls.test_negative_fee) ... ok
+test_nonfinite_fee (test_report_release_stdlib.ReportControls.test_nonfinite_fee) ... ok
+test_repeat_blocked (test_report_release_stdlib.ReportControls.test_repeat_blocked) ... ok
+test_short_note (test_report_release_stdlib.ReportControls.test_short_note) ... ok
+test_subcent_fee (test_report_release_stdlib.ReportControls.test_subcent_fee) ... ok
+test_unverified_blocked (test_report_release_stdlib.ReportControls.test_unverified_blocked) ... ok
+test_zero_fee_needs_evidence (test_report_release_stdlib.ReportControls.test_zero_fee_needs_evidence) ... ok
+test_zero_with_evidence (test_report_release_stdlib.ReportControls.test_zero_with_evidence) ... ok
+
+----------------------------------------------------------------------
+Ran 36 tests in 0.003s
+
+OK

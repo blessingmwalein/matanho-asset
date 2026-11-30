@@ -1,0 +1,2 @@
+external_ref,execution_ref,ticker,side,quantity,price,trade_date,settlement_date,fees,gross_amount
+BROKER-EXAMPLE-001,EXEC-EXAMPLE-001,DLTA.ZW,Buy,100,63.50,2026-11-11,2026-11-14,2.50,6350.00

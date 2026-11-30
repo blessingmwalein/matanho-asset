@@ -2,6 +2,7 @@ import {
   Activity,
   Building2,
   CandlestickChart,
+  CreditCard,
   FileText,
   GitCompareArrows,
   KeyRound,
@@ -14,10 +15,10 @@ import {
   Users,
   type LucideIcon,
 } from 'lucide-react';
-import { P, type Permission } from '@nexus/shared';
+import { hasPermission, P, type Permission } from '@nexus/shared';
 
 /** Keys of GET /dashboard/nav-counts used for sidebar badges. */
-export type BadgeKey = 'applications' | 'submissions' | 'exceptions' | 'reporting';
+export type BadgeKey = 'applications' | 'submissions' | 'exceptions' | 'reporting' | 'cash';
 export type NavCounts = Partial<Record<BadgeKey, number>>;
 
 export interface OsTab {
@@ -35,7 +36,8 @@ export interface OsWorkspace {
   /** landing route when the sidebar item is clicked */
   href: string;
   perm?: Permission;
-  group: 'workspace' | 'platform';
+  /** sidebar section: investment workspaces, control & operations, platform & data */
+  group: 'workspace' | 'control' | 'platform';
   /** path prefixes that belong to this workspace (longest match wins across workspaces) */
   match: string[];
   /** badge = sum of these counts */
@@ -98,13 +100,15 @@ export const OS_WORKSPACES: OsWorkspace[] = [
       { label: 'Documents', href: '/internal/documents', perm: P.DOCUMENTS_READ },
     ],
   },
+  { key: 'cash', label: 'Cash', icon: CreditCard, href: '/internal/cash', perm: P.CASH_READ, group: 'control', match: ['/internal/cash'], badge: ['cash'] },
+  { key: 'nav', label: 'NAV & valuation', icon: CandlestickChart, href: '/internal/nav', perm: P.NAV_READ, group: 'control', match: ['/internal/nav'] },
   {
     key: 'operations',
     label: 'Operations',
     icon: SlidersHorizontal,
     href: '/internal/operations',
     perm: P.CUSTODIAN_READ,
-    group: 'workspace',
+    group: 'control',
     match: ['/internal/operations', '/internal/companies'],
     badge: ['submissions', 'reporting'],
     tabs: [
@@ -115,7 +119,7 @@ export const OS_WORKSPACES: OsWorkspace[] = [
       { label: 'Market data', href: '/internal/operations/market-data', perm: P.TRANSACTIONS_READ },
     ],
   },
-  { key: 'reconciliations', label: 'Reconciliations', icon: GitCompareArrows, href: '/internal/operations/reconciliation', perm: P.RECON_READ, group: 'workspace', match: ['/internal/operations/reconciliation'], badge: ['exceptions'] },
+  { key: 'reconciliations', label: 'Reconciliations', icon: GitCompareArrows, href: '/internal/operations/reconciliation', perm: P.RECON_READ, group: 'control', match: ['/internal/operations/reconciliation'], badge: ['exceptions'] },
   {
     key: 'access',
     label: 'Access control',
@@ -132,6 +136,62 @@ export const OS_WORKSPACES: OsWorkspace[] = [
   { key: 'settings', label: 'Settings', icon: Settings, href: '/internal/admin/settings', perm: P.ADMIN_SETTINGS, group: 'platform', match: ['/internal/admin/settings'] },
   { key: 'audit', label: 'Audit', icon: Scale, href: '/internal/admin/audit', perm: P.AUDIT_READ, group: 'platform', match: ['/internal/admin/audit'] },
 ];
+
+/** Sidebar section captions (the order is the display order; reference: Investment workspace, Control & operations). */
+export const OS_GROUPS: ReadonlyArray<{ key: OsWorkspace['group']; label: string }> = [
+  { key: 'workspace', label: 'Investment workspace' },
+  { key: 'control', label: 'Control & operations' },
+  { key: 'platform', label: 'Platform & data' },
+];
+
+/** A workspace the signed-in role may use, with the pages of it the role may open. */
+export interface NavEntry {
+  ws: OsWorkspace;
+  /** pages shown as links under the workspace (empty for a one-page workspace: the workspace row is the link) */
+  pages: OsTab[];
+  /** where the workspace row links to (a page the role can open) */
+  landing: string;
+}
+
+/**
+ * The navigation for a role: workspaces filtered by permission, each with the pages the role may open.
+ * A workspace with no visible page is hidden. Permissions are a UI hint only; the API enforces every request.
+ */
+export function resolveNav(permissions: readonly string[] | undefined): NavEntry[] {
+  const out: NavEntry[] = [];
+  for (const ws of OS_WORKSPACES) {
+    if (ws.perm && !hasPermission(permissions, ws.perm)) continue;
+    if (!ws.tabs?.length) {
+      out.push({ ws, pages: [], landing: ws.href });
+      continue;
+    }
+    const pages = ws.tabs.filter((t) => !t.perm || hasPermission(permissions, t.perm));
+    if (pages.length === 0) continue;
+    const landing = (pages.find((t) => t.href === ws.href) ?? pages[0]!).href;
+    out.push({ ws, pages: pages.length > 1 ? pages : [], landing });
+  }
+  return out;
+}
+
+/**
+ * Pages whose money values are control figures or booked line items and must show in their own currency:
+ * the display-currency switch does not convert them (see the display currency rule in docs/UI_CLONE.md).
+ * Orders and the order ticket, booked investment activity, reconciliation, custodian and company submissions
+ * (as reported), and report outputs. Call sites can also opt out one by one with `{ native: true }`.
+ */
+export const NATIVE_MONEY_PREFIXES: readonly string[] = [
+  '/internal/orders',
+  '/internal/activity',
+  '/internal/cash',
+  '/internal/operations/reconciliation',
+  '/internal/operations/custodian',
+  '/internal/companies',
+  '/internal/reports',
+];
+
+export function isNativeMoneyPath(pathname: string): boolean {
+  return NATIVE_MONEY_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`));
+}
 
 /** Workspace owning a pathname (longest matching prefix). */
 export function matchWorkspace(pathname: string): OsWorkspace | undefined {

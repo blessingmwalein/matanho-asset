@@ -9,14 +9,14 @@ import type { InvestmentItem } from './types';
 const tone = (s: string) => (s === 'ACTIVE' ? 'success' : s === 'ON_HOLD' ? 'warning' : 'neutral') as 'success' | 'warning' | 'neutral';
 const label = (s: string) => s.charAt(0) + s.slice(1).toLowerCase().replace('_', ' ');
 
-/** Portfolio rows show the simplified NAV change; funds show administrator-reported IRR / TVPI. */
+/** Portfolio rows show the year-to-date time-weighted return; funds show administrator-reported IRR / TVPI. */
 export function useInvestmentFigures() {
   const m = useMoney();
   return (i: InvestmentItem) =>
     i.kind === 'fund'
       ? { returnLabel: 'Net IRR', returnValue: formatPercent(i.irr, 2), secondLabel: 'TVPI', secondValue: formatMultiple(i.tvpi), thirdLabel: 'Unfunded', thirdValue: m.compact(i.unfunded, 1) }
       : {
-          returnLabel: 'YTD return',
+          returnLabel: 'YTD return (TWR)',
           returnValue: i.ytdReturnPct == null ? '—' : formatPercent(i.ytdReturnPct, 2, { signed: true }),
           secondLabel: 'Benchmark',
           secondValue: i.benchmarkYtdPct == null ? '—' : formatPercent(i.benchmarkYtdPct, 2, { signed: true }),

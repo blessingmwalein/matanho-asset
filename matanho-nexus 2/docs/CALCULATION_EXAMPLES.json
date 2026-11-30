@@ -1,0 +1,334 @@
+{
+  "fifo": {
+    "lots": [
+      {
+        "id": "LOT1",
+        "date": "2026-01-01",
+        "quantity": "100",
+        "cost": "1000.00"
+      }
+    ],
+    "sale_date": "2026-11-01",
+    "quantity": "40",
+    "price": "12.00",
+    "fees": "2.00"
+  },
+  "accrual": {
+    "start": "2026-11-01",
+    "end": "2026-12-01",
+    "principal": "100000.00",
+    "annual_rate": "0.12",
+    "basis": "ACT/365F"
+  },
+  "amortisation": {
+    "carrying_value": "1000.00",
+    "effective_period_rate": "0.10",
+    "cash_flows": [
+      "100.00",
+      "1100.00"
+    ]
+  },
+  "fx_revaluation": {
+    "foreign_balance": "1000.00",
+    "book_functional_value": "1000.00",
+    "closing_rate": "1.10",
+    "account_type": "ASSET"
+  },
+  "corporate_action": {
+    "type": "CASH_DIVIDEND",
+    "quantity": "1000",
+    "cost": "10000.00",
+    "per_share": "0.50",
+    "withholding_rate": "0.10"
+  },
+  "attribution": {
+    "segments": [
+      {
+        "name": "Equities",
+        "portfolio_weight": 0.6,
+        "benchmark_weight": 0.5,
+        "portfolio_return": 0.1,
+        "benchmark_return": 0.08
+      },
+      {
+        "name": "Bonds",
+        "portfolio_weight": 0.4,
+        "benchmark_weight": 0.5,
+        "portfolio_return": 0.03,
+        "benchmark_return": 0.04
+      }
+    ]
+  },
+  "var": {
+    "method": "historical",
+    "confidence": 0.95,
+    "nav": 100000,
+    "returns": [
+      0.01,
+      -0.015,
+      0.005,
+      -0.02,
+      0.003,
+      0.01,
+      -0.015,
+      0.005,
+      -0.02,
+      0.003,
+      0.01,
+      -0.015,
+      0.005,
+      -0.02,
+      0.003,
+      0.01,
+      -0.015,
+      0.005,
+      -0.02,
+      0.003,
+      0.01,
+      -0.015,
+      0.005,
+      -0.02,
+      0.003
+    ],
+    "draws": 10000,
+    "seed": 42
+  },
+  "factor": {
+    "weights": [
+      0.6,
+      0.4
+    ],
+    "loadings": [
+      [
+        1
+      ],
+      [
+        0.5
+      ]
+    ],
+    "factor_covariance": [
+      [
+        0.04
+      ]
+    ],
+    "specific_variances": [
+      0.01,
+      0.02
+    ]
+  },
+  "bond": {
+    "times": [
+      1,
+      2
+    ],
+    "cash_flows": [
+      5,
+      105
+    ],
+    "yield": 0.05,
+    "frequency": 1
+  },
+  "greeks": {
+    "type": "CALL",
+    "spot": 100,
+    "strike": 100,
+    "years": 1,
+    "volatility": 0.2,
+    "rate": 0.05,
+    "dividend_yield": 0
+  },
+  "liquidity": {
+    "positions": [
+      {
+        "asset": "A",
+        "quantity": 1000,
+        "average_daily_volume": 500,
+        "participation": 0.1
+      }
+    ]
+  },
+  "backtest": {
+    "dates": [
+      "2026-11-01",
+      "2026-11-02",
+      "2026-11-03"
+    ],
+    "losses": [
+      10,
+      20,
+      5
+    ],
+    "var_forecasts": [
+      15,
+      15,
+      15
+    ],
+    "confidence": 0.95
+  },
+  "optimise": {
+    "asset_keys": [
+      "A",
+      "B"
+    ],
+    "expected_returns": [
+      0.1,
+      0.08
+    ],
+    "covariance": [
+      [
+        0.04,
+        0.01
+      ],
+      [
+        0.01,
+        0.025
+      ]
+    ],
+    "current_weights": [
+      0.5,
+      0.5
+    ],
+    "lower_bounds": [
+      0.1,
+      0.1
+    ],
+    "upper_bounds": [
+      0.8,
+      0.8
+    ],
+    "max_turnover": 0.25,
+    "cost_rates": [
+      0.002,
+      0.002
+    ],
+    "risk_aversion": 3,
+    "groups": []
+  },
+  "rebalance": {
+    "nav": "1000",
+    "cash": "500",
+    "currency": "USD",
+    "assets": [
+      {
+        "asset": "A",
+        "price": "10",
+        "quantity": "50",
+        "lot_size": "10",
+        "target_weight": ".8",
+        "fee_rate": ".01",
+        "currency": "USD"
+      }
+    ]
+  },
+  "reconcile": {
+    "type": "CASH",
+    "internal_source": "Ledger snapshot 2026-11-01",
+    "external_source": "Bank statement 2026-11-01",
+    "amount_tolerance": "0.00",
+    "quantity_tolerance": "0",
+    "internal": [
+      {
+        "id": "L1",
+        "account": "BANK-USD",
+        "currency": "USD",
+        "asof": "2026-11-01",
+        "amount": "1000.00"
+      }
+    ],
+    "external": [
+      {
+        "id": "BANK1",
+        "account": "BANK-USD",
+        "currency": "USD",
+        "asof": "2026-11-01",
+        "amount": "1000.00"
+      }
+    ]
+  },
+  "normalise_filing": {
+    "issuer_id": "APPROVED-ISSUER-ID",
+    "source_issuer_id": "APPROVED-ISSUER-ID",
+    "published_at": "2026-10-01T08:00:00Z",
+    "known_at": "2026-10-02T09:00:00Z",
+    "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "facts": [
+      {
+        "metric": "assets",
+        "period_end": "2026-06-30",
+        "currency": "USD",
+        "value": "1000",
+        "unit": "thousands",
+        "source_page": "12"
+      }
+    ]
+  },
+  "point_in_time": {
+    "issuer_id": "APPROVED-ISSUER-ID",
+    "asof": "2026-11-01T00:00:00Z",
+    "facts": [
+      {
+        "issuer_id": "APPROVED-ISSUER-ID",
+        "metric": "assets",
+        "period_end": "2026-06-30",
+        "currency": "USD",
+        "value": "1000000",
+        "published_at": "2026-10-01T08:00:00Z",
+        "known_at": "2026-10-02T09:00:00Z",
+        "approved_at": "2026-10-03T10:00:00Z",
+        "status": "Approved"
+      }
+    ]
+  },
+  "twr": {
+    "periods": [
+      {
+        "start": "2026-10-01",
+        "end": "2026-11-01",
+        "opening": "100",
+        "closing": "160",
+        "end_flow": "50",
+        "fee": "1",
+        "valuation_ref": "Approved valuation reference",
+        "flow_ref": "Verified bank flow reference"
+      }
+    ]
+  },
+  "valuation_history": {
+    "issuer_id": "APPROVED-ISSUER-ID",
+    "prices": [
+      {
+        "issuer_id": "APPROVED-ISSUER-ID",
+        "asof": "2026-11-01T00:00:00Z",
+        "known_at": "2026-10-31T16:00:00Z",
+        "approved_at": "2026-10-31T17:00:00Z",
+        "price": "10",
+        "currency": "USD",
+        "status": "Approved"
+      }
+    ],
+    "facts": [
+      {
+        "issuer_id": "APPROVED-ISSUER-ID",
+        "metric": "shares_outstanding",
+        "period_end": "2026-06-30",
+        "currency": "USD",
+        "value": "1000",
+        "published_at": "2026-10-01T08:00:00Z",
+        "known_at": "2026-10-02T09:00:00Z",
+        "approved_at": "2026-10-03T10:00:00Z",
+        "status": "Approved"
+      },
+      {
+        "issuer_id": "APPROVED-ISSUER-ID",
+        "metric": "eps_ttm",
+        "period_end": "2026-06-30",
+        "currency": "USD",
+        "value": "2",
+        "published_at": "2026-10-01T08:00:00Z",
+        "known_at": "2026-10-02T09:00:00Z",
+        "approved_at": "2026-10-03T10:00:00Z",
+        "status": "Approved"
+      }
+    ]
+  }
+}

@@ -14,13 +14,13 @@ import { Skeleton } from '@/components/ui/controls';
 import { ErrorState } from '@/components/nx/layout';
 import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
 import { downloadCsv } from '@/components/features/operations/csv';
-import { PermissionMatrix } from './permission-matrix';
 import { PolicyCard } from './policy-card';
+import { RolesWorkspace } from './role-workspace';
 import { SodPanel } from './sod-panel';
 import { STAFF_USERS_QUERY, UserAssignments, accessChip, lastSeen } from './user-assignments';
-import { ROLE_SHORT, type AccessInsight, type RoleRow, type StaffUser } from './types';
+import { roleShort, type AccessInsight, type RoleRow, type StaffUser } from './types';
 
-/** Internal roles in their canonical order (Administrator first). */
+/** Internal roles in their canonical order (Administrator first). Custom roles follow, A to Z. */
 const INTERNAL_ORDER = ROLE_DEFINITIONS.filter((d) => d.orgType === 'ASSET_MANAGER').map((d) => d.key as string);
 
 function Kpi({ label, value, sub, tone }: { label: string; value: React.ReactNode; sub: string; tone?: 'good' | 'bad' }) {
@@ -45,7 +45,7 @@ export function AccessView() {
 
   const roles = React.useMemo(() => {
     const internal = (rolesQ.data ?? []).filter((r) => r.orgType === 'ASSET_MANAGER');
-    return [...internal].sort((a, b) => (INTERNAL_ORDER.indexOf(a.key) + 1 || 99) - (INTERNAL_ORDER.indexOf(b.key) + 1 || 99));
+    return [...internal].sort((a, b) => (INTERNAL_ORDER.indexOf(a.key) + 1 || 999) - (INTERNAL_ORDER.indexOf(b.key) + 1 || 999) || a.name.localeCompare(b.name));
   }, [rolesQ.data]);
 
   const d = insight.data;
@@ -74,16 +74,16 @@ export function AccessView() {
       const today = new Date().toISOString().slice(0, 10);
       downloadCsv(`access-review-${today}.csv`, [
         ['Role permission matrix'],
-        ['Capability', 'Module', 'Code', ...roles.map((r) => ROLE_SHORT[r.key] ?? r.name)],
-        ...d.capabilities.map((c) => [c.label, c.module, c.code, ...roles.map((r) => (r.permissions.includes(c.code) ? 'Yes' : 'No'))]),
+        ['Capability', 'Module', 'Action', 'Code', ...roles.map((r) => roleShort(r.key, r.name))],
+        ...d.capabilities.map((c) => [c.label, c.module, c.action, c.code, ...roles.map((r) => (r.permissions.includes(c.code) ? 'Yes' : 'No'))]),
         [],
         ['User role assignments'],
         ['User', 'Email', 'Role', 'Access', 'Status', 'Last sign-in (UTC)'],
-        ...users.map((u) => [u.name, u.email, u.role ? (ROLE_SHORT[u.role.key] ?? u.role.name) : '', accessChip(u).label, u.status, u.lastLoginAt ?? 'Never']),
+        ...users.map((u) => [u.name, u.email, u.role ? roleShort(u.role.key, u.role.name) : '', accessChip(u).label, u.status, u.lastLoginAt ?? 'Never']),
         [],
         ['Segregation of duties'],
         ['Finding', 'Role', 'Severity', 'Permissions', 'Mitigation'],
-        ...d.sod.findings.map((f) => [f.title, ROLE_SHORT[f.roleKey] ?? f.roleName, f.severity, f.permissions.join(' + '), f.mitigation ?? '']),
+        ...d.sod.findings.map((f) => [f.title, roleShort(f.roleKey, f.roleName), f.severity, f.permissions.join(' + '), f.mitigation ?? '']),
       ]);
       toast.success('Access review exported', { description: users.length ? undefined : 'User assignments were skipped because you do not have the user administration permission.' });
     } catch (e) {
@@ -129,7 +129,7 @@ export function AccessView() {
             ) : (
               <>
                 <Kpi label="Active users" value={k.activeUsers} sub="Role assignments are editable below" />
-                <Kpi label="Roles" value={k.internalRoles} sub="System roles; custom roles are deferred" />
+                <Kpi label="Roles" value={k.internalRoles} sub={`${k.internalRoles - k.customRoles} system · ${k.customRoles} custom`} />
                 <Kpi label="SoD findings" value={k.sodBlocking} tone={k.sodBlocking ? 'bad' : 'good'} sub={k.sodBlocking ? `${k.sodBlocking} blocking · ${k.sodControlled} controlled` : `No blocking conflicts${k.sodControlled ? ` · ${k.sodControlled} controlled` : ''}`} />
                 <Kpi label="Access policy" value={k.policyEnforced === k.policyTotal ? 'Enforced' : 'Partial'} sub={`${k.policyEnforced} of ${k.policyTotal} controls enforced`} />
               </>
@@ -144,7 +144,7 @@ export function AccessView() {
                 <ErrorState message={(rolesQ.error as Error).message} onRetry={() => void rolesQ.refetch()} />
               </OsCard>
             ) : (
-              <PermissionMatrix roles={roles} capabilities={d.capabilities} locked={d.lockedByRole} />
+              <RolesWorkspace roles={roles} capabilities={d.capabilities} rules={d.sod.rules} locked={d.lockedByRole} newRoleOpen={newRole} onNewRoleOpenChange={setNewRole} />
             )}
           </div>
 
@@ -188,20 +188,6 @@ export function AccessView() {
           )}
           <DialogFooter>
             <Button variant="secondary" onClick={() => setPreview(false)}>
-              Close
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={newRole} onOpenChange={setNewRole}>
-        <DialogContent title="New role" description="Custom roles are deferred in this release." size="sm">
-          <div className="grid gap-3 text-[13.5px] leading-relaxed text-ink-2">
-            <p>The MVP ships five system roles for Matanho staff (Administrator, Asset Manager, Operations, Compliance and Read-only). Their permissions can be edited in the matrix above and every change is audited.</p>
-            <p>Creating additional roles is not available yet. To give someone different access, change their role in the user assignments table or adjust the permissions of an existing role.</p>
-          </div>
-          <DialogFooter>
-            <Button variant="secondary" onClick={() => setNewRole(false)}>
               Close
             </Button>
           </DialogFooter>

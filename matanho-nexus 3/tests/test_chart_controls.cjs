@@ -1,0 +1,11 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),path=require('node:path');
+const root=path.resolve(__dirname,'..'),context={};vm.createContext(context);vm.runInContext(fs.readFileSync(path.join(root,'frontend/chart-controls.js'),'utf8'),context);const model=context.NexusCharts.model;
+const rows=[{id:1,name:'A',currency:'USD',nav:200,cash:10},{id:2,name:'B',currency:'USD',nav:100,cash:-5},{id:3,name:'C',currency:'ZWG',nav:5000,cash:800}];
+test('currencies are isolated without synthetic FX conversion',()=>{const r=model(rows,'USD','nav');assert.equal(r.length,2);assert.equal(r[0].width,100);assert.equal(r[1].width,50)});
+test('measure change uses cash values and preserves negative sign',()=>{const r=model(rows,'USD','cash');assert.equal(r[1].value,-5);assert.equal(r[1].width,50)});
+test('zero values produce finite zero-width bars',()=>{const r=model([{name:'Zero',currency:'USD',nav:0}],'USD','nav');assert.equal(r[0].width,0)});
+test('missing and non-finite values are excluded rather than fabricated',()=>{assert.equal(model([{name:'A',currency:'USD',nav:null},{name:'B',currency:'USD',nav:Infinity},{name:'C',currency:'USD',nav:'bad'}],'USD','nav').length,0)});
+test('new supplied snapshot changes chart values',()=>{assert.equal(model([{...rows[0],nav:400}],'USD','nav')[0].value,400)});
+test('unsupported measures fail explicitly',()=>assert.throws(()=>model(rows,'USD','madeup')));
+test('V3.3 redesign removed from deployment app',()=>{const s=fs.readFileSync(path.join(root,'frontend/app.js'),'utf8');assert.ok(!s.includes('activeWorkspace()'));assert.ok(!s.includes('recordPanel('));assert.ok(s.includes('function buildNav()'));assert.ok(s.includes('Portfolio overview'))});
+test('sidebar labels and width-based redraw support shipped',()=>{const s=fs.readFileSync(path.join(root,'frontend/layout-refinements.js'),'utf8');assert.ok(s.includes('ResizeObserver'));assert.ok(s.includes('nx-rail-label'));assert.ok(s.includes("b.setAttribute('aria-label',label)"))});

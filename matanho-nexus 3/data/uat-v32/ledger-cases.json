@@ -1,0 +1,31 @@
+{
+  "balanced": [
+    {
+      "account_code": "CASH",
+      "side": "DEBIT",
+      "amount": "0.30"
+    },
+    {
+      "account_code": "INCOME",
+      "side": "CREDIT",
+      "amount": "0.10"
+    },
+    {
+      "account_code": "RECEIVABLE",
+      "side": "CREDIT",
+      "amount": "0.20"
+    }
+  ],
+  "unbalanced": [
+    {
+      "account_code": "CASH",
+      "side": "DEBIT",
+      "amount": "10.00"
+    },
+    {
+      "account_code": "INCOME",
+      "side": "CREDIT",
+      "amount": "9.99"
+    }
+  ]
+}

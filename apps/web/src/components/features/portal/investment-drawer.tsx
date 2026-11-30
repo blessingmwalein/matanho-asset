@@ -44,14 +44,14 @@ function PortfolioBody({ d, onOpenDoc }: { d: PortfolioDetail; onOpenDoc: (id: s
         <DetailKpis
           items={[
             { label: 'Current value', value: m.full(d.value) },
-            { label: 'YTD return', value: <span className={cn(ret == null ? '' : ret >= 0 ? 'text-success' : 'text-danger')}>{ret == null ? '—' : formatPercent(ret, 2, { signed: true })}</span> },
+            { label: 'YTD return (time-weighted)', value: <span className={cn(ret == null ? '' : ret >= 0 ? 'text-success' : 'text-danger')}>{ret == null ? '—' : formatPercent(ret, 2, { signed: true })}</span> },
             { label: 'Benchmark YTD', value: d.returns.bench == null ? '—' : formatPercent(d.returns.bench, 2, { signed: true }) },
           ]}
         />
       </div>
-      <DetailSection title="Performance" description="Rebased to 100 at the start of the period, against the mandate benchmark.">
+      <DetailSection title="Performance" description="Time-weighted, rebased to 100 at the start of the period, against the mandate benchmark.">
         <PerformanceChart points={d.series} period={period} onPeriodChange={setPeriod} periods={PERIODS} mode="index" height={210} currency={currency} fxRate={fxRate} benchmarkLabel={d.benchmark ?? 'Benchmark'} />
-        <p className="mt-2 text-[10.5px] leading-snug text-ink-3">{SIMPLIFIED_VALUATION_NOTICE}</p>
+        <p className="mt-2 text-[10.5px] leading-snug text-ink-3">Return method: {d.returnMethod.detail}. {SIMPLIFIED_VALUATION_NOTICE}</p>
       </DetailSection>
       <DetailSection title="Mandate context">
         <InfoList>
@@ -59,7 +59,8 @@ function PortfolioBody({ d, onOpenDoc }: { d: PortfolioDetail; onOpenDoc: (id: s
           <InfoRow label="Benchmark">{d.benchmark}</InfoRow>
           <InfoRow label="Inception">{formatDate(d.inceptionDate)}</InfoRow>
           <InfoRow label="Portfolio manager">{d.manager}</InfoRow>
-          <InfoRow label="1Y change">{d.returns.oneYear == null ? '—' : formatPercent(d.returns.oneYear, 2, { signed: true })}</InfoRow>
+          <InfoRow label="1Y return">{d.returns.oneYear == null ? '—' : formatPercent(d.returns.oneYear, 2, { signed: true })}</InfoRow>
+          <InfoRow label="Return method">{d.returnMethod.label}</InfoRow>
           <InfoRow label="Valuation source">Matanho valuation series (simplified model)</InfoRow>
         </InfoList>
       </DetailSection>

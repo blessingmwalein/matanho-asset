@@ -13,6 +13,7 @@ import {
   type CompanySubmissionStatus,
 } from '@nexus/shared';
 import { api } from '@/lib/api';
+import { Money } from '@/lib/display-currency';
 import { Skeleton } from '@/components/ui/controls';
 import { OS_COLORS, GlanceStrip, OsButton, OsCard, OsKpiCard, OsPageHeader, PillTabs, ScopeChips, waveFrom } from '@/components/os/os-ui';
 import { StatusBars } from '@/components/nx/charts';
@@ -75,7 +76,7 @@ function KpiRow({ d }: { d: InsightsDashboard }) {
     <div className="grid grid-cols-2 gap-4 xl:grid-cols-6">
       <OsKpiCard
         label="Assets under management"
-        value={formatCompactMoney(k.aum.value, d.currency)}
+        value={<Money compact value={k.aum.value} currency={d.currency} />}
         sub={k.aum.sub}
         spark={k.aum.spark}
         sparkColor={OS_COLORS.blue}

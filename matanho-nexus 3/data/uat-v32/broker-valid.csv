@@ -1,0 +1,2 @@
+external_ref,execution_ref,ticker,side,currency,quantity,price,trade_date,settlement_date,gross_amount,fees
+BROKER-UAT-001,REPLACE_WITH_INTERNAL_EXECUTION_REF,REPLACE_WITH_INSTRUMENT_TICKER,BUY,USD,100,2.50,2026-11-11,2026-11-13,250.00,1.00

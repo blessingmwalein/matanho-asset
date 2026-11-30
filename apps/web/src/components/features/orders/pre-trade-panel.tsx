@@ -3,12 +3,12 @@
 import * as React from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, TriangleAlert } from 'lucide-react';
-import { LIMIT_ACTION_LABELS, LIMIT_METRIC_LABELS, type PreTradeCheck, type PreTradeResult, type Side } from '@nexus/shared';
+import { LIMIT_ACTION_LABELS, LIMIT_METRIC_LABELS, type PreTradeAssessment, type PreTradeCheck, type PreTradeResult, type Side } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { PanelSkeleton } from '@/components/nx/layout';
 import { StatusChip } from '@/components/os/os-ui';
-import { ORDER_KEYS, OUTCOME_CHIP, type PreTradeView } from './order-types';
+import { ORDER_KEYS, OUTCOME_CHIP, TICKET_KEYS, type PreTradeView } from './order-types';
 
 export interface PreTradeParams {
   portfolioId: string;
@@ -40,6 +40,25 @@ export function usePreTrade(p: Partial<PreTradeParams>, enabled = true) {
     staleTime: 15_000,
     retry: false,
   });
+}
+
+/** The instruction a pre-trade assessment is computed for. Its JSON is the cache key, and also what "a fresh check" means: any change to it makes an earlier check outdated. */
+export interface AssessParams {
+  portfolioId: string;
+  securityId: string;
+  side: Side;
+  quantity: number;
+  price: number;
+}
+export const assessKey = (p: Partial<AssessParams>): string | null =>
+  p.portfolioId && p.securityId && p.side && typeof p.quantity === 'number' && p.quantity > 0 && typeof p.price === 'number' && p.price > 0
+    ? JSON.stringify({ portfolioId: p.portfolioId, securityId: p.securityId, side: p.side, quantity: p.quantity, price: p.price })
+    : null;
+export const fetchAssessment = (key: string, signal?: AbortSignal) => api<PreTradeAssessment>('/orders/pre-trade', { method: 'POST', body: JSON.parse(key), signal });
+
+/** `POST /orders/pre-trade`: the order ticket's live assessment (dealing account, fee, ADV, issuer, the four named checks). The previous result stays visible while the next loads. */
+export function useAssessment(key: string | null) {
+  return useQuery({ queryKey: TICKET_KEYS.assess(key), queryFn: ({ signal }) => fetchAssessment(key!, signal), enabled: !!key, placeholderData: keepPreviousData, staleTime: 15_000, retry: false });
 }
 
 const fmt = (n: number, unit: '%' | '×') => (unit === '%' ? `${n.toFixed(1)}%` : `${n.toFixed(2)}×`);

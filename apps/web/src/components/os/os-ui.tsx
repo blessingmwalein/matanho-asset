@@ -167,7 +167,11 @@ export function waveFrom(seed: number, n = 12, drift = 0.4): number[] {
   return out;
 }
 
-/* ── KPI card: label, big value, sub-line, coloured sparkline ──────────────── */
+/* ── KPI card: label, big value, sub-line, coloured sparkline ────────────────
+ * The value never truncates (no ellipsis): it scales with the tile width (container query units) and wraps as a last
+ * resort. The sparkline is decorative, so it only appears when the tile is wide enough to give the value its room
+ * (otherwise it would squeeze "US$ 84.62M" down to "U…"); the sub-line wraps too.
+ */
 export function OsKpiCard({
   label,
   value,
@@ -192,17 +196,21 @@ export function OsKpiCard({
   className?: string;
 }) {
   const inner = (
-    <div className="relative flex h-full min-h-[122px] flex-col justify-between px-5 pb-4 pt-[18px]">
+    <div className="@container relative flex h-full min-h-[122px] flex-col justify-between px-5 pb-4 pt-[18px]">
       <div className="flex items-start justify-between gap-2">
         <div className="os-label leading-snug">{label}</div>
         {indicative && <IndicativeTag />}
       </div>
-      <div className="mt-2 flex items-end justify-between gap-2">
-        <div className="min-w-0">
-          {loading ? <Skeleton className="h-8 w-28" /> : <div className="num truncate text-[30px] font-extrabold leading-none tracking-[-0.03em]">{value}</div>}
-          <div className="mt-2 truncate text-[13px] text-[#6d7a8f]">{sub}</div>
+      <div className="mt-2 flex items-end justify-between gap-x-3">
+        <div className="min-w-0 flex-1">
+          {loading ? (
+            <Skeleton className="h-8 w-28" />
+          ) : (
+            <div className="num text-[length:clamp(1.2rem,13cqw,2.143rem)] font-extrabold leading-[1.08] tracking-[-0.03em] [overflow-wrap:anywhere] @[16rem]:text-[length:clamp(1.2rem,11cqw,2.143rem)]">{value}</div>
+          )}
+          <div className="mt-2 text-[13px] leading-snug text-[#6d7a8f]">{sub}</div>
         </div>
-        {spark && !loading && <Sparkline values={spark} color={sparkColor} className="mb-0.5 shrink-0" />}
+        {spark && !loading && <Sparkline values={spark} color={sparkColor} className="mb-0.5 hidden h-auto w-[5rem] shrink-0 @[16rem]:block" />}
       </div>
     </div>
   );

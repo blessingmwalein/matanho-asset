@@ -1,0 +1,1195 @@
+[
+  {
+    "id": "UAT-001",
+    "title": "Sign in and establish the correct role",
+    "role": "All staff",
+    "pre": "Staging URL and accounts supplied",
+    "steps": [
+      [
+        "Open the staging URL in a clean browser profile.",
+        "Sign-in page loads without a blank content area."
+      ],
+      [
+        "Enter the assigned email and UAT password; select Sign in securely.",
+        "Correct person and role appear in the top bar."
+      ],
+      [
+        "Open each visible navigation group.",
+        "Only permitted workspaces are shown."
+      ],
+      [
+        "Refresh the browser.",
+        "The valid session is retained and the page loads."
+      ],
+      [
+        "Sign out through the profile control and attempt a protected page.",
+        "Authentication is required; no protected data remains available."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-002",
+    "title": "Wrong credentials and session rejection",
+    "role": "All staff",
+    "pre": "Signed out",
+    "steps": [
+      [
+        "Enter a valid email and deliberately incorrect password.",
+        "Sign-in is rejected without exposing whether credentials were partly correct."
+      ],
+      [
+        "Enter the valid credentials.",
+        "Successful sign-in is possible below the rate-limit threshold."
+      ],
+      [
+        "Use the developer request tool without cookies to GET /api/portfolios.",
+        "HTTP 401 is returned."
+      ],
+      [
+        "Repeat using a fabricated bearer token.",
+        "HTTP 401 is returned; no portfolio data is disclosed."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-003",
+    "title": "Dealer market-data permission regression",
+    "role": "Dealer",
+    "pre": "Dealer signed in",
+    "steps": [
+      [
+        "Open Institutional controls \u2192 Security Master & Market Data.",
+        "The entire screen loads."
+      ],
+      [
+        "Review market observations and corporate-action history.",
+        "Registers render, including empty states where applicable."
+      ],
+      [
+        "Inspect the issuer-fundamentals register.",
+        "Read access succeeds despite the Dealer lacking research.view."
+      ],
+      [
+        "Try to create an issuer fundamental directly through the API.",
+        "HTTP 403; read access does not grant research source management."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-004",
+    "title": "Daily work queues",
+    "role": "Director, Operations, Accountant",
+    "pre": "At least one pending record for each assigned role",
+    "steps": [
+      [
+        "Open My Work.",
+        "Permitted queues and counts display."
+      ],
+      [
+        "Select Open register on one queue.",
+        "The relevant register opens."
+      ],
+      [
+        "Complete an authorised action on a pending record.",
+        "Status changes through the normal controlled route."
+      ],
+      [
+        "Return to My Work and refresh.",
+        "The relevant queue count reflects the updated status."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-005",
+    "title": "Keyboard and mobile usability",
+    "role": "Any staff",
+    "pre": "Desktop browser and a 390px mobile viewport",
+    "steps": [
+      [
+        "Navigate using Tab and Shift+Tab.",
+        "A visible focus outline identifies the active control."
+      ],
+      [
+        "Open a form modal and cycle through its controls.",
+        "Tab focus stays inside the modal."
+      ],
+      [
+        "Press Escape.",
+        "Modal closes and focus returns to the invoking control."
+      ],
+      [
+        "Switch to mobile width and open the side menu.",
+        "Menu and primary actions are reachable; content does not overflow the page frame."
+      ],
+      [
+        "Scroll a wide register horizontally and submit an invalid form.",
+        "Data remains readable and validation feedback is visible."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-006",
+    "title": "Client row isolation",
+    "role": "Investor",
+    "pre": "At least two clients exist in staging",
+    "steps": [
+      [
+        "Sign in as investor.horizon@matanho.local.",
+        "Only the assigned client overview is visible."
+      ],
+      [
+        "Open reports and documents.",
+        "Only authorised records are returned."
+      ],
+      [
+        "Ask the developer to request another client record ID using this session.",
+        "HTTP 403/404 or no data; another client\u2019s content is never returned."
+      ],
+      [
+        "Request /api/portfolios.",
+        "HTTP 403 for the seeded Investor role."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-007",
+    "title": "API credential scope and revocation",
+    "role": "Administrator",
+    "pre": "Platform governance manage permission",
+    "steps": [
+      [
+        "Create an API_CLIENT with scopes [\"marketdata.view\"].",
+        "A single-use display reveals a token beginning nx_; no plaintext secret is returned in list responses."
+      ],
+      [
+        "Store the secret securely and use it without browser cookies to GET /api/institutional/market-data/observations.",
+        "HTTP 200."
+      ],
+      [
+        "Use the same token to GET /api/dashboard.",
+        "HTTP 403; owner privileges do not expand the token scope."
+      ],
+      [
+        "Select Revoke in Data & Platform Governance.",
+        "Client becomes Revoked."
+      ],
+      [
+        "Repeat the market-data request with the old token.",
+        "HTTP 401."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-008",
+    "title": "Cookie CSRF enforcement",
+    "role": "Administrator/developer",
+    "pre": "Authenticated browser cookies",
+    "steps": [
+      [
+        "POST a protected operation without X-CSRF-Token.",
+        "HTTP 403."
+      ],
+      [
+        "Repeat with the cookies plus an arbitrary Bearer header and no CSRF header.",
+        "HTTP 403; the additional header cannot bypass cookie protection."
+      ],
+      [
+        "Repeat with the legitimate matching CSRF header.",
+        "Request proceeds to normal permission and business validation."
+      ],
+      [
+        "Confirm failed attempts created no business record.",
+        "Register and database show no unintended mutation."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-009",
+    "title": "Order maker/checker",
+    "role": "Portfolio manager and Director",
+    "pre": "Portfolio with permitted instrument and mandate headroom",
+    "steps": [
+      [
+        "Create a small permitted Buy order with rationale and limit price.",
+        "Order is stored as Draft and pretrade checks display."
+      ],
+      [
+        "Submit the order.",
+        "Submitted/pending approval state is visible."
+      ],
+      [
+        "Try to approve as its maker.",
+        "Approval is denied."
+      ],
+      [
+        "Sign in as Director in a separate profile and approve.",
+        "Approval succeeds with checker identity and timestamp."
+      ],
+      [
+        "Refresh the order register.",
+        "The approved status persists."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-010",
+    "title": "Broker partial fills and overfill protection",
+    "role": "Dealer",
+    "pre": "Approved order quantity 100",
+    "steps": [
+      [
+        "Open OMS & Execution Evidence and enter a fill of 40 with a unique provider ExecID.",
+        "Order becomes Partially Filled and cumulative quantity is 40."
+      ],
+      [
+        "Enter a second distinct fill of 60.",
+        "Order becomes Filled and cumulative quantity is 100."
+      ],
+      [
+        "Attempt another fill of 1.",
+        "Request is rejected; cumulative quantity remains 100."
+      ],
+      [
+        "Inspect the order and audit trail.",
+        "Both valid fills retain source references; no overfill exists."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-011",
+    "title": "Provider replay handling",
+    "role": "Dealer/developer",
+    "pre": "Approved order with remaining quantity",
+    "steps": [
+      [
+        "Submit a valid execution report with a unique provider reference.",
+        "One execution is created."
+      ],
+      [
+        "Replay the identical report before the order closes.",
+        "The existing report is returned or replay is rejected without another fill."
+      ],
+      [
+        "Reuse the provider reference with a different price.",
+        "Request is rejected; original execution remains unchanged."
+      ],
+      [
+        "Count execution rows and compare cumulative quantity.",
+        "Only the original valid quantity is present."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-012",
+    "title": "Valid broker and custodian evidence",
+    "role": "Operations",
+    "pre": "An internal execution from the prior order cases",
+    "steps": [
+      [
+        "Copy its internal execution reference, ticker, side, currency, quantity, price, gross, fees and dates.",
+        "Fields match the internal execution exactly."
+      ],
+      [
+        "Upload matching TRADE evidence separately to the active Broker and Custodian sources.",
+        "Both source records are accepted with source IDs and content hashes."
+      ],
+      [
+        "Create a Trades reconciliation run for the trade date.",
+        "One internal execution is evaluated against each source."
+      ],
+      [
+        "Open the run detail.",
+        "The item is Matched with confidence 1.0 and both source records visible."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-013",
+    "title": "Currency discrepancy",
+    "role": "Operations",
+    "pre": "Dedicated execution and source references",
+    "steps": [
+      [
+        "Prepare broker evidence identical to the execution except for currency.",
+        "Use a different valid three-letter currency."
+      ],
+      [
+        "Ingest it and correct custodian evidence.",
+        "Evidence is retained for comparison."
+      ],
+      [
+        "Create the date\u2019s reconciliation run.",
+        "The item is a Break, never Matched."
+      ],
+      [
+        "Open differences.",
+        "Currency discrepancy and source identities are visible."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-014",
+    "title": "One-cent fee discrepancy",
+    "role": "Operations",
+    "pre": "Dedicated execution fixture",
+    "steps": [
+      [
+        "Prepare evidence with fees higher by 0.01; leave gross unchanged.",
+        "Payload has valid arithmetic and dates."
+      ],
+      [
+        "Ingest the discrepant source and matching opposite source.",
+        "Both are accepted as source evidence."
+      ],
+      [
+        "Run reconciliation.",
+        "A Break is recorded."
+      ],
+      [
+        "Read the fee differences and independently calculate the variance.",
+        "The 0.01 difference is retained and not absorbed by a percentage tolerance."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-015",
+    "title": "Incorrect gross amount rejected on ingestion",
+    "role": "Operations",
+    "pre": "Valid trade payload fixture",
+    "steps": [
+      [
+        "Change gross from 250.00 to 249.99 while quantity is 100 and price is 2.50.",
+        "The prepared file deliberately fails arithmetic."
+      ],
+      [
+        "Submit through the single-record endpoint.",
+        "HTTP 422."
+      ],
+      [
+        "Submit the same invalid row in CSV.",
+        "Import is rejected rather than silently accepting it."
+      ],
+      [
+        "Inspect source records.",
+        "No invalid row was committed."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-016",
+    "title": "Missing data and non-finite evidence",
+    "role": "Operations/developer",
+    "pre": "Valid trade fixture",
+    "steps": [
+      [
+        "Remove currency and submit.",
+        "HTTP 422; missing currency is not inferred."
+      ],
+      [
+        "Remove fees and submit.",
+        "HTTP 422; absent fees are not silently zero."
+      ],
+      [
+        "Submit NaN or Infinity as a numeric field.",
+        "Request is rejected."
+      ],
+      [
+        "Submit settlement before trade date.",
+        "HTTP 422; invalid chronology is rejected."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-017",
+    "title": "Wrong execution reference and orphan records",
+    "role": "Operations",
+    "pre": "Two different executions",
+    "steps": [
+      [
+        "Give source evidence an unrelated execution reference but similar price/quantity.",
+        "Payload remains a valid trade."
+      ],
+      [
+        "Run reconciliation.",
+        "It is not assigned to the unrelated execution."
+      ],
+      [
+        "Inspect run rows.",
+        "Missing internal-side evidence and orphan source evidence remain breaks."
+      ],
+      [
+        "Confirm one source record is not reused for two internal executions.",
+        "Each source candidate is consumed at most once."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-018",
+    "title": "Independent break resolution",
+    "role": "Operations maker and checker",
+    "pre": "Open reconciliation break",
+    "steps": [
+      [
+        "Open the break and record root cause plus resolution evidence in the note.",
+        "Resolution moves to Pending Checker."
+      ],
+      [
+        "Attempt to approve with the resolving user.",
+        "HTTP 409 maker/checker conflict."
+      ],
+      [
+        "Review evidence as Operations checker and approve.",
+        "Status becomes Resolved, not automatically Matched."
+      ],
+      [
+        "Inspect audit and differences.",
+        "Original discrepancy remains traceable alongside the approved explanation."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-019",
+    "title": "Reconciliation sign-off gates",
+    "role": "Operations checker",
+    "pre": "One run with an open break and one empty run",
+    "steps": [
+      [
+        "Attempt sign-off while a break or Pending Checker item exists.",
+        "Sign-off is blocked."
+      ],
+      [
+        "Attempt sign-off as the run maker.",
+        "Maker/checker conflict is returned."
+      ],
+      [
+        "Attempt to sign off an empty run.",
+        "The system blocks automatic no-activity sign-off."
+      ],
+      [
+        "Resolve all items in a populated run and sign off independently.",
+        "Run becomes Signed Off with checker and timestamp."
+      ],
+      [
+        "Repeat sign-off.",
+        "Duplicate sign-off is rejected."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-020",
+    "title": "Basic journal validation",
+    "role": "Accountant maker",
+    "pre": "Open accounting period",
+    "steps": [
+      [
+        "Create a journal for 250.00 with distinct debit/credit accounts, evidence and rationale.",
+        "Draft is saved."
+      ],
+      [
+        "Try the same account on both sides.",
+        "HTTP 422."
+      ],
+      [
+        "Try amount 250.001.",
+        "Sub-cent amount is rejected."
+      ],
+      [
+        "Try a blank evidence reference.",
+        "Submission is rejected."
+      ],
+      [
+        "Refresh and reopen the valid journal.",
+        "Exact amount, accounts and evidence persist."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-021",
+    "title": "Journal approval and separation",
+    "role": "Accountant maker/checker",
+    "pre": "Valid draft journal",
+    "steps": [
+      [
+        "Submit the draft as its maker.",
+        "Status becomes Pending Approval."
+      ],
+      [
+        "Attempt approval using the maker account.",
+        "Maker/checker conflict is returned."
+      ],
+      [
+        "Approve using accountingchecker with a review note.",
+        "Status becomes Approved and checker is recorded."
+      ],
+      [
+        "Attempt to approve again.",
+        "Invalid state transition is rejected."
+      ],
+      [
+        "Inspect the audit log.",
+        "Create, submit and approve events are distinct."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-022",
+    "title": "Balanced investment ledger batch",
+    "role": "Accountant maker/checker",
+    "pre": "Open November 2026 period",
+    "steps": [
+      [
+        "Create batch with CASH debit 250.00 and CAPITAL credit 250.00, date 2026-11-11, FX 1.00.",
+        "Batch is Pending Approval; totals equal 250.00 each."
+      ],
+      [
+        "Attempt self-approval.",
+        "Request is rejected."
+      ],
+      [
+        "Approve as independent accountant checker.",
+        "Both lines become Posted."
+      ],
+      [
+        "Reopen the register and inspect persisted amounts.",
+        "Amounts and functional amounts remain 250.00."
+      ],
+      [
+        "Attempt duplicate reference/transaction ingestion.",
+        "No duplicate posting is permitted."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-023",
+    "title": "Unbalanced and duplicate ledger lines",
+    "role": "Accountant maker",
+    "pre": "Open period",
+    "steps": [
+      [
+        "Submit debit 250.00 and credit 249.99.",
+        "Exact imbalance is rejected."
+      ],
+      [
+        "Submit repeated account/side lines within the same batch.",
+        "Request asks the maker to combine repeated lines."
+      ],
+      [
+        "Submit a blank account code.",
+        "Validation rejects the batch."
+      ],
+      [
+        "Inspect the ledger register after all failures.",
+        "No partial batch was committed."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-024",
+    "title": "FX rounding control",
+    "role": "Accountant maker",
+    "pre": "Open period",
+    "steps": [
+      [
+        "Use the documented 0.01, 0.01, 0.02 batch at FX 0.50.",
+        "Input currency balances but functional currency would not."
+      ],
+      [
+        "Submit the batch.",
+        "HTTP 422 functional-currency imbalance."
+      ],
+      [
+        "Use a balanced 250.00 debit and credit at FX 1.25.",
+        "Batch succeeds with 312.50 on each functional side."
+      ],
+      [
+        "Inspect results before approval.",
+        "Both input and functional currency totals are visible or confirmed in the API response/database."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-025",
+    "title": "Ledger effective date",
+    "role": "Accountant maker",
+    "pre": "November 2026 period",
+    "steps": [
+      [
+        "Submit a balanced batch dated 2026-12-01.",
+        "Request is rejected as outside the period month."
+      ],
+      [
+        "Submit an impossible calendar date.",
+        "Request is rejected."
+      ],
+      [
+        "Submit the same balanced data dated 2026-11-11.",
+        "Batch is staged successfully."
+      ],
+      [
+        "Reopen the batch.",
+        "The effective date is retained."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-026",
+    "title": "Period close and lock",
+    "role": "Accountant checker",
+    "pre": "Period with an unapproved journal and unsigned reconciliation",
+    "steps": [
+      [
+        "Open close precheck.",
+        "Pending journals, ledger entries and relevant unsigned reconciliations appear as blockers."
+      ],
+      [
+        "Attempt close with a note.",
+        "HTTP 409; period stays Open."
+      ],
+      [
+        "Complete approvals and independent reconciliation sign-off.",
+        "Precheck becomes ready only after all blockers are cleared."
+      ],
+      [
+        "Close the period.",
+        "Period becomes Closed; approved journals become Posted."
+      ],
+      [
+        "Attempt a new journal or ledger batch in the closed period.",
+        "The lock blocks the write."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-027",
+    "title": "Report placeholder release gate",
+    "role": "Accountant maker and Compliance",
+    "pre": "Client portfolio and reporting dates",
+    "steps": [
+      [
+        "Create a Client Portfolio Report in Documents & Templates.",
+        "Draft contains source snapshot and validation state."
+      ],
+      [
+        "Attempt approval without completing source evidence and fees.",
+        "Approval is blocked."
+      ],
+      [
+        "Open report and select Complete source evidence as the maker.",
+        "Evidence form opens."
+      ],
+      [
+        "Enter verified source references, cash, aggregate value, actual fees, income, withholding and benefits notes; confirm verification.",
+        "Draft is saved and revalidated."
+      ],
+      [
+        "Review any remaining validation issues.",
+        "Unreconciled totals remain blocked rather than being auto-adjusted."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-028",
+    "title": "Report arithmetic and period validation",
+    "role": "Accountant maker",
+    "pre": "Draft report",
+    "steps": [
+      [
+        "Enter aggregate value different from holdings plus cash by 0.01.",
+        "Validation fails."
+      ],
+      [
+        "Correct aggregate value using the independently reconciled statement.",
+        "Total check passes."
+      ],
+      [
+        "Attempt to create a reporting period longer than three calendar months.",
+        "Period validation fails."
+      ],
+      [
+        "Try an end date before the start date.",
+        "Request or validation is rejected."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-029",
+    "title": "Report independent approval and delivery",
+    "role": "Compliance and Client Services",
+    "pre": "Complete validated draft report",
+    "steps": [
+      [
+        "Attempt approval as the report maker.",
+        "Maker/checker conflict."
+      ],
+      [
+        "Approve as Compliance with evidence review note.",
+        "Report becomes Approved."
+      ],
+      [
+        "Attempt to edit approved report data.",
+        "Draft-only mutation is rejected."
+      ],
+      [
+        "Deliver using Client Services.",
+        "Delivery status/evidence is recorded."
+      ],
+      [
+        "Open the client portal as the relevant investor.",
+        "Only that client\u2019s released report is available. A delivery timestamp alone does not prove email transport; verify any external delivery separately."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-030",
+    "title": "Report template source register",
+    "role": "Compliance",
+    "pre": "Template catalogue available",
+    "steps": [
+      [
+        "Open each of the nine report/control templates.",
+        "Required fields, sections and release controls display."
+      ],
+      [
+        "Compare the source-mapping document and the referenced SECZim publications.",
+        "Code and directive references are traceable."
+      ],
+      [
+        "Review Capital Adequacy Evidence Schedule.",
+        "It is identified as an evidence schedule requiring the current prescribed filing form."
+      ],
+      [
+        "Record compliance-owner sign-off and any current form/circular changes.",
+        "No claim of SECZim certification or automatic filing is made."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-031",
+    "title": "Market observation chronology and approval",
+    "role": "Operations and checker",
+    "pre": "Known instrument",
+    "steps": [
+      [
+        "Stage an observation with a future timestamp.",
+        "Rejected."
+      ],
+      [
+        "Stage one older than the configured ten-day intake threshold.",
+        "Rejected; no unimplemented override is implied."
+      ],
+      [
+        "Stage a current observation with source and provider reference.",
+        "Pending Checker."
+      ],
+      [
+        "Attempt self-approval then use independent checker.",
+        "Self-approval denied; independent approval succeeds."
+      ],
+      [
+        "Replay identical evidence.",
+        "No second observation is created."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-032",
+    "title": "Security identifier workflow",
+    "role": "Operations and checker",
+    "pre": "Known instrument",
+    "steps": [
+      [
+        "Use Add Identifier with a controlled type, value, source and effective date.",
+        "Pending Checker record is created."
+      ],
+      [
+        "Read the identifiers endpoint /api/institutional/security-master/identifiers.",
+        "The saved identifier appears."
+      ],
+      [
+        "Approve via the identifiers approval endpoint as independent checker.",
+        "Approved status and checker persist."
+      ],
+      [
+        "Repeat the identifier/type/effective-date combination.",
+        "Duplicate is rejected."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-033",
+    "title": "Point-in-time issuer fundamental",
+    "role": "Analyst and Director",
+    "pre": "Source document and content hash",
+    "steps": [
+      [
+        "Stage a fundamental with instrument, metric, reporting period, publication time and source hash.",
+        "Record remains Pending Checker."
+      ],
+      [
+        "Confirm publication time includes timezone through the API.",
+        "Time is retained; timezone-less input is rejected."
+      ],
+      [
+        "Try approval as the maker.",
+        "Denied by role or maker/checker."
+      ],
+      [
+        "Approve as Director.",
+        "Approval persists without changing the original period, publication time or source hash."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-034",
+    "title": "Risk run reference calculation",
+    "role": "Portfolio manager and Director",
+    "pre": "Known portfolio and 20+ return observations",
+    "steps": [
+      [
+        "Open Risk Analytics; enter NAV, confidence and return series.",
+        "Input is accepted only with required observations."
+      ],
+      [
+        "Run and stage for review.",
+        "VaR/ES and input/version snapshot are saved."
+      ],
+      [
+        "Independently sort losses and reproduce the nearest-rank convention stated by the UI.",
+        "Results agree to displayed rounding."
+      ],
+      [
+        "Approve as Director.",
+        "Independent approval is recorded; it does not certify a production factor model."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-035",
+    "title": "Optimisation constraints",
+    "role": "Portfolio manager",
+    "pre": "Known portfolio",
+    "steps": [
+      [
+        "Enter two unique assets, current weights [0.5,0.5], feasible bounds and symmetric covariance.",
+        "Proposal is created for review."
+      ],
+      [
+        "Use lower bounds [0.6,0.6].",
+        "Infeasible bounds rejected."
+      ],
+      [
+        "Use duplicate asset keys.",
+        "Rejected."
+      ],
+      [
+        "Use current weights outside specified bounds.",
+        "Rejected."
+      ],
+      [
+        "Check sum of returned weights, bounds and turnover against inputs.",
+        "Constraints hold within stated numerical precision; no orders are automatically routed."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-036",
+    "title": "Private-market evidence approval",
+    "role": "Authorised LP manager/checker",
+    "pre": "LP manage and approve permissions configured",
+    "steps": [
+      [
+        "Create a CALL record with amount, currency, effective date and evidence.",
+        "Pending Checker."
+      ],
+      [
+        "Attempt self-approval.",
+        "Denied."
+      ],
+      [
+        "Review independently and approve.",
+        "Record becomes Approved."
+      ],
+      [
+        "Compare to the underlying capital-call notice.",
+        "Amounts and evidence agree; the record itself does not execute a bank payment."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-037",
+    "title": "Compliance rule version and evaluation",
+    "role": "Compliance maker/checker",
+    "pre": "Two distinct users with required permissions",
+    "steps": [
+      [
+        "Create a rule issuer_concentration_pct <= 10.",
+        "A new Pending Checker version is created."
+      ],
+      [
+        "Try to evaluate before approval.",
+        "Rejected."
+      ],
+      [
+        "Approve using a different user.",
+        "Rule becomes Active."
+      ],
+      [
+        "Evaluate value 9 and then 11 for separate subjects.",
+        "Pass and Breach respectively, with input snapshots."
+      ],
+      [
+        "Inspect both evaluations and audit events.",
+        "Rule version and measured input are traceable."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-038",
+    "title": "Integration queue idempotency",
+    "role": "Administrator",
+    "pre": "Governed integration connection",
+    "steps": [
+      [
+        "Queue a job with a unique idempotency key and payload.",
+        "One queued record is stored."
+      ],
+      [
+        "Replay identical type/key/payload.",
+        "Existing job returned without duplication."
+      ],
+      [
+        "Reuse key with a changed payload.",
+        "Conflict returned."
+      ],
+      [
+        "Inspect attempts and status.",
+        "Queue metadata is accurate; do not expect processing without an implemented worker/adapter."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-039",
+    "title": "Data lineage and document evidence",
+    "role": "Operations",
+    "pre": "Source document available",
+    "steps": [
+      [
+        "Upload an approved evidence file in Documents & Templates.",
+        "File metadata and hash persist."
+      ],
+      [
+        "Create a lineage record linking output ID to source ID and transformation.",
+        "Lineage record is saved."
+      ],
+      [
+        "Open the source and compare its hash independently.",
+        "Hash agrees with retained content."
+      ],
+      [
+        "Inspect audit record.",
+        "Actor and output/source references are recorded."
+      ]
+    ],
+    "priority": "High"
+  },
+  {
+    "id": "UAT-040",
+    "title": "Governance approval bypass regression",
+    "role": "Administrator/developer",
+    "pre": "Platform manage permission",
+    "steps": [
+      [
+        "POST a non-API governance record with status Approved in the payload.",
+        "Server stores it as Draft."
+      ],
+      [
+        "Attempt approval as maker.",
+        "Maker/checker conflict."
+      ],
+      [
+        "Approve using a second authorised user.",
+        "Approved status is achieved only through the approval route."
+      ],
+      [
+        "Inspect the audit chain.",
+        "Creation and approval remain separate events."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-041",
+    "title": "Fresh installation and migration",
+    "role": "Developer",
+    "pre": "Clean PostgreSQL staging database and valid environment",
+    "steps": [
+      [
+        "Build the container and start the database using the handbook.",
+        "Database becomes healthy."
+      ],
+      [
+        "Run alembic upgrade head.",
+        "Revision 20261111v32 is installed."
+      ],
+      [
+        "Run alembic current and inspect journal/ledger column types.",
+        "Revision matches and monetary columns are NUMERIC(24,2)."
+      ],
+      [
+        "Start app and call /api/health and /api/ready.",
+        "Both return healthy responses."
+      ],
+      [
+        "Run scripts/verify_release.sh and retain logs.",
+        "All application acceptance tests must pass before release."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-042",
+    "title": "Upgrade safety and sub-cent legacy data",
+    "role": "Developer and Accountant",
+    "pre": "Restored copy of an existing V3 database",
+    "steps": [
+      [
+        "Back up database and document storage; record checksums.",
+        "Restorable evidence is retained."
+      ],
+      [
+        "Identify legacy monetary rows with more than two meaningful decimal places.",
+        "Accountant reviews the exception list."
+      ],
+      [
+        "Attempt migration with a deliberate sub-cent legacy amount in staging.",
+        "Migration stops for reconciliation rather than silently discarding precision."
+      ],
+      [
+        "Resolve the fixture under an approved accounting process and rerun migration.",
+        "Upgrade succeeds and totals reconcile before/after."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-043",
+    "title": "Backup and restoration",
+    "role": "Developer and business owner",
+    "pre": "Populated staging environment",
+    "steps": [
+      [
+        "Create a database backup and matching document-volume archive while writes are quiesced.",
+        "Both artifacts and release checksum are retained."
+      ],
+      [
+        "Restore to a new isolated database and document volume.",
+        "Restoration completes without altering the original environment."
+      ],
+      [
+        "Open known journal, reconciliation and report IDs.",
+        "Records, evidence links and hashes match the source."
+      ],
+      [
+        "Compare control totals and audit verification.",
+        "No unexplained difference."
+      ],
+      [
+        "Measure recovery duration and data cut-off.",
+        "Documented RTO/RPO evidence is accepted by the business owner."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-044",
+    "title": "Concurrency and tenant acceptance",
+    "role": "Developer",
+    "pre": "Two test organisations and concurrent clients",
+    "steps": [
+      [
+        "Attempt cross-organisation record IDs for ledger, reports and reconciliation.",
+        "No cross-tenant data or mutation is allowed."
+      ],
+      [
+        "Send concurrent execution fills exceeding approved quantity in aggregate.",
+        "No overfill is committed; conflicting request fails."
+      ],
+      [
+        "Race journal creation against period close in PostgreSQL.",
+        "No entry commits into a period closed first."
+      ],
+      [
+        "Retain transactions, request IDs and row counts.",
+        "Control outcomes are reproducible; any failure blocks release."
+      ]
+    ],
+    "priority": "Critical"
+  },
+  {
+    "id": "UAT-045",
+    "title": "Final business acceptance",
+    "role": "CIO/COO, Finance, Compliance, Technology",
+    "pre": "All preceding cases completed",
+    "steps": [
+      [
+        "Review the UAT tracker, automated results and defects together.",
+        "Every critical case has evidence and a named tester."
+      ],
+      [
+        "Review financial/reconciliation control totals and source statements.",
+        "Finance and Operations agree on the reconciled results."
+      ],
+      [
+        "Review report templates and current SECZim forms with Compliance.",
+        "Local filing requirements and manual steps are explicitly approved."
+      ],
+      [
+        "Review integrations, model validation, security, restore and monitoring evidence.",
+        "Outstanding deployment-specific dependencies are either completed or release is blocked."
+      ],
+      [
+        "Record signed acceptance with release hash, database revision and cutover owner.",
+        "Production cutover is authorised only for the accepted scope."
+      ]
+    ],
+    "priority": "Critical"
+  }
+]

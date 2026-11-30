@@ -94,6 +94,10 @@ export function buildTasks(completion: PackCompletion, certificates: ReturnType<
           label = `${certificates.expiring} expiring`;
         }
       }
+    } else if (s.key === 'compliance' && certificates.expired > 0) {
+      // expired required evidence blocks submission: surface it as such rather than as a generic "remaining"
+      status = 'EXPIRED';
+      label = `${certificates.expired} expired: renew to submit`;
     } else if (state === 'IN_PROGRESS') {
       status = 'IN_PROGRESS';
       label = `${c.missing.length} remaining`;

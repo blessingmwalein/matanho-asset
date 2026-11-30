@@ -18,6 +18,7 @@
     "seed:build": "nest build && node dist/seed/index.js",
     "seed:build:reset": "nest build && node dist/seed/index.js --reset",
     "roles:sync": "node dist/seed/sync-roles.js",
+    "roles:apply-defaults": "node dist/seed/apply-role-defaults.js",
     "seed:only": "nest build && node dist/seed/index.js --only="
   },
   "dependencies": {

@@ -47,6 +47,16 @@ export interface ActivityItem {
   documentId: string | null;
 }
 
+/** How a client-facing return was measured. Printed beside every return figure. */
+export interface ReturnMethod {
+  code: 'TWR' | 'OFFICIAL_LOCK';
+  label: string;
+  detail: string;
+  /** references of locked official returns used in place of the engine figure */
+  official: string[];
+  window: { start: string; end: string } | null;
+}
+
 export interface Overview {
   account: { id: string; name: string; ref: string; type: string } | null;
   currency: string;
@@ -58,6 +68,7 @@ export interface Overview {
   ytdReturnPct: number | null;
   benchmarkYtdPct: number | null;
   oneYearReturnPct: number | null;
+  returnMethod: ReturnMethod;
   unfundedCommitments: Money;
   distributionsYtd: Money;
   distributionsToDate: Money;
@@ -127,6 +138,7 @@ export interface PortfolioDetail {
   description: string | null;
   value: Money;
   returns: { ytd: number | null; bench: number | null; oneYear: number | null; sinceInception: number | null };
+  returnMethod: ReturnMethod;
   series: SeriesPoint[];
   holdings: Array<{ ticker: string; name: string; assetClass: string; assetClassLabel: string; quantity: Money; price: Money; marketValue: Money; weightPct: number; valuationDate: string }>;
   documents: DocRef[];

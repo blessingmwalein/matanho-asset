@@ -1,8 +1,19 @@
 import { Body, Controller, Get, Param, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { addItemNoteSchema, listQuerySchema, P, RECON_ITEM_KINDS, RECON_STATUSES, resolveExceptionSchema, runReconciliationSchema } from '@nexus/shared';
-import { Perms } from '../../common/auth/decorators';
+import {
+  addItemNoteSchema,
+  confirmResolutionSchema,
+  listQuerySchema,
+  P,
+  proposeResolutionSchema,
+  RECON_ITEM_KINDS,
+  RECON_STATUSES,
+  rejectResolutionSchema,
+  resolveExceptionSchema,
+  runReconciliationSchema,
+} from '@nexus/shared';
+import { AnyPerm, Perms } from '../../common/auth/decorators';
 import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { ApiListQuery, ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
 import { ReconciliationEngine } from './reconciliation.engine';
@@ -66,6 +77,33 @@ export class ReconciliationController {
   @ApiZodBody(resolveExceptionSchema)
   resolve(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(resolveExceptionSchema)) body: z.infer<typeof resolveExceptionSchema>) {
     return this.svc.resolveException(ctx, id, body.note);
+  }
+
+  /**
+   * Maker step: propose how a break is resolved (code, note, posted-evidence reference). The break stays open until a different user with
+   * reconciliation.resolve confirms it. Cash and holdings breaks can be closed no other way.
+   */
+  @Post('exceptions/:id/propose-resolution')
+  @AnyPerm(P.RECON_RESOLVE, P.RECON_RUN)
+  @ApiZodBody(proposeResolutionSchema)
+  propose(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(proposeResolutionSchema)) body: z.infer<typeof proposeResolutionSchema>) {
+    return this.svc.proposeResolution(ctx, id, body);
+  }
+
+  /** Checker step: a different user confirms the proposal, which closes the exception (403 when the confirmer is the proposer). */
+  @Post('exceptions/:id/confirm-resolution')
+  @Perms(P.RECON_RESOLVE)
+  @ApiZodBody(confirmResolutionSchema)
+  confirm(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(confirmResolutionSchema)) body: z.infer<typeof confirmResolutionSchema>) {
+    return this.svc.confirmResolution(ctx, id, body.note);
+  }
+
+  /** Withdraw a proposal (with a reason) so the break stays open and a different resolution can be proposed. */
+  @Post('exceptions/:id/reject-resolution')
+  @Perms(P.RECON_RESOLVE)
+  @ApiZodBody(rejectResolutionSchema)
+  rejectResolution(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(rejectResolutionSchema)) body: z.infer<typeof rejectResolutionSchema>) {
+    return this.svc.rejectResolution(ctx, id, body.reason);
   }
 
   /** Raises a question with the custodian that holds the account: a notification to that organisation plus an audit event. */

@@ -47,7 +47,7 @@ export interface LiquidityInputs {
   params: Pick<RiskParams, 'baselineOutflowPct' | 'liquidityFixedIncomeFactor'>;
   scenarios: LiquidityScenarios;
   notices: Array<{ id: string; ref: string; kind: 'CALL' | 'DISTRIBUTION'; status: string; amount: Prisma.Decimal; issueDate: Date; dueDate: Date | null; fund: FundRef }>;
-  items: Array<{ id: string; kind: ForecastKind; scenario: ForecastScenario; expectedDate: Date; amount: Prisma.Decimal; currency: string; probability: Prisma.Decimal; label: string | null; fund: FundRef | null }>;
+  items: Array<{ id: string; kind: ForecastKind; scenario: ForecastScenario; expectedDate: Date; amount: Prisma.Decimal; currency: string; probability: Prisma.Decimal; label: string | null; fund: FundRef | null; portfolioId: string | null }>;
   sources: Array<{ id: string; kind: LiquiditySourceKind; name: string; amount: Prisma.Decimal; currency: string; asOf: Date; note: string | null }>;
 }
 
@@ -354,7 +354,7 @@ export class LiquidityService {
         this.prisma.cashflowForecastItem.findMany({
           where: { status: 'FORECAST' },
           orderBy: [{ expectedDate: 'asc' }, { createdAt: 'asc' }],
-          select: { id: true, kind: true, scenario: true, expectedDate: true, amount: true, currency: true, probability: true, label: true, fund: { select: { id: true, ref: true, name: true } } },
+          select: { id: true, kind: true, scenario: true, expectedDate: true, amount: true, currency: true, probability: true, label: true, portfolioId: true, fund: { select: { id: true, ref: true, name: true } } },
         }),
         this.prisma.liquiditySource.findMany({ where: { isActive: true }, orderBy: [{ kind: 'asc' }, { name: 'asc' }], select: { id: true, kind: true, name: true, amount: true, currency: true, asOf: true, note: true } }),
       ]);
@@ -399,6 +399,18 @@ export class LiquidityService {
   async horizon(days = 90, scenario: ForecastScenario = 'BASE', opts: Omit<ComputeOptions, 'days' | 'scenario'> & { book?: LiquidityBook } = {}): Promise<LiquidityHorizon> {
     const { book, ...rest } = opts;
     return computeHorizon(await this.load(book), { ...rest, days, scenario });
+  }
+
+  /**
+   * 30-day cover (BASE scenario) of ONE portfolio, for a portfolio-scoped LIQUIDITY_COVER_MIN limit. Same formula as the firm figure, restricted
+   * to what belongs to the portfolio: its own cash and fixed income as resources, the baseline outflow on its own value, and only the forecast
+   * items tagged to it (CashflowForecastItem.portfolioId). Issued capital-call notices and the house liquidity sources are firm-level (they hang
+   * on commitments and the house account, not on a portfolio), so they are not part of a portfolio's cover.
+   */
+  async cover30ForPortfolio(portfolioId: string, book: LiquidityBook): Promise<number | null> {
+    const flows = await this.loadFlows();
+    const inputs: LiquidityInputs = { ...flows, notices: [], sources: [], items: flows.items.filter((i) => i.portfolioId === portfolioId), book };
+    return computeHorizon(inputs, { days: COVER_WINDOW_DAYS, scenario: 'BASE', step: 0 }).cover30;
   }
 
   /** 30-day cover (BASE scenario) or null when nothing falls due. */

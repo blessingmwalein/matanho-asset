@@ -14,7 +14,7 @@ import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { Panel } from '@/components/nx/layout';
 import { OsPageHeader } from '@/components/os/os-ui';
 import { SimpleStatus, Tag } from '@/components/nx/status';
-import type { HoldingRow, PortfolioOption } from './types';
+import { portfolioOptionLabel, type HoldingRow, type PortfolioOption } from './types';
 
 type Row = HoldingRow;
 interface HoldingsPage extends Paged<Row> {
@@ -90,7 +90,7 @@ export function HoldingsRegister({ initialPortfolioId }: { initialPortfolioId?: 
       <Panel>
         <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={list.reset}>Clear filters</Button> : undefined}>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search security, portfolio, investor…" />
-          <FilterSelect label="Portfolio" value={f.portfolioId} onChange={(v) => list.setFilter('portfolioId', v)} options={(portfolios.data ?? []).map((p) => ({ value: p.id, label: `${p.ref} · ${p.name}` }))} />
+          <FilterSelect label="Portfolio" value={f.portfolioId} onChange={(v) => list.setFilter('portfolioId', v)} options={(portfolios.data ?? []).map((p) => ({ value: p.id, label: portfolioOptionLabel(p) }))} />
           <FilterSelect label="Asset class" value={f.assetClass} onChange={(v) => list.setFilter('assetClass', v)} options={ASSET_CLASSES.map((a) => ({ value: a, label: ASSET_CLASS_LABELS[a] }))} />
           <FilterSelect label="Status" value={f.status} onChange={(v) => list.setFilter('status', v)} options={HOLDING_STATUSES.map((s) => ({ value: s, label: titleCase(s) }))} />
         </FilterBar>

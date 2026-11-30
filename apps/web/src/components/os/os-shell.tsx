@@ -4,16 +4,18 @@ import * as React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { ChevronDown, ChevronLeft, ChevronRight, LayoutGrid, LogOut, Menu, Minimize2, ShieldCheck, X } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, LogOut, Menu, Minimize2, ShieldCheck, X } from 'lucide-react';
 import { hasPermission, initials } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCatClock } from '@/lib/cat-time';
+import { DisplayCurrencyBoundary, DisplayCurrencyNotice, DisplayCurrencyProvider, useDisplayCurrency } from '@/lib/display-currency';
 import { describeHours, marketOpenAt, usePublicSettings } from '@/lib/public-settings';
-import { activeTab, matchWorkspace, OS_WORKSPACES, type NavCounts, type OsWorkspace } from '@/lib/os-nav';
+import { activeTab, matchWorkspace, OS_GROUPS, resolveNav, type NavCounts, type NavEntry, type OsWorkspace } from '@/lib/os-nav';
 import { useLogout, useSession } from '@/lib/session';
+import { createViewerPref } from '@/lib/viewer-pref';
 import { cn } from '@/lib/utils';
 import { Monogram, Wordmark } from '@/components/nx/brand';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Popover, PopoverContent, PopoverTrigger, Tooltip } from '@/components/ui/menus';
+import { DropdownMenu, DropdownMenuCheckItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, Tooltip } from '@/components/ui/menus';
 import { CrumbProvider } from '@/components/shell/crumbs';
 import { GlobalSearch, NotificationsBell } from '@/components/shell/shared';
 
@@ -21,103 +23,181 @@ const COLLAPSE_KEY = 'nx.os.sidebar.collapsed';
 const W_OPEN = '19.5rem';
 const W_RAIL = '5.9rem';
 
-function useVisibleWorkspaces() {
-  const { data: user } = useSession();
-  return React.useMemo(
-    () => OS_WORKSPACES.filter((w) => !w.perm || hasPermission(user?.permissions, w.perm)),
-    [user?.permissions],
-  );
-}
+/** Workspaces the viewer has folded in the sidebar (everything is expanded by default). Per viewer, localStorage only. */
+const navFoldedPref = createViewerPref<string[]>(
+  'nx.os.nav.folded',
+  [],
+  (raw) => {
+    try {
+      const v: unknown = JSON.parse(raw ?? '[]');
+      return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+    } catch {
+      return [];
+    }
+  },
+  (v) => JSON.stringify(v),
+);
 
 function badgeFor(ws: OsWorkspace, counts: NavCounts | undefined): number {
   return (ws.badge ?? []).reduce((a, k) => a + (counts?.[k] ?? 0), 0);
 }
 
 /* ═══ Sidebar ═══════════════════════════════════════════════════════════════ */
+/** "14:05" in CAT (the platform's reporting clock), never the viewer's or the server's local zone. */
+const catHm = (ms: number) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Africa/Harare', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+
 function ServicesStatus() {
   const q = useQuery({ queryKey: ['os-health'], queryFn: () => api<{ status: string }>('/health'), refetchInterval: 60_000, retry: false });
   const ok = q.data?.status === 'ok';
-  const [syncedAt] = React.useState(() => Date.now());
+  // Any clock-derived text is only produced after mount (null on the server and while hydrating), otherwise the server's
+  // time / timezone and the browser's would differ in the HTML and React would throw hydration error #418 on every load.
+  const [now, setNow] = React.useState<number | null>(null);
+  React.useEffect(() => {
+    setNow(Date.now());
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  const syncedAt = q.dataUpdatedAt || now;
   const label = q.isLoading ? 'Checking services…' : ok ? 'All services operational' : 'Service degraded';
+  const sync = now === null || syncedAt === null || now - syncedAt < 90_000 ? 'Last sync just now' : `Last sync ${catHm(syncedAt)} CAT`;
   return (
     <div className="flex items-start gap-2.5 px-1">
       <span className={cn('mt-[7px] size-2 shrink-0 rounded-full', q.isLoading ? 'bg-ink-3' : ok ? 'bg-success' : 'bg-danger')} />
       <div className="min-w-0 leading-tight">
         <div className="truncate text-[13px] font-bold text-foreground">{label}</div>
-        <div className="text-[12px] text-muted-foreground">{q.dataUpdatedAt && Date.now() - q.dataUpdatedAt < 90_000 ? 'Last sync just now' : `Last sync ${new Date(syncedAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`}</div>
+        <div className="text-[12px] text-muted-foreground">{sync}</div>
       </div>
     </div>
   );
 }
 
-function AllWorkspaces({ workspaces }: { workspaces: OsWorkspace[] }) {
-  return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <button className="flex h-[40px] w-full items-center justify-between rounded-[12px] border border-[#e1e6ee] bg-[#fafbfc] px-3.5 text-left outline-none transition-colors hover:border-[#c8d3e2] hover:bg-white focus-visible:ring-2 focus-visible:ring-primary/30">
-          <span className="text-[14px] font-bold text-foreground">All workspaces</span>
-          <span className="text-[13px] font-semibold text-muted-foreground">{workspaces.length} available</span>
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-[300px] p-1.5">
-        <div className="nx-scroll max-h-[420px] overflow-y-auto">
-          {workspaces.map((w) => (
-            <div key={w.key} className="mb-1 last:mb-0">
-              <Link href={w.href} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-semibold hover:bg-surface-sunken">
-                <w.icon className="size-4 text-ink-3" strokeWidth={1.8} /> {w.label}
-              </Link>
-              {w.tabs && w.tabs.length > 1 && (
-                <div className="ml-[34px] grid">
-                  {w.tabs.map((t) => (
-                    <Link key={t.href} href={t.href} className="rounded-md px-2 py-1 text-[12px] text-muted-foreground hover:bg-surface-sunken hover:text-foreground">
-                      {t.label}
-                    </Link>
-                  ))}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
+const CAPTION = 'px-2 pb-1.5 pt-3.5 text-[11.5px] font-extrabold uppercase tracking-[0.12em] text-[#6d7785]';
+
+function NavBadge({ count, active }: { count: number; active: boolean }) {
+  return <span className={cn('num grid min-w-[26px] shrink-0 place-items-center rounded-[8px] px-1.5 py-[3px] text-[12px] font-bold', active ? 'bg-white text-[#2052dc]' : 'bg-[#f1f3f7] text-[#333]')}>{count}</span>;
 }
 
 function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolean; onToggle?: () => void; onNavigate?: () => void }) {
   const pathname = usePathname();
-  const workspaces = useVisibleWorkspaces();
+  const session = useSession();
+  const nav = React.useMemo(() => resolveNav(session.data?.permissions), [session.data?.permissions]);
   const counts = useQuery({ queryKey: ['nav-counts'], queryFn: () => api<NavCounts>('/dashboard/nav-counts'), refetchInterval: 60_000, retry: false });
   const current = matchWorkspace(pathname);
+  const folded = navFoldedPref.use();
+  const scrollerRef = React.useRef<HTMLDivElement>(null);
 
-  const renderItem = (w: OsWorkspace) => {
-    const active = current?.key === w.key;
-    const count = badgeFor(w, counts.data);
-    const link = (
-      <Link
-        href={w.href}
-        onClick={onNavigate}
-        aria-current={active ? 'page' : undefined}
-        className={cn(
-          'group relative flex items-center rounded-[12px] border text-[14.5px] font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40',
-          collapsed ? 'mx-auto size-[44px] justify-center [@media(max-height:820px)]:size-[38px]' : 'h-[44px] gap-3 px-3 [@media(max-height:820px)]:h-[38px]',
-          active ? 'border-[#d3e0ff] bg-[#eef3ff] font-semibold text-[#2052dc]' : 'border-transparent text-[#111827] hover:bg-[#f3f6fb]',
-        )}
-      >
-        <w.icon className={cn('size-[19px] shrink-0', active ? 'text-[#245cff]' : 'text-[#2b3340] group-hover:text-foreground')} strokeWidth={1.7} />
-        {!collapsed && <span className="min-w-0 flex-1 truncate">{w.label}</span>}
-        {count > 0 &&
-          (collapsed ? (
-            <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-[#245cff]" />
-          ) : (
-            <span className={cn('num grid min-w-[26px] place-items-center rounded-[8px] px-1.5 py-[3px] text-[12px] font-bold', active ? 'bg-white text-[#2052dc]' : 'bg-[#f1f3f7] text-[#333]')}>{count}</span>
-          ))}
-      </Link>
+  // The expanded list is long: keep the page you are on in view inside the sidebar's own scroll area.
+  React.useEffect(() => {
+    try {
+      scrollerRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.scrollIntoView({ block: 'nearest' });
+    } catch {
+      /* cosmetic only */
+    }
+  }, [pathname, session.isLoading]);
+
+  // Moving into a workspace the viewer had folded opens it again, so the page you are on is always visible.
+  React.useEffect(() => {
+    if (current && folded.includes(current.key)) navFoldedPref.set(folded.filter((k) => k !== current.key));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.key]);
+
+  const toggleFold = (key: string) => navFoldedPref.set(folded.includes(key) ? folded.filter((k) => k !== key) : [...folded, key]);
+
+  /** Collapsed rail: an icon per workspace with a tooltip. */
+  const renderRail = ({ ws, landing }: NavEntry) => {
+    const active = current?.key === ws.key;
+    const count = badgeFor(ws, counts.data);
+    return (
+      <li key={ws.key}>
+        <Tooltip content={ws.label}>
+          <Link
+            href={landing}
+            onClick={onNavigate}
+            aria-label={ws.label}
+            aria-current={active ? 'page' : undefined}
+            className={cn(
+              'group relative mx-auto flex size-[44px] items-center justify-center rounded-[12px] border outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 [@media(max-height:820px)]:size-[38px]',
+              active ? 'border-[#d3e0ff] bg-[#eef3ff]' : 'border-transparent hover:bg-[#f3f6fb]',
+            )}
+          >
+            <ws.icon className={cn('size-[19px] shrink-0', active ? 'text-[#245cff]' : 'text-[#2b3340] group-hover:text-foreground')} strokeWidth={1.7} />
+            {count > 0 && <span className="absolute right-1.5 top-1.5 size-2 rounded-full bg-[#245cff]" />}
+          </Link>
+        </Tooltip>
+      </li>
     );
-    return <li key={w.key}>{collapsed ? <Tooltip content={w.label}>{link}</Tooltip> : link}</li>;
   };
 
-  const main = workspaces.filter((w) => w.group === 'workspace');
-  const platform = workspaces.filter((w) => w.group === 'platform');
+  /** Expanded sidebar: a workspace row; workspaces with several pages list them as links underneath (fold with the chevron). */
+  const renderEntry = ({ ws, pages, landing }: NavEntry) => {
+    const active = current?.key === ws.key;
+    const count = badgeFor(ws, counts.data);
+    const rowBase = 'group relative flex h-[44px] items-center rounded-[12px] border text-[14.5px] font-medium transition-colors [@media(max-height:820px)]:h-[38px]';
+    const linkFocus = 'outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
+
+    if (pages.length === 0) {
+      return (
+        <li key={ws.key}>
+          <Link
+            href={landing}
+            onClick={onNavigate}
+            aria-current={active ? 'page' : undefined}
+            className={cn(rowBase, 'gap-3 px-3', linkFocus, active ? 'border-[#d3e0ff] bg-[#eef3ff] font-semibold text-[#2052dc]' : 'border-transparent text-[#111827] hover:bg-[#f3f6fb]')}
+          >
+            <ws.icon className={cn('size-[19px] shrink-0', active ? 'text-[#245cff]' : 'text-[#2b3340] group-hover:text-foreground')} strokeWidth={1.7} />
+            <span className="min-w-0 flex-1 truncate">{ws.label}</span>
+            {count > 0 && <NavBadge count={count} active={active} />}
+          </Link>
+        </li>
+      );
+    }
+
+    const open = !folded.includes(ws.key);
+    const listId = `nav-${ws.key}`;
+    const page = active ? activeTab({ ...ws, tabs: pages }, pathname) : undefined;
+    return (
+      <li key={ws.key}>
+        <div className={cn(rowBase, 'pr-1.5', active ? 'border-[#e3ecff] bg-[#f6f9ff] font-semibold text-[#2052dc]' : 'border-transparent text-[#111827] hover:bg-[#f3f6fb]')}>
+          <Link href={landing} onClick={onNavigate} className={cn('flex h-full min-w-0 flex-1 items-center gap-3 rounded-[12px] pl-3 pr-1', linkFocus)}>
+            <ws.icon className={cn('size-[19px] shrink-0', active ? 'text-[#245cff]' : 'text-[#2b3340] group-hover:text-foreground')} strokeWidth={1.7} />
+            <span className="min-w-0 flex-1 truncate">{ws.label}</span>
+          </Link>
+          {count > 0 && <NavBadge count={count} active={false} />}
+          <button
+            type="button"
+            onClick={() => toggleFold(ws.key)}
+            aria-expanded={open}
+            aria-controls={listId}
+            aria-label={`${open ? 'Collapse' : 'Expand'} ${ws.label}`}
+            className={cn('ml-1 grid size-[28px] shrink-0 place-items-center rounded-[9px] text-[#4b5870] hover:bg-white/80 hover:text-foreground', linkFocus)}
+          >
+            <ChevronDown className={cn('size-4 transition-transform', !open && '-rotate-90')} />
+          </button>
+        </div>
+        {open && (
+          <ul id={listId} aria-label={`${ws.label} pages`} className="mb-1 ml-[21px] mt-0.5 space-y-0.5 border-l border-[#e3e9f1] pl-2.5">
+            {pages.map((p) => {
+              const on = page?.href === p.href;
+              return (
+                <li key={p.href}>
+                  <Link
+                    href={p.href}
+                    onClick={onNavigate}
+                    aria-current={on ? 'page' : undefined}
+                    className={cn('flex h-[34px] items-center rounded-[10px] border px-2.5 text-[13.5px] transition-colors [@media(max-height:820px)]:h-[30px]', linkFocus, on ? 'border-[#d3e0ff] bg-[#eef3ff] font-semibold text-[#2052dc]' : 'border-transparent font-medium text-[#3b4658] hover:bg-[#f3f6fb] hover:text-foreground')}
+                  >
+                    <span className="truncate">{p.label}</span>
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </li>
+    );
+  };
+
+  const groups = OS_GROUPS.map((g) => ({ ...g, entries: nav.filter((e) => e.ws.group === g.key) })).filter((g) => g.entries.length > 0);
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[linear-gradient(180deg,#ffffff,#fbfcfd)]">
@@ -132,30 +212,31 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
         )}
       </div>
 
-      <div className="nx-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3">
+      <div ref={scrollerRef} className="nx-scroll min-h-0 flex-1 overflow-y-auto px-3 pb-3 pt-3">
         {!collapsed && (
-          <div className="mb-2 space-y-2">
-            <div className="flex items-center gap-2.5 rounded-[12px] border border-[#bfe0f5] border-l-[4px] border-l-[#0a9fe1] bg-[#f3f9ff] px-3 py-2 [@media(max-height:820px)]:hidden">
-              <span className="size-2.5 shrink-0 rounded-full bg-success" />
-              <div className="leading-tight">
-                <div className="text-[13.5px] font-bold">Investment OS</div>
-                <div className="text-[12.5px] text-muted-foreground">Institutional platform</div>
-              </div>
+          <div className="mb-1 flex items-center gap-2.5 rounded-[12px] border border-[#bfe0f5] border-l-[4px] border-l-[#0a9fe1] bg-[#f3f9ff] px-3 py-2 [@media(max-height:820px)]:hidden">
+            <span className="size-2.5 shrink-0 rounded-full bg-success" />
+            <div className="leading-tight">
+              <div className="text-[13.5px] font-bold">Investment OS</div>
+              <div className="text-[12.5px] text-muted-foreground">Institutional platform</div>
             </div>
-            <AllWorkspaces workspaces={workspaces} />
           </div>
         )}
         {collapsed && <div className="mb-3 flex justify-center"><span className="size-2.5 rounded-full bg-success" /></div>}
 
-        {!collapsed && <div className="px-2 pb-1.5 pt-1.5 text-[11.5px] font-extrabold uppercase tracking-[0.12em] text-[#6d7785]">Your workspace</div>}
-        <ul className={cn('space-y-1', collapsed && 'space-y-1.5')} aria-label="Workspaces">
-          {main.map(renderItem)}
-        </ul>
-        {platform.length > 0 && (
-          <>
-            {!collapsed ? <div className="px-2 pb-1.5 pt-3.5 text-[11.5px] font-extrabold uppercase tracking-[0.12em] text-[#6d7785]">Platform &amp; data</div> : <div className="mx-3 my-3 h-px bg-[#e6ebf2]" />}
-            <ul className={cn('space-y-1', collapsed && 'space-y-1.5')}>{platform.map(renderItem)}</ul>
-          </>
+        {session.isLoading ? (
+          <div className="space-y-2 pt-2" aria-hidden>
+            {Array.from({ length: 7 }).map((_, i) => (
+              <div key={i} className={cn('animate-pulse rounded-[12px] bg-surface-sunken', collapsed ? 'mx-auto size-[44px]' : 'h-[44px]')} />
+            ))}
+          </div>
+        ) : (
+          groups.map((g, i) => (
+            <nav key={g.key} aria-label={g.label}>
+              {collapsed ? i > 0 ? <div className="mx-3 my-3 h-px bg-[#e6ebf2]" /> : null : <div className={cn(CAPTION, i === 0 && 'pt-1.5')}>{g.label}</div>}
+              <ul className={cn('space-y-1', collapsed && 'space-y-1.5')}>{g.entries.map(collapsed ? renderRail : renderEntry)}</ul>
+            </nav>
+          ))
         )}
       </div>
 
@@ -179,7 +260,7 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
 function MarketStatus() {
   const clock = useCatClock();
   const { hours } = usePublicSettings();
-  if (!clock) return <div className="h-[40px] w-[150px]" />;
+  if (!clock) return <div className="hidden h-[40px] w-[150px] xl:block" aria-hidden />;
   // trading window comes from the Market hours setting (falls back to the shared defaults while loading or on error)
   const open = marketOpenAt(hours, new Date());
   return (
@@ -253,10 +334,46 @@ function UserChip() {
   );
 }
 
+/** Display currency switch: USD by default; converts the aggregate amounts shown in the internal app (see lib/display-currency.tsx). */
+function CurrencySwitch() {
+  const { currency, options, nativePage, setCurrency } = useDisplayCurrency();
+  const active = currency !== 'USD';
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          aria-label={`Display currency: ${currency}`}
+          title={nativePage ? 'Display currency (this page shows amounts in their own currency)' : 'Display currency'}
+          className={cn('flex h-[40px] items-center gap-1.5 rounded-[12px] border px-3 text-[14px] font-bold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40', active ? 'border-[#d9e1ff] bg-[#f2f5ff] text-[#2949c7] hover:bg-[#e8eeff]' : 'border-[#dde4ed] bg-white shadow-[0_1px_2px_rgba(16,32,64,0.04)] hover:bg-[#f9fbfd]')}
+        >
+          <span className="num">{currency}</span>
+          <ChevronDown className="size-4 opacity-70" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[260px]">
+        <DropdownMenuLabel>Display currency</DropdownMenuLabel>
+        {options.map((o) => (
+          <DropdownMenuCheckItem key={o.code} checked={o.code === currency} onCheckedChange={() => setCurrency(o.code)}>
+            <span className="num text-[13px] font-semibold">{o.code}</span>
+            <span className="num ml-auto pl-4 text-[11.5px] text-muted-foreground">{o.code === 'USD' ? 'base' : `${Number(o.rate.toPrecision(5))} per US$ 1`}</span>
+          </DropdownMenuCheckItem>
+        ))}
+        <DropdownMenuSeparator />
+        <div className="px-2.5 pb-2 pt-1 text-[11.5px] leading-snug text-muted-foreground">
+          {nativePage
+            ? 'This page shows every amount in its own currency; the switch is not applied here.'
+            : 'Amounts are converted from each record’s own currency at the indicative presentation rates, for display only. Valuations and records never change.'}
+        </div>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 function Topbar({ onMenu, focus, onFocus }: { onMenu: () => void; focus: boolean; onFocus: () => void }) {
-  const workspaces = useVisibleWorkspaces();
+  const { data: user } = useSession();
   const [paletteOpen, setPaletteOpen] = React.useState(false);
-  const pages = React.useMemo(() => workspaces.flatMap((w) => (w.tabs?.length ? w.tabs.map((t) => ({ label: t.label, href: t.href })) : [{ label: w.label, href: w.href }])), [workspaces]);
+  // "Go to" entries are the pages this role may open (same filter as the sidebar)
+  const pages = React.useMemo(() => resolveNav(user?.permissions).flatMap(({ ws, pages: p, landing }) => (p.length ? p.map((t) => ({ label: t.label, href: t.href })) : [{ label: ws.label, href: landing }])), [user?.permissions]);
   return (
     <header className="sticky top-0 z-30 flex h-[68px] items-center gap-3 border-b border-[#e3e9f1] bg-white/90 px-4 backdrop-blur-md lg:px-6">
       <button onClick={onMenu} aria-label="Open navigation" className="grid size-[40px] place-items-center rounded-[12px] border border-[#dde4ed] bg-white lg:hidden">
@@ -282,10 +399,11 @@ function Topbar({ onMenu, focus, onFocus }: { onMenu: () => void; focus: boolean
           onClick={onFocus}
           aria-pressed={focus}
           title="Focus mode hides the sidebar"
-          className={cn('flex h-[40px] items-center gap-2.5 rounded-[12px] border px-4 text-[14px] font-bold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40', focus ? 'border-[#245cff] bg-[#245cff] text-white' : 'border-[#d9e1ff] bg-[#f2f5ff] text-[#2949c7] hover:bg-[#e8eeff]')}
+          className={cn('hidden h-[40px] items-center gap-2.5 rounded-[12px] border px-4 text-[14px] font-bold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40 lg:flex', focus ? 'border-[#245cff] bg-[#245cff] text-white' : 'border-[#d9e1ff] bg-[#f2f5ff] text-[#2949c7] hover:bg-[#e8eeff]')}
         >
           <span className={cn('size-2.5 rounded-full', focus ? 'bg-white' : 'bg-[#245cff]')} /> Focus
         </button>
+        <CurrencySwitch />
         <MarketStatus />
         <span className="hidden h-9 w-px bg-[#e3e9f1] xl:block" />
         <NotificationsBell />
@@ -301,8 +419,10 @@ function Topbar({ onMenu, focus, onFocus }: { onMenu: () => void; focus: boolean
 /* ═══ Workspace tab bar (pages of the current workspace) ════════════════════ */
 function WorkspaceTabs() {
   const pathname = usePathname();
-  const { data: user } = useSession();
+  const { data: user, isLoading } = useSession();
   const ws = matchWorkspace(pathname);
+  // reserve the bar's height while the role loads so the page does not jump down when the tabs appear
+  if (isLoading && ws && (ws.tabs?.length ?? 0) > 1) return <div className="mb-5 h-[50px] w-full max-w-[560px] animate-pulse rounded-[14px] bg-surface-sunken" aria-hidden />;
   const tabs = (ws?.tabs ?? []).filter((t) => !t.perm || hasPermission(user?.permissions, t.perm));
   if (!ws || tabs.length < 2) return null;
   const current = activeTab(ws, pathname);
@@ -332,6 +452,7 @@ export function OsShell({ children }: { children: React.ReactNode }) {
   const [focus, setFocus] = React.useState(false);
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const pathname = usePathname();
+  const closeRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
     try {
@@ -341,6 +462,21 @@ export function OsShell({ children }: { children: React.ReactNode }) {
     }
   }, []);
   React.useEffect(() => setMobileOpen(false), [pathname]);
+
+  // Mobile drawer: Escape closes it, focus moves in on open and returns to the opener on close.
+  React.useEffect(() => {
+    if (!mobileOpen) return;
+    const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    closeRef.current?.focus();
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      opener?.focus?.();
+    };
+  }, [mobileOpen]);
 
   const toggle = () =>
     setCollapsed((c) => {
@@ -356,41 +492,42 @@ export function OsShell({ children }: { children: React.ReactNode }) {
 
   return (
     <CrumbProvider>
-      <div className="os-root" style={{ ["--os-sidebar" as string]: width }}>
-        <aside
-          className={cn('fixed inset-y-0 left-0 z-40 hidden overflow-hidden border-r border-[#d7e0ec] bg-white transition-[width,transform] duration-200 lg:block', focus && '-translate-x-full')}
-          style={{ width: collapsed ? W_RAIL : W_OPEN }}
-        >
-          <SidebarContent collapsed={collapsed} onToggle={toggle} />
-        </aside>
+      <DisplayCurrencyProvider>
+        <div className="os-root" style={{ ["--os-sidebar" as string]: width }}>
+          <aside
+            className={cn('fixed inset-y-0 left-0 z-40 hidden overflow-hidden border-r border-[#d7e0ec] bg-white transition-[width,transform] duration-200 lg:block', focus && '-translate-x-full')}
+            style={{ width: collapsed ? W_RAIL : W_OPEN }}
+          >
+            <SidebarContent collapsed={collapsed} onToggle={toggle} />
+          </aside>
 
-        {mobileOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden">
-            <div className="absolute inset-0 animate-fade-in bg-[#0b1420]/45" onClick={() => setMobileOpen(false)} />
-            <aside className="absolute inset-y-0 left-0 w-[300px] max-w-[88vw] animate-fade-in bg-white shadow-[var(--shadow-drawer)]">
-              <SidebarContent collapsed={false} onNavigate={() => setMobileOpen(false)} />
-              <button onClick={() => setMobileOpen(false)} aria-label="Close navigation" className="absolute right-3 top-4 grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-surface-sunken">
-                <X className="size-5" />
-              </button>
-            </aside>
-          </div>
-        )}
-
-        <div className="transition-[margin] duration-200 lg:ml-[var(--os-sidebar)]">
-          <Topbar onMenu={() => setMobileOpen(true)} focus={focus} onFocus={() => setFocus((f) => !f)} />
-          {focus && (
-            <button onClick={() => setFocus(false)} className="fixed bottom-5 left-5 z-40 hidden items-center gap-2 rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-2.5 text-[13px] font-bold shadow-[var(--shadow-pop)] hover:bg-[#f9fbfd] lg:flex">
-              <Minimize2 className="size-4" /> Exit focus
-            </button>
+          {mobileOpen && (
+            <div className="fixed inset-0 z-50 lg:hidden">
+              <div className="absolute inset-0 animate-fade-in bg-[#0b1420]/45" onClick={() => setMobileOpen(false)} />
+              <aside role="dialog" aria-modal="true" aria-label="Navigation" className="absolute inset-y-0 left-0 w-[300px] max-w-[88vw] animate-fade-in bg-white shadow-[var(--shadow-drawer)]">
+                <SidebarContent collapsed={false} onNavigate={() => setMobileOpen(false)} />
+                <button ref={closeRef} onClick={() => setMobileOpen(false)} aria-label="Close navigation" className="absolute right-3 top-4 grid size-9 place-items-center rounded-lg text-muted-foreground outline-none hover:bg-surface-sunken focus-visible:ring-2 focus-visible:ring-primary/40">
+                  <X className="size-5" />
+                </button>
+              </aside>
+            </div>
           )}
-          <main className="mx-auto w-full max-w-[1800px] animate-fade-in px-4 pb-16 pt-6 lg:px-7">
-            <WorkspaceTabs />
-            {children}
-          </main>
+
+          <div className="transition-[margin] duration-200 lg:ml-[var(--os-sidebar)]">
+            <Topbar onMenu={() => setMobileOpen(true)} focus={focus} onFocus={() => setFocus((f) => !f)} />
+            {focus && (
+              <button onClick={() => setFocus(false)} className="fixed bottom-5 left-5 z-40 hidden items-center gap-2 rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-2.5 text-[13px] font-bold shadow-[var(--shadow-pop)] hover:bg-[#f9fbfd] lg:flex">
+                <Minimize2 className="size-4" /> Exit focus
+              </button>
+            )}
+            <main className="mx-auto w-full max-w-[1800px] animate-fade-in px-4 pb-16 pt-6 lg:px-7">
+              <WorkspaceTabs />
+              <DisplayCurrencyNotice />
+              <DisplayCurrencyBoundary>{children}</DisplayCurrencyBoundary>
+            </main>
+          </div>
         </div>
-      </div>
+      </DisplayCurrencyProvider>
     </CrumbProvider>
   );
 }
-
-export { LayoutGrid as WorkspacesIcon };

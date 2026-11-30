@@ -48,7 +48,7 @@ export default function OverviewPage() {
               {
                 label: 'YTD return',
                 value: o ? <span className={cn(ytd == null ? '' : ytd >= 0 ? 'text-success' : 'text-danger')}>{ytd == null ? '—' : formatPercent(ytd, 2, { signed: true })}</span> : '',
-                hint: o?.benchmarkYtdPct != null ? `Benchmark ${formatPercent(o.benchmarkYtdPct, 2, { signed: true })} · simplified NAV change` : 'Simplified NAV change, public mandates',
+                hint: o?.benchmarkYtdPct != null ? `Benchmark ${formatPercent(o.benchmarkYtdPct, 2, { signed: true })} · ${o.returnMethod.label.toLowerCase()}` : (o?.returnMethod.label ?? 'Time-weighted return'),
                 loading: !o,
               },
               { label: 'Unfunded commitments', value: o ? m.compact(o.unfundedCommitments) : '', hint: 'Private capital account', loading: !o },
@@ -58,14 +58,14 @@ export default function OverviewPage() {
 
           <div className="grid gap-4 lg:grid-cols-12">
             <Panel className="lg:col-span-8">
-              <PanelHeader title="Portfolio value & performance" description="Public-market mandates, rebased to 100 at the start of the period, against the composite benchmark." />
+              <PanelHeader title="Portfolio performance" description="Time-weighted performance of the public-market mandates (contributions and withdrawals removed), rebased to 100 at the start of the period, against the composite benchmark." />
               <PanelBody>
                 {!o ? (
                   <PanelSkeleton rows={6} />
                 ) : (
                   <PerformanceChart points={o.series} period={period} onPeriodChange={setPeriod} periods={PERIODS} mode="index" height={300} currency={currency} fxRate={fxRate} portfolioLabel="Portfolio" benchmarkLabel="Composite benchmark" />
                 )}
-                <p className="mt-2 text-[10.5px] leading-snug text-ink-3">Source: internal valuation series and approved benchmark series. {SIMPLIFIED_VALUATION_NOTICE}</p>
+                <p className="mt-2 text-[10.5px] leading-snug text-ink-3">Return method: {o?.returnMethod.detail ?? 'time-weighted'}{o?.returnMethod.window ? ` Year-to-date window: ${formatDate(o.returnMethod.window.start)} to ${formatDate(o.returnMethod.window.end)}.` : ''} Source: internal valuation series and approved benchmark series. {SIMPLIFIED_VALUATION_NOTICE}</p>
               </PanelBody>
             </Panel>
 

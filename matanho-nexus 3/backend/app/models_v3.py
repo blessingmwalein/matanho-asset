@@ -1,0 +1,305 @@
+from __future__ import annotations
+from datetime import datetime, timezone
+from decimal import Decimal
+from sqlalchemy import Numeric, String, Integer, Float, Boolean, DateTime, ForeignKey, Text, UniqueConstraint, Index
+from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.types import JSON
+from .db import Base
+
+def now(): return datetime.now(timezone.utc)
+
+class SecurityMasterIdentifier(Base):
+    __tablename__='security_master_identifiers'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    instrument_id: Mapped[int]=mapped_column(ForeignKey('instruments.id'),index=True)
+    identifier_type: Mapped[str]=mapped_column(String(30),index=True)
+    identifier_value: Mapped[str]=mapped_column(String(120),index=True)
+    valid_from: Mapped[str]=mapped_column(String(20),default='')
+    valid_to: Mapped[str]=mapped_column(String(20),default='')
+    source_name: Mapped[str]=mapped_column(String(140))
+    source_ref: Mapped[str]=mapped_column(String(180),default='')
+    status: Mapped[str]=mapped_column(String(30),default='Pending Checker',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','identifier_type','identifier_value','valid_from',name='uq_sm_identifier_effective'),)
+
+class MarketObservation(Base):
+    __tablename__='market_observations'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    observation_type: Mapped[str]=mapped_column(String(20),index=True) # PRICE / FX / YIELD / CURVE
+    instrument_id: Mapped[int|None]=mapped_column(ForeignKey('instruments.id'),nullable=True,index=True)
+    instrument_key: Mapped[str]=mapped_column(String(100),index=True)
+    value: Mapped[float]=mapped_column(Float)
+    currency: Mapped[str]=mapped_column(String(10),default='USD')
+    unit: Mapped[str]=mapped_column(String(30),default='')
+    source_name: Mapped[str]=mapped_column(String(140),index=True)
+    provider_ref: Mapped[str]=mapped_column(String(180),default='')
+    market_asof: Mapped[datetime]=mapped_column(DateTime(timezone=True),index=True)
+    received_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    content_hash: Mapped[str]=mapped_column(String(64),index=True)
+    status: Mapped[str]=mapped_column(String(30),default='Pending Checker',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','source_name','provider_ref','content_hash',name='uq_market_observation_source_ref_hash'),)
+
+class IssuerFundamental(Base):
+    __tablename__='issuer_fundamentals'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    instrument_id: Mapped[int]=mapped_column(ForeignKey('instruments.id'),index=True)
+    metric_code: Mapped[str]=mapped_column(String(80),index=True)
+    period_end: Mapped[str]=mapped_column(String(20),index=True)
+    published_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),index=True)
+    value: Mapped[float]=mapped_column(Float)
+    currency: Mapped[str]=mapped_column(String(10),default='USD')
+    source_document_id: Mapped[int|None]=mapped_column(ForeignKey('research_documents.id'),nullable=True)
+    source_page: Mapped[str]=mapped_column(String(40),default='')
+    content_hash: Mapped[str]=mapped_column(String(64),index=True)
+    status: Mapped[str]=mapped_column(String(30),default='Pending Checker')
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
+class CorporateActionRecord(Base):
+    __tablename__='corporate_action_records'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    instrument_id: Mapped[int]=mapped_column(ForeignKey('instruments.id'),index=True)
+    action_ref: Mapped[str]=mapped_column(String(100),index=True)
+    action_type: Mapped[str]=mapped_column(String(40),index=True)
+    announce_date: Mapped[str]=mapped_column(String(20),default='')
+    ex_date: Mapped[str]=mapped_column(String(20),index=True)
+    record_date: Mapped[str]=mapped_column(String(20),default='')
+    payment_date: Mapped[str]=mapped_column(String(20),default='')
+    cash_amount: Mapped[float|None]=mapped_column(Float,nullable=True)
+    ratio: Mapped[float|None]=mapped_column(Float,nullable=True)
+    currency: Mapped[str]=mapped_column(String(10),default='')
+    source_name: Mapped[str]=mapped_column(String(140))
+    source_ref: Mapped[str]=mapped_column(String(180),default='')
+    evidence_hash: Mapped[str]=mapped_column(String(64),default='')
+    status: Mapped[str]=mapped_column(String(30),default='Pending Checker',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','action_ref',name='uq_corporate_action_reference'),)
+
+class RiskModelRun(Base):
+    __tablename__='risk_model_runs'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    portfolio_id: Mapped[int]=mapped_column(ForeignKey('portfolios.id'),index=True)
+    reference: Mapped[str]=mapped_column(String(60),index=True)
+    method: Mapped[str]=mapped_column(String(40))
+    confidence: Mapped[float]=mapped_column(Float)
+    model_version: Mapped[str]=mapped_column(String(80))
+    input_snapshot: Mapped[dict]=mapped_column(JSON,default=dict)
+    result_json: Mapped[dict]=mapped_column(JSON,default=dict)
+    status: Mapped[str]=mapped_column(String(30),default='Draft',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    approved_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    __table_args__=(UniqueConstraint('organization_id','reference',name='uq_risk_run_org_reference'),)
+
+class PortfolioConstructionRun(Base):
+    __tablename__='portfolio_construction_runs'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    portfolio_id: Mapped[int]=mapped_column(ForeignKey('portfolios.id'),index=True)
+    reference: Mapped[str]=mapped_column(String(60),index=True)
+    model_version: Mapped[str]=mapped_column(String(80))
+    input_snapshot: Mapped[dict]=mapped_column(JSON,default=dict)
+    target_weights: Mapped[dict]=mapped_column(JSON,default=dict)
+    diagnostics: Mapped[dict]=mapped_column(JSON,default=dict)
+    status: Mapped[str]=mapped_column(String(30),default='Proposed',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','reference',name='uq_construction_org_reference'),)
+
+class BrokerExecutionReport(Base):
+    __tablename__='broker_execution_reports'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    order_id: Mapped[int]=mapped_column(ForeignKey('orders.id'),index=True)
+    counterparty_source_id: Mapped[int]=mapped_column(ForeignKey('counterparty_sources.id'),index=True)
+    provider_execution_ref: Mapped[str]=mapped_column(String(120),index=True)
+    payload_hash: Mapped[str]=mapped_column(String(64))
+    quantity: Mapped[float]=mapped_column(Float)
+    price: Mapped[float]=mapped_column(Float)
+    fees: Mapped[float]=mapped_column(Float,default=0)
+    trade_date: Mapped[str]=mapped_column(String(20))
+    settlement_date: Mapped[str]=mapped_column(String(20))
+    venue: Mapped[str]=mapped_column(String(80),default='')
+    status: Mapped[str]=mapped_column(String(30),default='Received',index=True)
+    received_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('counterparty_source_id','provider_execution_ref',name='uq_execution_provider_ref'),)
+
+class InvestmentLedgerEntry(Base):
+    __tablename__='investment_ledger_entries'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    portfolio_id: Mapped[int]=mapped_column(ForeignKey('portfolios.id'),index=True)
+    period_id: Mapped[int]=mapped_column(ForeignKey('accounting_periods.id'),index=True)
+    reference: Mapped[str]=mapped_column(String(60),index=True)
+    transaction_key: Mapped[str]=mapped_column(String(120),index=True)
+    effective_date: Mapped[str]=mapped_column(String(20),index=True)
+    account_code: Mapped[str]=mapped_column(String(80),index=True)
+    side: Mapped[str]=mapped_column(String(8))
+    amount: Mapped[Decimal]=mapped_column(Numeric(24,2))
+    currency: Mapped[str]=mapped_column(String(10))
+    functional_amount: Mapped[Decimal]=mapped_column(Numeric(24,2))
+    functional_currency: Mapped[str]=mapped_column(String(10))
+    basis: Mapped[str]=mapped_column(String(30),default='IFRS')
+    source_type: Mapped[str]=mapped_column(String(60))
+    source_ref: Mapped[str]=mapped_column(String(120))
+    evidence_hash: Mapped[str]=mapped_column(String(64),default='')
+    status: Mapped[str]=mapped_column(String(30),default='Draft',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','transaction_key','account_code','side','basis',name='uq_ledger_transaction_account_side'),)
+
+class PerformanceCalculationRun(Base):
+    __tablename__='performance_calculation_runs'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    portfolio_id: Mapped[int]=mapped_column(ForeignKey('portfolios.id'),index=True)
+    reference: Mapped[str]=mapped_column(String(60),index=True)
+    method: Mapped[str]=mapped_column(String(30))
+    methodology_version: Mapped[str]=mapped_column(String(80))
+    benchmark_code: Mapped[str]=mapped_column(String(80),default='')
+    input_snapshot: Mapped[dict]=mapped_column(JSON,default=dict)
+    result_json: Mapped[dict]=mapped_column(JSON,default=dict)
+    status: Mapped[str]=mapped_column(String(30),default='Draft',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    approved_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    __table_args__=(UniqueConstraint('organization_id','reference',name='uq_performance_org_reference'),)
+
+class PrivateAssetRecord(Base):
+    __tablename__='private_asset_records'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    commitment_id: Mapped[int|None]=mapped_column(ForeignKey('lp_commitments.id'),nullable=True,index=True)
+    reference: Mapped[str]=mapped_column(String(80),index=True)
+    asset_name: Mapped[str]=mapped_column(String(180),index=True)
+    record_type: Mapped[str]=mapped_column(String(30),index=True) # COMMITMENT/CALL/DISTRIBUTION/VALUATION/WATERFALL
+    amount: Mapped[float]=mapped_column(Float)
+    currency: Mapped[str]=mapped_column(String(10),default='USD')
+    effective_date: Mapped[str]=mapped_column(String(20),index=True)
+    method: Mapped[str]=mapped_column(String(60),default='')
+    evidence_ref: Mapped[str]=mapped_column(String(180),default='')
+    evidence_hash: Mapped[str]=mapped_column(String(64),default='')
+    details: Mapped[dict]=mapped_column(JSON,default=dict)
+    status: Mapped[str]=mapped_column(String(30),default='Pending Checker',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','reference',name='uq_private_asset_org_reference'),)
+
+class ComplianceRuleRecord(Base):
+    __tablename__='compliance_rule_records'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    rule_code: Mapped[str]=mapped_column(String(80),index=True)
+    version: Mapped[int]=mapped_column(Integer,default=1)
+    name: Mapped[str]=mapped_column(String(180))
+    scope_json: Mapped[dict]=mapped_column(JSON,default=dict)
+    condition_json: Mapped[dict]=mapped_column(JSON,default=dict)
+    effective_from: Mapped[str]=mapped_column(String(20),default='')
+    status: Mapped[str]=mapped_column(String(30),default='Draft',index=True)
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    __table_args__=(UniqueConstraint('organization_id','rule_code','version',name='uq_compliance_rule_version'),)
+
+class ComplianceEvaluation(Base):
+    __tablename__='compliance_evaluations'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    rule_id: Mapped[int]=mapped_column(ForeignKey('compliance_rule_records.id'),index=True)
+    portfolio_id: Mapped[int|None]=mapped_column(ForeignKey('portfolios.id'),nullable=True,index=True)
+    subject_ref: Mapped[str]=mapped_column(String(120),index=True)
+    inputs: Mapped[dict]=mapped_column(JSON,default=dict)
+    result: Mapped[dict]=mapped_column(JSON,default=dict)
+    status: Mapped[str]=mapped_column(String(30),index=True)
+    evaluated_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    evaluated_by_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+
+class IntegrationJob(Base):
+    __tablename__='integration_jobs'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    connection_id: Mapped[int|None]=mapped_column(ForeignKey('integration_connections.id'),nullable=True,index=True)
+    job_type: Mapped[str]=mapped_column(String(50),index=True)
+    idempotency_key: Mapped[str]=mapped_column(String(120),index=True)
+    schema_version: Mapped[str]=mapped_column(String(40),default='1')
+    payload_hash: Mapped[str]=mapped_column(String(64))
+    status: Mapped[str]=mapped_column(String(30),default='Queued',index=True)
+    attempt_count: Mapped[int]=mapped_column(Integer,default=0)
+    next_attempt_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    last_error: Mapped[str]=mapped_column(Text,default='')
+    payload: Mapped[dict]=mapped_column(JSON,default=dict)
+    created_by_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    completed_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    __table_args__=(UniqueConstraint('organization_id','job_type','idempotency_key',name='uq_integration_job_idempotency'),)
+
+class DataLineageRecord(Base):
+    __tablename__='data_lineage_records'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    output_type: Mapped[str]=mapped_column(String(80),index=True)
+    output_ref: Mapped[str]=mapped_column(String(120),index=True)
+    source_type: Mapped[str]=mapped_column(String(80))
+    source_ref: Mapped[str]=mapped_column(String(120))
+    transformation: Mapped[str]=mapped_column(String(180),default='')
+    schema_version: Mapped[str]=mapped_column(String(40),default='1')
+    source_hash: Mapped[str]=mapped_column(String(64),default='')
+    created_by_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+
+class GovernedPlatformRecord(Base):
+    __tablename__='governed_platform_records'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    record_type: Mapped[str]=mapped_column(String(40),index=True) # IDP/API_CLIENT/AI_USE/RESILIENCE/SECURITY_EVENT
+    reference: Mapped[str]=mapped_column(String(100),index=True)
+    status: Mapped[str]=mapped_column(String(30),default='Draft',index=True)
+    config: Mapped[dict]=mapped_column(JSON,default=dict)
+    secret_hash: Mapped[str]=mapped_column(String(64),default='')
+    secret_encrypted: Mapped[str]=mapped_column(Text,default='')
+    evidence_ref: Mapped[str]=mapped_column(String(180),default='')
+    maker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    updated_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now,onupdate=now)
+    __table_args__=(UniqueConstraint('organization_id','record_type','reference',name='uq_governed_platform_reference'),)
+
+Index('ix_market_observations_org_key_asof',MarketObservation.organization_id,MarketObservation.instrument_key,MarketObservation.market_asof)
+Index('ix_execution_reports_org_order',BrokerExecutionReport.organization_id,BrokerExecutionReport.order_id)
+Index('ix_private_records_org_type_date',PrivateAssetRecord.organization_id,PrivateAssetRecord.record_type,PrivateAssetRecord.effective_date)
+
+class CalculationEvidence(Base):
+    __tablename__='calculation_evidence'
+    id: Mapped[int]=mapped_column(primary_key=True)
+    organization_id: Mapped[int]=mapped_column(ForeignKey('organizations.id'),index=True)
+    kind: Mapped[str]=mapped_column(String(40))
+    reference: Mapped[str]=mapped_column(String(100))
+    model_version: Mapped[str]=mapped_column(String(60))
+    input_snapshot: Mapped[dict]=mapped_column(JSON)
+    result_json: Mapped[dict]=mapped_column(JSON)
+    evidence_hash: Mapped[str]=mapped_column(String(64))
+    status: Mapped[str]=mapped_column(String(30),default='Pending review')
+    maker_user_id: Mapped[int]=mapped_column(ForeignKey('users.id'))
+    checker_user_id: Mapped[int|None]=mapped_column(ForeignKey('users.id'),nullable=True)
+    review_note: Mapped[str]=mapped_column(Text,default='')
+    created_at: Mapped[datetime]=mapped_column(DateTime(timezone=True),default=now)
+    approved_at: Mapped[datetime|None]=mapped_column(DateTime(timezone=True),nullable=True)
+    __table_args__=(UniqueConstraint('organization_id','reference',name='uq_calculation_reference'),)

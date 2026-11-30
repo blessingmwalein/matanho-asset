@@ -15,7 +15,8 @@ import { StatusChip } from '@/components/os/os-ui';
 import { DecisionDialog, ErrorBanner, FillDialog, useOrderAction } from './order-actions';
 import { OrderTicket } from './order-ticket';
 import { AUDIT_LABEL, ORDER_KEYS, ORDER_STATUS_CHIP, OUTCOME_CHIP, isOwnOrder, type OrderDetail } from './order-types';
-import { PreTradeChecks, usePreTrade } from './pre-trade-panel';
+import { PreTradeChecks, assessKey, useAssessment, usePreTrade } from './pre-trade-panel';
+import { CheckRow } from './ticket-parts';
 
 type Dialogs = { kind: 'approve' | 'reject' | 'cancel' } | { kind: 'fill' } | { kind: 'edit' } | null;
 
@@ -41,6 +42,9 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
     o && o.status === 'DRAFT' ? { portfolioId: o.portfolio.id, securityId: o.security.id, side: o.side, quantity: Number(o.quantity), price: Number(o.limitPrice ?? o.security.lastPrice) } : {},
     !!o && o.status === 'DRAFT',
   );
+
+  // the four named checks (mandate, cash / position, liquidity, issuer) for a draft, from the same assessment the ticket and the server use
+  const assess = useAssessment(o && o.status === 'DRAFT' ? assessKey({ portfolioId: o.portfolio.id, securityId: o.security.id, side: o.side, quantity: Number(o.quantity), price: Number(o.limitPrice ?? o.security.lastPrice) }) : null);
 
   const own = o ? isOwnOrder(o, me) : false;
   const mine = !!o && o.createdById === me;
@@ -127,6 +131,9 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                   <InfoRow label="Instruction">
                     {o.side === 'BUY' ? 'Buy' : 'Sell'} · {ORDER_TYPE_LABELS[o.orderType]} · {ORDER_TIF_LABELS[o.tif]}
                   </InfoRow>
+                  <InfoRow label="Broker / counterparty">{o.broker ?? 'Not set'}</InfoRow>
+                  <InfoRow label="Execution route">{o.executionRoute ?? 'Not set'}</InfoRow>
+                  <InfoRow label="Settlement">{o.settlementCycle ?? 'Not set'}</InfoRow>
                   <InfoRow label="Quantity" mono>
                     {formatQuantity(o.quantity)}
                   </InfoRow>
@@ -139,7 +146,10 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                     {o.estPrice ? `${o.currency} ${formatPrice(o.estPrice)}` : `Not yet set (last price ${o.currency} ${formatPrice(o.security.lastPrice)})`}
                   </InfoRow>
                   <InfoRow label="Estimated value" mono>
-                    {o.estValue ? formatMoney(o.estValue, o.currency) : '—'}
+                    {o.estValue ? formatMoney(o.estValue, o.currency, { native: true }) : '—'}
+                  </InfoRow>
+                  <InfoRow label="Estimated dealing costs" mono>
+                    {o.estFee ? `${o.feePct}% · ${formatMoney(o.estFee, o.currency, { native: true })}` : 'Calculated when the order is submitted'}
                   </InfoRow>
                   <InfoRow label="Filled" mono>
                     {formatQuantity(o.filledQuantity)} of {formatQuantity(o.quantity)}
@@ -147,12 +157,13 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                   </InfoRow>
                   {o.filledValue && (
                     <InfoRow label="Filled value" mono>
-                      {formatMoney(o.filledValue, o.currency)}
+                      {formatMoney(o.filledValue, o.currency, { native: true })}
                     </InfoRow>
                   )}
                   <InfoRow label="Pre-trade result">
                     {o.limitOutcome ? <StatusChip tone={OUTCOME_CHIP[o.limitOutcome].tone}>{OUTCOME_CHIP[o.limitOutcome].label}</StatusChip> : 'Checked when submitted'}
                   </InfoRow>
+                  <InfoRow label="Rationale">{o.rationale}</InfoRow>
                   <InfoRow label="Note">{o.note}</InfoRow>
                 </InfoList>
               </DetailSection>
@@ -190,7 +201,16 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                 description={o.status === 'DRAFT' ? 'Live result against the limit book. It is recorded on the order when it is submitted.' : 'The result recorded when the order was submitted.'}
               >
                 {o.status === 'DRAFT' ? (
+                  <>
+                    {assess.data && (
+                      <ul className="mb-3 space-y-2" aria-label="Pre-trade checks">
+                        {assess.data.checks.map((c) => (
+                          <CheckRow key={c.key} check={c} />
+                        ))}
+                      </ul>
+                    )}
                   <PreTradeChecks result={live.data} loading={live.isLoading} error={live.error instanceof ApiError ? live.error.message : live.error ? (live.error as Error).message : null} fetching={live.isFetching} />
+                  </>
                 ) : o.limitOutcome ? (
                   <PreTradeChecks result={{ outcome: o.limitOutcome, checks: o.limitChecks, messages: o.limitChecks.filter((c) => c.triggered).map((c) => `${c.name}${c.portfolioName ? ` · ${c.portfolioName}` : ''}: ${c.after}${c.unit} against ${c.threshold}${c.unit} (${c.action.toLowerCase()}).`) }} />
                 ) : (
@@ -220,7 +240,7 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                             <td className="num whitespace-nowrap px-3 py-2">{formatDate(f.executedAt)}</td>
                             <td className="num px-3 py-2 text-right">{formatQuantity(f.quantity)}</td>
                             <td className="num px-3 py-2 text-right">{formatPrice(f.price)}</td>
-                            <td className="num px-3 py-2 text-right font-semibold">{formatMoney(f.amount, o.currency)}</td>
+                            <td className="num px-3 py-2 text-right font-semibold">{formatMoney(f.amount, o.currency, { native: true })}</td>
                             <td className="num whitespace-nowrap px-3 py-2">{f.transaction?.tradeReference ?? f.transaction?.ref ?? '—'}</td>
                             <td className="px-3 py-2">{f.recordedBy ?? '—'}</td>
                           </tr>

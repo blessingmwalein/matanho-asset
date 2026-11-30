@@ -85,7 +85,13 @@ export function InvestorEditDialog({ investor, open, onOpenChange }: { investor:
                 options={[{ value: NONE, label: 'Unassigned' }, ...(staff.data ?? []).map((s) => ({ value: s.id, label: s.name, hint: s.role ?? undefined }))]}
               />
               <SelectField<Values> name="status" label="Relationship status" options={INVESTOR_STATUSES.map((s) => ({ value: s, label: titleCase(s) }))} />
-              <SelectField<Values> name="kycStatus" label="KYC status" options={KYC_STATUSES.map((s) => ({ value: s, label: KYC_STATUS_LABELS[s] }))} />
+              {/* KYC can be lowered here but never set to Verified: that needs an onboarding approval or a two-person KYC re-verification (the API refuses it) */}
+              <SelectField<Values>
+                name="kycStatus"
+                label="KYC status"
+                help="Verified is set by onboarding approval or an approved KYC re-verification, not here."
+                options={KYC_STATUSES.filter((s) => s !== 'VERIFIED' || investor.kyc.status === 'VERIFIED').map((s) => ({ value: s, label: KYC_STATUS_LABELS[s] }))}
+              />
               <SelectField<Values> name="riskRating" label="Risk rating" options={[{ value: NONE, label: 'Not rated' }, ...RISK_RATINGS.map((r) => ({ value: r, label: titleCase(r) }))]} />
             </FormSection>
             <FormSection title="Contact" columns={2}>

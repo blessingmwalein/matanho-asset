@@ -26,6 +26,8 @@ import { seedPerformance } from './performance';
 import { seedServiceDesk } from './service-desk';
 import { seedOperations } from './operations';
 import { seedCases } from './cases';
+import { seedCash } from './cash';
+import { seedDemoStaff } from './demo-staff';
 import type { SeedContext } from './seed-context';
 
 /**
@@ -44,6 +46,8 @@ const MODULE_SEEDS: Record<string, (ctx: SeedContext) => Promise<void>> = {
   'service-desk': seedServiceDesk,
   operations: seedOperations,
   cases: seedCases,
+  cash: seedCash,
+  'demo-staff': seedDemoStaff,
 };
 
 /**

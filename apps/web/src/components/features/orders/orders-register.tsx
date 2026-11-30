@@ -84,7 +84,7 @@ function useOrderColumns(extra?: ColumnDef<OrderRow>[]): ColumnDef<OrderRow>[] {
           </div>
         ),
       },
-      { id: 'value', header: 'Est. value', meta: { sortKey: 'estPrice', align: 'right' }, cell: ({ row }) => <span className="num font-semibold">{row.original.estValue ? formatMoney(row.original.estValue, row.original.currency) : '—'}</span> },
+      { id: 'value', header: 'Est. value', meta: { sortKey: 'estPrice', align: 'right' }, cell: ({ row }) => <span className="num font-semibold">{row.original.estValue ? formatMoney(row.original.estValue, row.original.currency, { native: true }) : '—'}</span> },
       {
         id: 'pretrade',
         header: 'Limits',

@@ -1,0 +1,54 @@
+name: matanho-nexus
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: matanho
+      POSTGRES_USER: matanho
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes: [postgres_data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U matanho -d matanho']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  migrate:
+    build: .
+    env_file: .env.production
+    environment:
+      DATABASE_URL: postgresql+psycopg://matanho:${DB_PASSWORD}@db:5432/matanho
+    command: [alembic, upgrade, head]
+    depends_on:
+      db: {condition: service_healthy}
+    restart: 'no'
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: .env.production
+    environment:
+      DATABASE_URL: postgresql+psycopg://matanho:${DB_PASSWORD}@db:5432/matanho
+    volumes: [document_data:/data/documents]
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/ready').read()"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      NEXUS_DOMAIN: ${NEXUS_DOMAIN:?Set the public DNS hostname}
+    ports: ['80:80','443:443']
+    volumes: ['./infra/Caddyfile:/etc/caddy/Caddyfile:ro','caddy_data:/data','caddy_config:/config']
+    depends_on:
+      app: {condition: service_healthy}
+volumes:
+  postgres_data:
+  document_data:
+  caddy_data:
+  caddy_config:

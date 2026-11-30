@@ -140,6 +140,22 @@ enum PortfolioStatus {
   ACTIVE
   ON_HOLD
   CLOSED
+  /// Non-tradable portfolio master: created through the controlled setup, trading blocked until every activation gate is approved.
+  SETUP
+}
+
+/// Approvals required before a SETUP portfolio becomes tradable (ACTIVE).
+enum ActivationGate {
+  MANDATE
+  RISK
+  OPERATIONS
+  ACCOUNTING
+}
+
+enum ActivationGateStatus {
+  OPEN
+  APPROVED
+  REJECTED
 }
 
 enum AccountType {
@@ -312,6 +328,7 @@ model User {
   acknowledgements   CapitalCallAcknowledgement[]
   savedItems         SavedItem[]
   priceAlerts        PriceAlert[]
+  sessions           Session[]
 }
 
 model Role {
@@ -395,6 +412,7 @@ model Investor {
 
   @@index([status])
   @@index([kycStatus])
+  cashAccounts CashAccount[]
 }
 
 model InvestorApplication {
@@ -541,6 +559,8 @@ model Document {
   createdById      String?
   approvedById     String?
   approvedAt       DateTime?
+  /// The version number that was approved (and is the only one published). A new version resets the document to DRAFT.
+  approvedVersionNo Int?
   publishedById    String?
   publishedAt      DateTime?
   createdAt        DateTime         @default(now())
@@ -674,10 +694,18 @@ model Portfolio {
   inceptionDate DateTime        @db.Date
   status        PortfolioStatus @default(ACTIVE)
   description   String?
+  /// Short portfolio code from the controlled setup (e.g. HZN-BAL-01).
+  code             String?         @unique
+  investmentTeam   String?
+  /// ABOR / legal-entity book mapping.
+  accountingEntity String?
   createdAt     DateTime        @default(now())
   updatedAt     DateTime        @updatedAt
   createdById   String?
 
+  setup        PortfolioSetup?
+  gates        PortfolioActivationGate[]
+  cashAccounts CashAccount[]
   investor     Investor            @relation(fields: [investorId], references: [id])
   account      InvestmentAccount?  @relation(fields: [accountId], references: [id])
   manager      User?               @relation("PortfolioManager", fields: [managerId], references: [id])
@@ -696,9 +724,49 @@ model Portfolio {
   performanceLocks PerformanceLock[]
   settlements  Settlement[]
   entitlements CorporateActionEntitlement[]
+  navRuns         NavRun[]
+  navFeePolicies  NavFeePolicy[]
+  navUnitRegister NavUnitRegister?
 
   @@index([investorId])
   @@index([status])
+}
+
+/// The controlled-setup record of a portfolio master (the five sections of the Create portfolio form).
+/// Sections are JSON validated by the shared `portfolioSetupSchema`; the activation approvals are in PortfolioActivationGate.
+model PortfolioSetup {
+  id                 String    @id @default(cuid())
+  portfolioId        String    @unique
+  mandate            Json
+  riskControls       Json
+  operations         Json
+  governance         Json
+  /// Document holding the mandate / IPS evidence (optional).
+  evidenceDocumentId String?
+  activatedAt        DateTime?
+  activatedById      String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+}
+
+model PortfolioActivationGate {
+  id             String               @id @default(cuid())
+  portfolioId    String
+  gate           ActivationGate
+  status         ActivationGateStatus @default(OPEN)
+  /// Role (key) designated on the Governance step to approve this gate; null = any holder of portfolios.approve.
+  approverRoleKey String?
+  decidedById    String?
+  decidedAt      DateTime?
+  note           String?
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
+
+  @@unique([portfolioId, gate])
 }
 
 model Holding {
@@ -758,7 +826,10 @@ model InvestmentTransaction {
   @@index([status])
 }
 
-/// Simple NAV time series used for performance charts (MVP: not a valuation engine).
+/// The portfolio value time series that performance, statements and the investor portal read. Keyed one point per portfolio and day.
+/// Two kinds of point: provisional (written by `syncValuation` from the sum of holdings, `official = false`) and OFFICIAL (written only by
+/// the release of a NAV run, `official = true`, `navRunId` set, `source` "NAV release <ref>"). An official point is never overwritten by
+/// `syncValuation`; only releasing a correction (a newer NavRun version of the same date) restates it. See docs/WAVE3.md.
 model PortfolioValuation {
   id             String   @id @default(cuid())
   portfolioId    String
@@ -767,10 +838,18 @@ model PortfolioValuation {
   benchmarkIndex Decimal? @db.Decimal(14, 4)
   source         String   @default("Seed")
   createdAt      DateTime @default(now())
+  /// True when this point is a released NAV (written by the NAV release).
+  official       Boolean  @default(false)
+  /// The released NavRun this point came from (plain id, set with `official`).
+  navRunId       String?
+  /// Units outstanding and NAV per unit at the release (null on provisional points).
+  units          Decimal? @db.Decimal(24, 6)
+  navPerUnit     Decimal? @db.Decimal(20, 6)
 
   portfolio Portfolio @relation(fields: [portfolioId], references: [id], onDelete: Cascade)
 
   @@unique([portfolioId, asOf])
+  @@index([portfolioId, official])
 }
 
 // ═══════════════════════════════ CAPITAL ═══════════════════════════════
@@ -978,6 +1057,18 @@ model ReconciliationException {
   resolvedById   String?
   resolvedByName String?
   resolvedAt     DateTime?
+  /// Maker step of a cash / holdings resolution: the proposal waits for an independent checker (status stays OPEN until confirmed).
+  proposedCode        String?
+  proposedNote        String?
+  proposedEvidenceRef String?
+  proposedById        String?
+  proposedByName      String?
+  proposedAt          DateTime?
+  /// Code the checker confirmed (kept when the exception is closed).
+  resolutionCode      String?
+  /// A later run detected the break again after it was resolved.
+  reopenedAt          DateTime?
+  reopenCount         Int             @default(0)
   createdAt      DateTime        @default(now())
 
   item ReconciliationItem @relation(fields: [itemId], references: [id], onDelete: Cascade)
@@ -1164,9 +1255,14 @@ model IdempotencyRecord {
   statusCode   Int?
   responseBody Json?
   createdAt    DateTime @default(now())
+  /// Hardening (Wave 3 foundation): sha256 of method + path + body, so the same key with a different payload can be refused (422).
+  requestHash  String?
+  /// Hardening: after this instant a stuck PENDING key is retryable and a DONE key may be purged.
+  expiresAt    DateTime?
 
   @@unique([key, userId])
   @@index([createdAt])
+  @@index([expiresAt])
 }
 
 
@@ -1355,6 +1451,15 @@ model Order {
   limitOutcome   String?
   limitChecks    Json?
   note           String?
+  /// Investment / implementation rationale (required on the order ticket).
+  rationale      String?
+  /// Broker / counterparty, settlement cycle (e.g. T+3) and execution route chosen on the ticket.
+  broker         String?
+  settlementCycle String?
+  executionRoute String?
+  /// Estimated dealing cost at submit time: rate (percent, from the trading.fees setting) and amount in the portfolio currency.
+  feePct         Decimal?    @db.Decimal(8, 4)
+  estFee         Decimal?    @db.Decimal(20, 2)
   filledQuantity Decimal     @default(0) @db.Decimal(24, 6)
   avgFillPrice   Decimal?    @db.Decimal(20, 6)
   createdById    String
@@ -1898,4 +2003,611 @@ model ReportRun {
   schedule ReportSchedule @relation(fields: [scheduleId], references: [id], onDelete: Cascade)
 
   @@unique([scheduleId, runDate])
+}
+
+
+// ── Cash & ledgers (Wave 2) ─────────────────────────────────────────────────────────────────────────────────────
+// Sign convention: the cash account is an ASSET. A debit to the cash line is cash IN (+), a credit is cash OUT (-).
+// Journals are immutable once POSTED: corrections are a reversing journal (REVERSAL) that points at the original.
+
+enum CashAccountStatus {
+  ACTIVE
+  FROZEN
+  CLOSED
+}
+
+enum JournalStatus {
+  DRAFT
+  PENDING_APPROVAL
+  POSTED
+  REJECTED
+  REVERSED
+}
+
+enum JournalSource {
+  OPENING_BALANCE
+  ORDER_SETTLEMENT
+  CLIENT_DEPOSIT
+  CLIENT_WITHDRAWAL
+  DIVIDEND
+  EXTERNAL_FEE
+  MANUAL_ADJUSTMENT
+  BANK_STATEMENT
+  REVERSAL
+}
+
+enum ReservationStatus {
+  ACTIVE
+  RELEASED
+  CONSUMED
+}
+
+enum CashHoldKind {
+  COMPLIANCE
+  LEGAL
+  OPERATIONAL
+}
+
+enum WithdrawalStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum StatementLineMatch {
+  UNMATCHED
+  SUGGESTED
+  MATCHED
+  IGNORED
+}
+
+model CashAccount {
+  id                 String            @id @default(cuid())
+  /// CCA-1001
+  ref                String            @unique
+  portfolioId        String
+  investorId         String
+  /// Optional link to the custodian account that holds the bank cash (plain id, no FK).
+  custodianAccountId String?
+  name               String
+  /// e.g. "Custodian ••••1001" (never the full number)
+  maskedNumber       String?
+  currency           String            @default("USD")
+  status             CashAccountStatus @default(ACTIVE)
+  /// Minimum cash buffer kept out of trading and withdrawals, in the account currency.
+  minimumBuffer      Decimal           @default(0) @db.Decimal(20, 2)
+  openedAt           DateTime          @default(now())
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  portfolio    Portfolio             @relation(fields: [portfolioId], references: [id])
+  investor     Investor              @relation(fields: [investorId], references: [id])
+  journals     LedgerJournal[]
+  lines        LedgerLine[]
+  reservations CashReservation[]
+  holds        CashHold[]
+  withdrawals  Withdrawal[]
+  imports      BankStatementImport[]
+
+  @@unique([portfolioId, currency])
+  @@index([investorId])
+}
+
+model LedgerJournal {
+  id            String        @id @default(cuid())
+  /// JRN-260826-031
+  ref           String        @unique
+  cashAccountId String
+  source        JournalSource
+  /// Business reference shown in the ledger (for example ORD-000022 or TXN-000123 with the event: BUY_SETTLEMENT).
+  sourceRef     String?
+  /// InvestmentTransaction this journal books (plain id; unique so a transaction posts at most once).
+  transactionId String?       @unique
+  orderId       String?
+  description   String
+  valueDate     DateTime      @db.Date
+  postedAt      DateTime?
+  status        JournalStatus @default(DRAFT)
+  makerId       String
+  checkerId     String?
+  decidedAt     DateTime?
+  decisionNote  String?
+  /// Evidence reference (statement line, bank advice, document ref) required for manual journals.
+  evidenceRef   String?
+  /// Set on the reversing journal: the journal it reverses. The original gets reversedById once reversed.
+  reversalOfId  String?       @unique
+  reversedById  String?
+  /// UNMATCHED | SUGGESTED | MATCHED against a bank statement line.
+  reconStatus   String        @default("UNMATCHED")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  cashAccount    CashAccount         @relation(fields: [cashAccountId], references: [id])
+  lines          LedgerLine[]
+  statementLines BankStatementLine[]
+
+  @@index([cashAccountId, valueDate])
+  @@index([status])
+  @@index([orderId])
+}
+
+model LedgerLine {
+  id            String   @id @default(cuid())
+  journalId     String
+  cashAccountId String
+  /// Chart code: CLIENT_CASH (the cash line), CLEARING, BANK_FEES, DIVIDEND_INCOME, INVESTMENTS, CLIENT_FUNDS_CONTROL, ADJUSTMENT.
+  account       String
+  /// True on the line that moves the cash account itself.
+  isCashLine    Boolean  @default(false)
+  debit         Decimal  @default(0) @db.Decimal(20, 2)
+  credit        Decimal  @default(0) @db.Decimal(20, 2)
+  currency      String   @default("USD")
+  createdAt     DateTime @default(now())
+
+  journal     LedgerJournal @relation(fields: [journalId], references: [id], onDelete: Cascade)
+  cashAccount CashAccount   @relation(fields: [cashAccountId], references: [id])
+
+  @@index([journalId])
+  @@index([cashAccountId, isCashLine])
+}
+
+model CashReservation {
+  id            String            @id @default(cuid())
+  /// RSV-000784
+  ref           String            @unique
+  cashAccountId String
+  /// Order that reserved the cash (plain id); at most one reservation per order.
+  orderId       String?           @unique
+  amount        Decimal           @db.Decimal(20, 2)
+  currency      String            @default("USD")
+  status        ReservationStatus @default(ACTIVE)
+  reason        String
+  createdAt     DateTime          @default(now())
+  releasedAt    DateTime?
+  releaseReason String?
+  /// Journal that consumed the reservation (the fill).
+  consumedJournalId String?
+
+  cashAccount CashAccount @relation(fields: [cashAccountId], references: [id])
+
+  @@index([cashAccountId, status])
+}
+
+model CashHold {
+  id            String       @id @default(cuid())
+  cashAccountId String
+  kind          CashHoldKind
+  amount        Decimal      @db.Decimal(20, 2)
+  reason        String
+  placedById    String
+  placedAt      DateTime     @default(now())
+  releasedById  String?
+  releasedAt    DateTime?
+  releaseReason String?
+
+  cashAccount CashAccount @relation(fields: [cashAccountId], references: [id])
+
+  @@index([cashAccountId, releasedAt])
+}
+
+model Withdrawal {
+  id                       String           @id @default(cuid())
+  /// WD-000001
+  ref                      String           @unique
+  cashAccountId            String
+  amount                   Decimal          @db.Decimal(20, 2)
+  currency                 String           @default("USD")
+  /// Verified beneficiary taken from the investor approved bank details (masked) at request time.
+  beneficiaryName          String
+  beneficiaryBank          String
+  beneficiaryAccountMasked String
+  reason                   String
+  valueDate                DateTime         @db.Date
+  status                   WithdrawalStatus @default(PENDING_APPROVAL)
+  requestedById            String
+  approvedById             String?
+  decidedAt                DateTime?
+  decisionNote             String?
+  /// Journal posted when approved.
+  journalId                String?          @unique
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+
+  cashAccount CashAccount @relation(fields: [cashAccountId], references: [id])
+
+  @@index([cashAccountId, status])
+  @@index([status])
+}
+
+model BankStatementImport {
+  id             String   @id @default(cuid())
+  /// STM-000001
+  ref            String   @unique
+  cashAccountId  String
+  fileName       String
+  asOf           DateTime @db.Date
+  openingBalance Decimal? @db.Decimal(20, 2)
+  closingBalance Decimal? @db.Decimal(20, 2)
+  lineCount      Int      @default(0)
+  matchedCount   Int      @default(0)
+  importedById   String
+  createdAt      DateTime @default(now())
+
+  cashAccount CashAccount         @relation(fields: [cashAccountId], references: [id])
+  lines       BankStatementLine[]
+
+  @@index([cashAccountId, asOf])
+}
+
+model BankStatementLine {
+  id               String             @id @default(cuid())
+  importId         String
+  valueDate        DateTime           @db.Date
+  description      String
+  reference        String?
+  /// Signed: positive = money in to the account, negative = money out.
+  amount           Decimal            @db.Decimal(20, 2)
+  matchStatus      StatementLineMatch @default(UNMATCHED)
+  matchedJournalId String?
+  /// 0..1 confidence of a SUGGESTED match.
+  suggestionScore  Decimal?           @db.Decimal(5, 4)
+
+  statementImport BankStatementImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  journal         LedgerJournal?      @relation(fields: [matchedJournalId], references: [id])
+
+  @@index([importId])
+  @@index([matchStatus])
+}
+
+// ═══════════════════════════════ WAVE 3 · NAV & VALUATION ═══════════════════════════════
+// Rules: docs/WAVE3.md. Contract: packages/shared/src/schemas/nav.ts. Additive only.
+// A NavRun is one calculation of the NAV of one portfolio at one valuation date; every calculation is a new version
+// (ref NAV-2026-08-31.4). Its inputs are frozen in `inputs` and fingerprinted by `inputsHash`. Releasing a run (maker-checker)
+// writes the official PortfolioValuation point of that date. BLOCKED is a derived state (open material exceptions or a blocking
+// gate) and is not stored: the stored statuses are the five below.
+
+enum NavRunStatus {
+  DRAFT
+  IN_REVIEW
+  RELEASED
+  SUPERSEDED
+  INVALIDATED
+}
+
+enum NavExceptionType {
+  STALE_PRICE
+  MISSING_PRICE
+  PRIVATE_VALUATION_DIFFERENCE
+  CASH_NOT_RECONCILED
+  FEE_POLICY_NOT_APPROVED
+  NEGATIVE_NAV
+  UNITS_NOT_POSITIVE
+  FX_RATE_MISSING
+}
+
+enum NavExceptionSeverity {
+  MATERIAL
+  WARN
+}
+
+enum NavExceptionStatus {
+  OPEN
+  RESOLVED
+  OVERRIDDEN
+}
+
+enum NavOverrideStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum NavFeePolicyStatus {
+  DRAFT
+  APPROVED
+  REJECTED
+  SUPERSEDED
+}
+
+enum NavUnitEventKind {
+  OPENING_ISSUE
+  SUBSCRIPTION
+  REDEMPTION
+}
+
+enum NavUnitEventStatus {
+  PROPOSED
+  APPLIED
+  VOID
+}
+
+model NavRun {
+  id            String       @id @default(cuid())
+  /// NAV-2026-08-31.1 (valuation date + version). Unique per portfolio (two portfolios share the same ref text).
+  ref           String
+  portfolioId   String
+  valuationDate DateTime     @db.Date
+  /// 1, 2, 3 ... per portfolio and valuation date; every calculation and every correction is a new version.
+  version       Int
+  status        NavRunStatus @default(DRAFT)
+  /// LIVE (inputs read from the books at calculation time, drift-checked) | CORRECTION (restates a released run from its frozen snapshot).
+  mode          String       @default("LIVE")
+  /// Calculation rule version (NAV_CALC_VERSION in the shared contract).
+  calcVersion   String       @default("NAV-CALC-v1")
+  /// Portfolio base currency (every figure below is in it).
+  currency      String
+  /// Cut-off instant of the valuation date (nav.policy cutOffTime, Africa/Harare). A run cannot be released before it.
+  cutoffAt      DateTime
+
+  // ── figures (formulas on NavRunView in the shared contract) ──
+  /// Sum of the priced positions (non-cash holdings) in the base currency.
+  securitiesValue  Decimal  @db.Decimal(20, 2)
+  /// Book cash of the ledger (trade-date basis) in the base currency.
+  cashValue        Decimal  @db.Decimal(20, 2)
+  grossAssets      Decimal  @db.Decimal(20, 2)
+  /// Accrued fee liability at the valuation date: openingAccruedFees + periodAccrual - feesSettled.
+  accruedFees      Decimal  @db.Decimal(20, 2)
+  nav              Decimal  @db.Decimal(20, 2)
+  openingUnits     Decimal  @db.Decimal(24, 6)
+  unitsIssued      Decimal  @default(0) @db.Decimal(24, 6)
+  unitsRedeemed    Decimal  @default(0) @db.Decimal(24, 6)
+  unitsOutstanding Decimal  @db.Decimal(24, 6)
+  /// nav / unitsOutstanding rounded half up to 6 dp; null when units are not positive.
+  navPerUnit       Decimal? @db.Decimal(20, 6)
+  previousNavPerUnit Decimal? @db.Decimal(20, 6)
+  /// Share of the position value that has a current (or approved override) price, percent.
+  priceCoveragePct Decimal  @db.Decimal(9, 4)
+  positionCount    Int      @default(0)
+
+  // ── fee accrual (stored with the run: NAV-005) ──
+  feePolicyId        String?
+  openingAccruedFees Decimal @default(0) @db.Decimal(20, 2)
+  periodAccrual      Decimal @default(0) @db.Decimal(20, 2)
+  /// Completed FEE transactions of the period (already out of cash) and the part of them that settled the accrued liability.
+  feesPaid           Decimal @default(0) @db.Decimal(20, 2)
+  feesSettled        Decimal @default(0) @db.Decimal(20, 2)
+
+  // ── bridge: previousNav + marketMovement + netFlows + feesAndAccruals = nav ──
+  previousNav       Decimal?  @db.Decimal(20, 2)
+  previousNavDate   DateTime? @db.Date
+  /// OFFICIAL (a released NAV) | VALUATION_SERIES (a provisional point, first run only); null on the first valuation of a portfolio without any point.
+  previousNavSource String?
+  previousRunId     String?
+  /// Balancing component: price moves, income and trading result (everything that is not a flow or a fee).
+  marketMovement    Decimal   @default(0) @db.Decimal(20, 2)
+  netFlows          Decimal   @default(0) @db.Decimal(20, 2)
+  feesAndAccruals   Decimal   @default(0) @db.Decimal(20, 2)
+
+  // ── frozen inputs ──
+  /// NavInputsSnapshot (shared contract): positions with price, source and date, cash and its integrity, accrual inputs, units, the previous NAV and the flows.
+  inputs      Json
+  /// sha256 (hex) of the canonical fingerprint of the inputs (see NavInputsFingerprint). Compared with the live inputs to detect drift (NAV-004).
+  inputsHash  String
+
+  // ── people and dates ──
+  preparedById   String
+  preparedAt     DateTime  @default(now())
+  submittedById  String?
+  submittedAt    DateTime?
+  returnedById   String?
+  returnedAt     DateTime?
+  returnNote     String?
+  releasedById   String?
+  releasedAt     DateTime?
+  releaseNote    String?
+
+  // ── correction chain and invalidation ──
+  /// Set on a correction: the released run it restates.
+  supersedesRunId  String?
+  /// Set on the superseded run: the correction that replaced it.
+  supersededById   String?
+  correctionReason String?
+  invalidatedAt    DateTime?
+  invalidatedReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  portfolio   Portfolio          @relation(fields: [portfolioId], references: [id])
+  exceptions  NavException[]
+  overrides   NavPriceOverride[]
+  accruals    NavFeeAccrual[]
+  unitEvents  NavUnitEvent[]
+
+  @@unique([portfolioId, valuationDate, version])
+  @@unique([portfolioId, ref])
+  @@index([portfolioId, valuationDate])
+  @@index([status])
+}
+
+model NavException {
+  id        String               @id @default(cuid())
+  runId     String
+  type      NavExceptionType
+  severity  NavExceptionSeverity
+  status    NavExceptionStatus   @default(OPEN)
+  /// Security id (or another subject id) the exception is about.
+  subjectId String?
+  title     String
+  detail    String
+  /// Stable text identifying the condition (type + subject + the values that raised it). A recalculation carries a resolution forward only when it is unchanged.
+  fingerprint String
+  /// "Current input / Difference / Control or reference" of the exception card, in the run currency.
+  currentValue   Decimal? @db.Decimal(20, 2)
+  currentLabel   String?
+  referenceValue Decimal? @db.Decimal(20, 2)
+  referenceLabel String?
+  difference     Decimal? @db.Decimal(20, 2)
+  differencePct  Decimal? @db.Decimal(9, 4)
+  /// Document (plain id) behind "Preview evidence", when one exists.
+  evidenceDocumentId String?
+  /// Written by the person who resolves it.
+  evidenceRef    String?
+  resolutionNote String?
+  resolvedById   String?
+  resolvedAt     DateTime?
+  carriedFromId  String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  run NavRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, fingerprint])
+  @@index([runId, status])
+}
+
+/// A price used for ONE run instead of the stored price. Never changes the security master or SecurityPrice (NAV-003).
+model NavPriceOverride {
+  id                String            @id @default(cuid())
+  runId             String
+  securityId        String
+  /// The price the run would otherwise use (null when there was none) with its date and source.
+  originalPrice     Decimal?          @db.Decimal(20, 6)
+  originalPriceDate DateTime?         @db.Date
+  originalSource    String?
+  overridePrice     Decimal           @db.Decimal(20, 6)
+  currency          String
+  reason            String
+  evidenceRef       String
+  status            NavOverrideStatus @default(PENDING)
+  requestedById     String
+  requestedAt       DateTime          @default(now())
+  decidedById       String?
+  decidedAt         DateTime?
+  decisionNote      String?
+  carriedFromId     String?
+
+  run NavRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, status])
+  @@index([securityId])
+}
+
+/// Management and performance fee terms of a portfolio. Versioned, drafted by a maker and approved by a different checker.
+model NavFeePolicy {
+  id          String             @id @default(cuid())
+  portfolioId String
+  version     Int
+  status      NavFeePolicyStatus @default(DRAFT)
+  /// Percent per annum, accrued daily act/365.
+  managementFeePct  Decimal      @db.Decimal(9, 4)
+  /// Recorded only: the performance fee is NOT accrued in this wave.
+  performanceFeePct Decimal      @default(0) @db.Decimal(9, 4)
+  /// PRIOR_NAV: the management fee accrues on the prior official NAV (the only basis implemented).
+  basis             String       @default("PRIOR_NAV")
+  dayCount          String       @default("ACT_365")
+  /// First valuation date the policy applies to (must be after the last released NAV date of the portfolio).
+  effectiveFrom     DateTime     @db.Date
+  /// Where the percentage came from: SETUP (PortfolioSetup.operations) | SETTING_DEFAULT (nav.policy) | MANUAL.
+  source            String       @default("MANUAL")
+  note              String?
+  createdById       String
+  createdAt         DateTime     @default(now())
+  decidedById       String?
+  decidedAt         DateTime?
+  decisionNote      String?
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id])
+
+  @@unique([portfolioId, version])
+  @@index([portfolioId, status])
+}
+
+/// The daily management fee accrued in a run: one row per calendar day of (previous official date, valuation date].
+model NavFeeAccrual {
+  id          String   @id @default(cuid())
+  runId       String
+  accrualDate DateTime @db.Date
+  /// Prior official NAV the fee accrues on.
+  basisNav    Decimal  @db.Decimal(20, 2)
+  ratePct     Decimal  @db.Decimal(9, 4)
+  amount      Decimal  @db.Decimal(20, 2)
+
+  run NavRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, accrualDate])
+}
+
+/// Units outstanding of a portfolio. Changed only when a run is released (the independent check of the units).
+model NavUnitRegister {
+  id                String    @id @default(cuid())
+  portfolioId       String    @unique
+  unitsOutstanding  Decimal   @default(0) @db.Decimal(24, 6)
+  lastRunId         String?
+  lastValuationDate DateTime? @db.Date
+  lastNavPerUnit    Decimal?  @db.Decimal(20, 6)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  portfolio Portfolio @relation(fields: [portfolioId], references: [id])
+}
+
+/// A unit issue or cancellation proposed by a run (PROPOSED), applied to the register when that run is released (APPLIED), voided when it is not.
+model NavUnitEvent {
+  id          String             @id @default(cuid())
+  portfolioId String
+  runId       String
+  kind        NavUnitEventKind
+  status      NavUnitEventStatus @default(PROPOSED)
+  valueDate   DateTime           @db.Date
+  /// Signed: subscriptions and the opening issue are positive, redemptions negative.
+  units       Decimal            @db.Decimal(24, 6)
+  /// Cash amount behind the event (positive), in the run currency.
+  amount      Decimal            @db.Decimal(20, 2)
+  /// Dealing price: the prior released NAV per unit (the issue price for the opening issue).
+  navPerUnit  Decimal            @db.Decimal(20, 6)
+  /// The CASH_IN / CASH_OUT InvestmentTransaction behind it (plain id; null for the opening issue).
+  transactionId String?
+  createdAt   DateTime           @default(now())
+  appliedAt   DateTime?
+
+  run NavRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, transactionId])
+  @@index([portfolioId, status])
+}
+
+/// Notice recorded when a correction restates a released NAV (NAV-007). The affected statements and reports are listed, not yet reissued.
+model NavRestatement {
+  id              String   @id @default(cuid())
+  /// RST-000001
+  ref             String   @unique
+  portfolioId     String
+  valuationDate   DateTime @db.Date
+  /// The correction run (released) and the run it superseded.
+  runId           String   @unique
+  supersededRunId String
+  oldNav          Decimal  @db.Decimal(20, 2)
+  newNav          Decimal  @db.Decimal(20, 2)
+  delta           Decimal  @db.Decimal(20, 2)
+  oldNavPerUnit   Decimal? @db.Decimal(20, 6)
+  newNavPerUnit   Decimal? @db.Decimal(20, 6)
+  reason          String
+  /// Reports and statements of this portfolio that already used the superseded NAV: [{ kind, id, label }].
+  affected        Json
+  createdById     String
+  createdAt       DateTime @default(now())
+
+  @@index([portfolioId, valuationDate])
+}
+
+// ═══════════════════════════════ WAVE 3 · HARDENING FOUNDATION ═══════════════════════════════
+// Revocable sessions (roadmap 1.8, defect D9): tokens carry Session.id and the guard rejects revoked/expired rows.
+
+model Session {
+  id            String    @id @default(cuid())
+  userId        String
+  createdAt     DateTime  @default(now())
+  expiresAt     DateTime
+  revokedAt     DateTime?
+  revokedReason String?
+  ip            String?
+  userAgent     String?
+  lastSeenAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
 }

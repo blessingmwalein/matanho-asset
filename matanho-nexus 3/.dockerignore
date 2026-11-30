@@ -1,0 +1,15 @@
+.git
+.env
+.env.production
+.env.*.local
+backups
+storage
+*.db
+*.zip
+__pycache__
+*.pyc
+.venv
+node_modules
+
+bootstrap*.json
+!scripts/bootstrap.example.json

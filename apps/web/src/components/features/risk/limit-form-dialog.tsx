@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { DateField, FormSection, FullWidth, NumberField, PercentField, RadioGroupField, SearchableSelectField, SelectField, TextField, TextareaField } from '@/components/form/fields';
 import { todayIso } from '@/components/features/portfolios/form-utils';
-import type { PortfolioOption } from '@/components/features/portfolios/types';
+import { portfolioOptionLabel, type PortfolioOption } from '@/components/features/portfolios/types';
 import { LIMIT_INVALIDATE_KEYS, formatThreshold, thresholdError, type Limit } from './limits-data';
 
 export type LimitFormMode = 'create' | 'edit' | 'revise';
@@ -157,7 +157,8 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
 
   const copy = COPY[mode];
   const locked = mode !== 'create' && limit;
-  const portfolioOptions = (portfolios.data ?? []).filter((p) => p.status !== 'CLOSED').map((p) => ({ value: p.id, label: `${p.ref} · ${p.name}`, hint: p.investorName }));
+  // a limit is an action on a tradable portfolio: only ACTIVE portfolios are offered (a portfolio in setup gets its limits from the risk gate approval)
+  const portfolioOptions = (portfolios.data ?? []).filter((p) => p.status === 'ACTIVE').map((p) => ({ value: p.id, label: portfolioOptionLabel(p), hint: p.investorName }));
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>

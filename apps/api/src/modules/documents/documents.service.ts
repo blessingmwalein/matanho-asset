@@ -134,13 +134,17 @@ export class DocumentsService {
     return this.prisma.document.findUniqueOrThrow({ where: { id: doc.id }, include: DOC_INCLUDE });
   }
 
-  /** Add a new version (UAT DOC-002: replacement preserves history). */
+  /**
+   * Add a new version (UAT DOC-002: replacement preserves history). Approval belongs to ONE version: adding a version to an approved or
+   * published document resets it to DRAFT in the same statement that makes the new version current (approval invalidated, withdrawn from the
+   * investor portal, audited), so the new bytes can never ride on the old approval (consolidation defect D5).
+   */
   async addVersion(documentId: string, file: IncomingFile, actor: Actor, note?: string) {
     const doc = await this.prisma.document.findUnique({ where: { id: documentId } });
     if (!doc) throw new NotFoundException('Document not found');
     if (actor.ctx && !this.canWrite(actor.ctx, doc)) throw new ForbiddenException('You cannot replace this document');
     const f = this.validateFile(file);
-    const version = await this.writeVersion(documentId, f, actor, note);
+    const { reset, ...version } = await this.writeVersion(documentId, f, actor, note, { invalidateApproval: true });
     await this.audit.record({
       ctx: actor.ctx,
       entityType: 'Document',
@@ -148,11 +152,22 @@ export class DocumentsService {
       action: 'DOCUMENT_VERSION_ADDED',
       after: { ref: doc.ref, versionNo: version.versionNo, fileName: f.originalname, sha256: version.sha256 },
     });
+    if (reset) {
+      await this.audit.record({
+        ctx: actor.ctx,
+        entityType: 'Document',
+        entityId: documentId,
+        action: 'DOCUMENT_APPROVAL_INVALIDATED',
+        before: { status: doc.status, approvedVersionNo: doc.approvedVersionNo ?? doc.currentVersionNo, approvedById: doc.approvedById, audience: doc.audience },
+        after: { status: 'DRAFT', approvedVersionNo: null, audience: 'INTERNAL', currentVersionNo: version.versionNo },
+        metadata: { ref: doc.ref, reason: `Version ${version.versionNo} was added after version ${doc.approvedVersionNo ?? doc.currentVersionNo} was approved; it must be approved (and published) again.` },
+      });
+    }
     return this.getDetail(documentId);
   }
 
   /** Persist bytes via the active adapter and record the version row. */
-  async writeVersion(documentId: string, file: IncomingFile, actor: Actor, note?: string) {
+  async writeVersion(documentId: string, file: IncomingFile, actor: Actor, note?: string, opts: { invalidateApproval?: boolean } = {}) {
     const sha256 = createHash('sha256').update(file.buffer).digest('hex');
     const last = await this.prisma.documentVersion.findFirst({ where: { documentId }, orderBy: { versionNo: 'desc' } });
     const versionNo = (last?.versionNo ?? 0) + 1;
@@ -182,9 +197,22 @@ export class DocumentsService {
       await this.prisma.documentVersion.delete({ where: { id: version.id } }).catch(() => undefined);
       throw e;
     }
-    // 3) only now make it the current version
-    await this.prisma.document.update({ where: { id: documentId }, data: { currentVersionNo: versionNo } });
-    return version;
+    // 3) only now make it the current version; when asked, an approved or published document goes back to DRAFT in the same transaction
+    //    (the reset is conditional on the status at that instant, so a concurrent approval cannot survive the new version)
+    let reset = false;
+    if (opts.invalidateApproval) {
+      const [r] = await this.prisma.$transaction([
+        this.prisma.document.updateMany({
+          where: { id: documentId, status: { in: ['APPROVED', 'PUBLISHED'] } },
+          data: { status: 'DRAFT', audience: 'INTERNAL', approvedById: null, approvedAt: null, approvedVersionNo: null, publishedById: null, publishedAt: null },
+        }),
+        this.prisma.document.update({ where: { id: documentId }, data: { currentVersionNo: versionNo } }),
+      ]);
+      reset = r.count > 0;
+    } else {
+      await this.prisma.document.update({ where: { id: documentId }, data: { currentVersionNo: versionNo } });
+    }
+    return { ...version, reset };
   }
 
   // ── reads ─────────────────────────────────────────────────────────────────
@@ -198,8 +226,15 @@ export class DocumentsService {
   async getContent(id: string, ctx: RequestContext, versionNo?: number, disposition: 'inline' | 'attachment' = 'attachment') {
     const doc = await this.prisma.document.findUnique({ where: { id } });
     if (!doc || !this.canAccess(ctx, doc)) throw new NotFoundException('Document not found');
+    let wanted = versionNo ?? doc.currentVersionNo;
+    if (!isStaff(ctx) && ctx.orgType === 'INVESTOR') {
+      // an investor only ever receives the approved version, never a later draft (rows approved before the version was recorded fall back to the current one)
+      const approved = doc.approvedVersionNo ?? doc.currentVersionNo;
+      if (versionNo !== undefined && versionNo !== approved) throw new NotFoundException('Document version not found');
+      wanted = approved;
+    }
     const version = await this.prisma.documentVersion.findUnique({
-      where: { documentId_versionNo: { documentId: id, versionNo: versionNo ?? doc.currentVersionNo } },
+      where: { documentId_versionNo: { documentId: id, versionNo: wanted } },
     });
     if (!version) throw new NotFoundException('Document version not found');
     const buffer = await this.storage.adapterFor(version.storageDriver as 'local' | 's3' | 'db').get(version.storageKey, version.id);

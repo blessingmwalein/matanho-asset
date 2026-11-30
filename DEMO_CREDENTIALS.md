@@ -20,7 +20,7 @@
 | Company | Africa Payments Holdings | Tapiwa Chinembiri | finance@africapayments.example |
 | Company | Lakeside Agri Holdings | Rufaro Mlambo | finance@lakesideagri.example |
 
-The `/login` page lists these as one-click demo accounts while `NEXT_PUBLIC_SHOW_DEMO_LOGINS` is not `false`.
+The `/login` page lists these as one-click demo accounts only while the API reports *demo mode* (`NODE_ENV` is not `production`, or `DEMO_LOGINS=true` on the API). The list and the demo password are served by the API (`GET /public-config`); the web bundle contains neither.
 
 ## Role notes for the demo
 

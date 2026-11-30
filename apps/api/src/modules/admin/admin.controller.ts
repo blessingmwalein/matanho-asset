@@ -1,7 +1,7 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
-import { P, createUserSchema, listQuerySchema, updateRoleSchema, updateUserSchema } from '@nexus/shared';
+import { P, createRoleSchema, createUserSchema, listQuerySchema, updateRoleSchema, updateUserSchema } from '@nexus/shared';
 import { Perms } from '../../common/auth/decorators';
 import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { ApiListQuery, ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
@@ -42,6 +42,12 @@ export class AdminController {
     return this.svc.updateUser(ctx, id, body);
   }
 
+  @Post('users/:id/sessions/revoke-all')
+  @Perms(P.ADMIN_USERS)
+  revokeUserSessions(@Ctx() ctx: RequestContext, @Param('id') id: string) {
+    return this.svc.revokeUserSessions(ctx, id);
+  }
+
   @Get('organisations')
   @Perms(P.ADMIN_USERS)
   organisations() {
@@ -60,11 +66,26 @@ export class AdminController {
     return this.svc.permissionCatalogue();
   }
 
+  /** Create a custom staff role (blank, from a permission list, or a copy of another role). */
+  @Post('roles')
+  @Perms(P.ADMIN_ROLES)
+  @ApiZodBody(createRoleSchema)
+  createRole(@Ctx() ctx: RequestContext, @Body(new ZodPipe(createRoleSchema)) body: z.infer<typeof createRoleSchema>) {
+    return this.svc.createRole(ctx, body);
+  }
+
   @Patch('roles/:id')
   @Perms(P.ADMIN_ROLES)
   @ApiZodBody(updateRoleSchema)
   updateRole(@Ctx() ctx: RequestContext, @Param('id') id: string, @Body(new ZodPipe(updateRoleSchema)) body: z.infer<typeof updateRoleSchema>) {
     return this.svc.updateRole(ctx, id, body);
+  }
+
+  /** Custom roles only; refused while any user holds the role. */
+  @Delete('roles/:id')
+  @Perms(P.ADMIN_ROLES)
+  deleteRole(@Ctx() ctx: RequestContext, @Param('id') id: string) {
+    return this.svc.deleteRole(ctx, id);
   }
 
   @Get('audit')

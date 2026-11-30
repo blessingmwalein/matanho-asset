@@ -1,4 +1,4 @@
-import type { AssetClass, DocumentCategory, DocumentStatus, HoldingSource, HoldingStatus, PortfolioStatus, PortfolioType, Side, TransactionStatus, TransactionType } from '@nexus/shared';
+import type { ActivationGate, ActivationGateStatus, AssetClass, DocumentCategory, DocumentStatus, HoldingSource, HoldingStatus, LimitMetric, PortfolioSetupSections, PortfolioStatus, PortfolioType, SetupSectionKey, Side, TransactionStatus, TransactionType } from '@nexus/shared';
 
 export interface PortfolioRow {
   id: string;
@@ -23,6 +23,9 @@ export interface PortfolioOption {
   investorId: string;
   investorName: string;
 }
+
+/** Label of a portfolio in a picker / filter: "BGF-001 · Balanced Growth", with "· In setup" for a non-tradable SETUP portfolio. */
+export const portfolioOptionLabel = (p: Pick<PortfolioOption, 'ref' | 'name' | 'status'>) => `${p.ref} · ${p.name}${p.status === 'SETUP' ? ' · In setup' : ''}`;
 
 export interface SecurityOption {
   id: string;
@@ -79,6 +82,12 @@ export interface PortfolioDetail {
   id: string;
   ref: string;
   name: string;
+  /** controlled-setup code (HZN-BAL-01); null for portfolios created before the setup flow */
+  code: string | null;
+  investmentTeam: string | null;
+  accountingEntity: string | null;
+  /** true when mandate, risk controls and activation gates exist (GET /portfolios/:id/setup) */
+  hasSetup: boolean;
   description: string | null;
   investor: { id: string; ref: string; legalName: string };
   account: { id: string; ref: string; name: string } | null;
@@ -166,4 +175,52 @@ export interface PortfolioRegister {
   /** `indicative` is only present while the policy block is still sample-based */
   policy: { indicative?: true; openBreaches: number; hardBreaches: number; note: string; limits: Record<string, number> };
   options: { currencies: string[]; investors: Array<{ id: string; name: string }> };
+}
+
+/* ── GET /portfolios/:id/setup (controlled setup and activation gates) ───── */
+export type RiskControlState = 'ENFORCED' | 'PENDING' | 'RECORDED';
+
+export interface SetupGate {
+  gate: ActivationGate;
+  label: string;
+  status: ActivationGateStatus;
+  approverRoleKey: string | null;
+  approverRoleName: string | null;
+  decidedById: string | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  note: string | null;
+  /** what the signed-in user may do with this gate (computed by the API with the same rules the write routes apply) */
+  viewer: { canApprove: boolean; canReject: boolean; reason: string | null };
+}
+
+export interface SetupControl {
+  key: string;
+  label: string;
+  unit: '%' | '×' | 'stance';
+  value: number | string;
+  state: RiskControlState;
+  metric: LimitMetric | null;
+  limitRef: string | null;
+  note: string | null;
+}
+
+export interface PortfolioSetupView {
+  portfolioId: string;
+  status: PortfolioStatus;
+  createdById: string | null;
+  createdBy: string | null;
+  mandate: PortfolioSetupSections['mandate'];
+  riskControls: PortfolioSetupSections['riskControls'];
+  operations: PortfolioSetupSections['operations'];
+  governance: PortfolioSetupSections['governance'];
+  activationAuthorityRoleKey: string | null;
+  activationAuthorityRoleName: string | null;
+  evidence: { id: string; ref: string; title: string; fileName: string | null; mimeType: string | null; sizeBytes: number | null } | null;
+  activatedAt: string | null;
+  activatedBy: string | null;
+  gates: SetupGate[];
+  enforcement: SetupControl[];
+  readiness: Record<SetupSectionKey, 'READY' | 'OPEN'>;
+  viewer: { canActivate: boolean; activateReason: string | null };
 }

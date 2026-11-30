@@ -20,8 +20,8 @@ export class DashboardController {
   /** Sidebar badge counts. */
   @Get('nav-counts')
   @Perms(P.DASHBOARD_VIEW)
-  navCounts() {
-    return this.svc.navCounts();
+  navCounts(@Ctx() ctx: RequestContext) {
+    return this.svc.navCounts(ctx);
   }
 }
 

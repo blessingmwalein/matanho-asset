@@ -44,7 +44,22 @@ export interface ReportDefinition {
 const iso = (d: Date | null | undefined) => (d ? d.toISOString() : null);
 const day = (d: Date | null | undefined) => (d ? d.toISOString().slice(0, 10) : null);
 const dec = (v: Prisma.Decimal | null | undefined) => (v === null || v === undefined ? null : v.toString());
-const range = (p: ReportParams, field: string) => (p.from || p.to ? { [field]: { ...(p.from ? { gte: new Date(p.from) } : {}), ...(p.to ? { lte: new Date(`${p.to}T23:59:59.999Z`) } : {}) } } : {});
+const CAT_OFFSET_MS = 2 * 60 * 60 * 1000;
+const catDayStart = (s: string) => {
+  // "YYYY-MM-DD" in Africa/Harare (UTC+2) mapped to a UTC instant.
+  const [y, m, d] = s.split('-').map((x) => Number(x));
+  return new Date(Date.UTC(y, (m ?? 1) - 1, d ?? 1, 0, 0, 0, 0) - CAT_OFFSET_MS);
+};
+const catDayEnd = (s: string) => new Date(catDayStart(s).getTime() + 24 * 60 * 60 * 1000 - 1);
+const range = (p: ReportParams, field: string) =>
+  p.from || p.to
+    ? {
+        [field]: {
+          ...(p.from ? { gte: catDayStart(p.from) } : {}),
+          ...(p.to ? { lte: catDayEnd(p.to) } : {}),
+        },
+      }
+    : {};
 
 export const REPORT_DEFINITIONS: ReportDefinition[] = [
   {

@@ -140,12 +140,28 @@ export class DocumentsController {
     const doc = await this.prisma.document.findUnique({ where: { id } });
     if (!doc) throw new BadRequestException('Document not found');
     if (doc.status !== 'DRAFT' && doc.status !== 'UNDER_REVIEW') throw new ConflictException(`Only draft documents can be approved (current status: ${doc.status})`);
-    if (doc.createdById && doc.createdById === ctx.userId && (await this.settings.makerChecker('reports'))) {
-      throw new ForbiddenException('Independent approval required: you generated this document and cannot approve it.');
+    if (await this.settings.makerChecker('reports')) {
+      if (doc.createdById && doc.createdById === ctx.userId) {
+        throw new ForbiddenException('Independent approval required: you generated this document and cannot approve it.');
+      }
+      // the approval is of the CURRENT version: whoever uploaded it cannot approve it either (a new version after an approval resets the document, so the uploader could otherwise approve their own replacement)
+      const current = await this.prisma.documentVersion.findUnique({ where: { documentId_versionNo: { documentId: id, versionNo: doc.currentVersionNo } }, select: { uploadedById: true } });
+      if (current?.uploadedById && current.uploadedById === ctx.userId) {
+        throw new ForbiddenException('Independent approval required: you uploaded this version and cannot approve it.');
+      }
     }
-    const updated = await this.prisma.document.update({ where: { id }, data: { status: 'APPROVED', approvedById: ctx.userId, approvedAt: new Date() } });
-    await this.audit.record({ ctx, entityType: 'Document', entityId: id, action: 'DOCUMENT_APPROVED', before: { status: doc.status }, after: { status: 'APPROVED', ref: doc.ref }, metadata: { note: body.note } });
-    return updated;
+    // the approval belongs to the version the checker saw: it is recorded, and only applies while that version is still the current one
+    // the approval and its audit row commit together (an action must not succeed unaudited)
+    return this.prisma.$transaction(async (tx) => {
+      const claimed = await tx.document.updateMany({
+        where: { id, status: doc.status, currentVersionNo: doc.currentVersionNo },
+        data: { status: 'APPROVED', approvedById: ctx.userId, approvedAt: new Date(), approvedVersionNo: doc.currentVersionNo },
+      });
+      if (claimed.count === 0) throw new ConflictException('The document changed while it was being approved (a new version was added or its status moved). Review the current version and approve again.');
+      const updated = await tx.document.findUniqueOrThrow({ where: { id } });
+      await this.audit.record({ ctx, entityType: 'Document', entityId: id, action: 'DOCUMENT_APPROVED', before: { status: doc.status }, after: { status: 'APPROVED', ref: doc.ref, approvedVersionNo: doc.currentVersionNo }, metadata: { note: body.note } }, tx);
+      return updated;
+    });
   }
 
   @Post(':id/publish')
@@ -154,12 +170,20 @@ export class DocumentsController {
     const doc = await this.prisma.document.findUnique({ where: { id }, include: { investor: true } });
     if (!doc) throw new BadRequestException('Document not found');
     if (doc.status !== 'APPROVED') throw new ConflictException('A document must be approved by a checker before it can be published.');
+    // publication is bound to the approved version: refuse when the current version is not the one that was approved
+    // (rows approved before the version was recorded fall back to the current one)
+    const approvedNo = doc.approvedVersionNo ?? doc.currentVersionNo;
+    if (approvedNo !== doc.currentVersionNo) {
+      throw new ConflictException(`Version ${doc.currentVersionNo} has not been approved (version ${approvedNo} was). Approve the current version before publishing.`);
+    }
     if (!doc.investorId || !doc.investor) throw new BadRequestException('Only investor-linked documents can be published to the investor portal');
     const updated = await this.prisma.$transaction(async (tx) => {
-      const u = await tx.document.update({
-        where: { id },
-        data: { status: 'PUBLISHED', audience: 'INVESTOR', publishedAt: new Date(), publishedById: ctx.userId },
+      const claimed = await tx.document.updateMany({
+        where: { id, status: 'APPROVED', currentVersionNo: approvedNo },
+        data: { status: 'PUBLISHED', audience: 'INVESTOR', publishedAt: new Date(), publishedById: ctx.userId, approvedVersionNo: approvedNo },
       });
+      if (claimed.count === 0) throw new ConflictException('The document changed while it was being published (a new version was added). Approve the current version and publish again.');
+      const u = await tx.document.findUniqueOrThrow({ where: { id } });
       await this.notifications.notify(
         {
           organisationId: doc.investor!.organisationId,
@@ -173,7 +197,7 @@ export class DocumentsController {
         tx,
       );
       await this.audit.record(
-        { ctx, entityType: 'Document', entityId: id, action: 'DOCUMENT_PUBLISHED', before: { status: doc.status }, after: { status: 'PUBLISHED', investorId: doc.investorId, ref: doc.ref } },
+        { ctx, entityType: 'Document', entityId: id, action: 'DOCUMENT_PUBLISHED', before: { status: doc.status }, after: { status: 'PUBLISHED', investorId: doc.investorId, ref: doc.ref, publishedVersionNo: approvedNo } },
         tx,
       );
       return u;

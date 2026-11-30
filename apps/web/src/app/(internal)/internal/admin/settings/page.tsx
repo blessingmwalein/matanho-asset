@@ -4,7 +4,7 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useQuery } from '@tanstack/react-query';
 import { Lock, Scale } from 'lucide-react';
-import { P, titleCase, type AssetClass, type LiquidityScenarios, type MakerCheckerPolicy, type MarketHours, type RiskParams } from '@nexus/shared';
+import { P, titleCase, type AssetClass, type DisplaySettings, type LiquidityScenarios, type MakerCheckerPolicy, type MarketHours, type RiskParams, type TradingDefaults, type TradingFees } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan, useSession } from '@/lib/session';
 import { EmptyState, ErrorState, InfoList, InfoRow, PanelSkeleton } from '@/components/nx/layout';
@@ -12,6 +12,7 @@ import { StatusIndicator } from '@/components/nx/status';
 import { OsButton, OsCard, OsCardBody, OsCardHeader, OsPageHeader, PillTabs } from '@/components/os/os-ui';
 import { SlaCard } from '@/components/features/admin/sla-settings-card';
 import { SettlementLagCard } from '@/components/features/admin/settlement-lag-card';
+import { DealingFeesCard, DisplayCurrencyCard, OrderTicketDefaultsCard } from '@/components/features/admin/trading-settings';
 import { FxCard, LiquidityScenariosCard, MakerCheckerCard, MarketHoursCard, RiskParamsCard, SessionCard, useSettingsList, type SettingRow } from '@/components/features/admin/settings-forms';
 
 interface SystemInfo {
@@ -68,10 +69,11 @@ function SystemTab() {
   );
 }
 
-type Tab = 'controls' | 'market' | 'risk' | 'system';
+type Tab = 'controls' | 'trading' | 'market' | 'risk' | 'system';
 const TABS = [
   { key: 'controls', label: 'Controls & security' },
-  { key: 'market', label: 'Market & FX' },
+  { key: 'trading', label: 'Trading' },
+  { key: 'market', label: 'Market, FX & display' },
   { key: 'risk', label: 'Risk model' },
   { key: 'system', label: 'System' },
 ] as const satisfies ReadonlyArray<{ key: Tab; label: string }>;
@@ -89,7 +91,7 @@ export default function SettingsPage() {
     <OsPageHeader
       eyebrow="Platform · configuration"
       title="Settings"
-      description="Maker-checker policy, session length, market hours, presentation FX and risk assumptions. Every change is validated by the server and recorded in the audit trail with the before and after values."
+      description="Maker-checker policy, session length, dealing fees and order ticket defaults, market hours, presentation FX, display currency and risk assumptions. Every change is validated by the server and recorded in the audit trail with the before and after values."
       actions={
         <OsButton asChild>
           <Link href="/internal/admin/audit">
@@ -140,10 +142,17 @@ export default function SettingsPage() {
               <SettlementLagCard row={find<Record<AssetClass, number>>('operations.settlementLag')} />
             </div>
           )}
+          {tab === 'trading' && (
+            <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
+              <DealingFeesCard row={find<TradingFees>('trading.fees')} />
+              <OrderTicketDefaultsCard row={find<TradingDefaults>('trading.defaults')} />
+            </div>
+          )}
           {tab === 'market' && (
             <div className="grid gap-4 xl:grid-cols-2 xl:items-start">
               <MarketHoursCard row={find<MarketHours>('market.hours')} />
               <FxCard row={find<Record<string, number>>('fx.presentation')} />
+              <DisplayCurrencyCard row={find<DisplaySettings>('app.display')} fx={find<Record<string, number>>('fx.presentation')?.value} />
             </div>
           )}
           {tab === 'risk' && (

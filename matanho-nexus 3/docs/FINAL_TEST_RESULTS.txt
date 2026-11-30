@@ -1,0 +1,193 @@
+Control and form regressions — PASS
+test_bad_side (test_financial_controls_stdlib.FinancialControls.test_bad_side) ... ok
+test_balanced (test_financial_controls_stdlib.FinancialControls.test_balanced) ... ok
+test_currency_break (test_financial_controls_stdlib.FinancialControls.test_currency_break) ... ok
+test_decimal_sum (test_financial_controls_stdlib.FinancialControls.test_decimal_sum) ... ok
+test_duplicate_lines (test_financial_controls_stdlib.FinancialControls.test_duplicate_lines) ... ok
+test_exact_match (test_financial_controls_stdlib.FinancialControls.test_exact_match) ... ok
+test_fx_rounding_break (test_financial_controls_stdlib.FinancialControls.test_fx_rounding_break) ... ok
+test_half_up (test_financial_controls_stdlib.FinancialControls.test_half_up) ... ok
+test_missing_fee_not_zero (test_financial_controls_stdlib.FinancialControls.test_missing_fee_not_zero) ... ok
+test_negative_fee (test_financial_controls_stdlib.FinancialControls.test_negative_fee) ... ok
+test_negative_fx (test_financial_controls_stdlib.FinancialControls.test_negative_fx) ... ok
+test_nonfinite (test_financial_controls_stdlib.FinancialControls.test_nonfinite) ... ok
+test_quantity_break (test_financial_controls_stdlib.FinancialControls.test_quantity_break) ... ok
+test_reference_break (test_financial_controls_stdlib.FinancialControls.test_reference_break) ... ok
+test_report_long_period (test_financial_controls_stdlib.FinancialControls.test_report_long_period) ... ok
+test_report_placeholder_blocked (test_financial_controls_stdlib.FinancialControls.test_report_placeholder_blocked) ... ok
+test_report_verified_complete (test_financial_controls_stdlib.FinancialControls.test_report_verified_complete) ... ok
+test_settlement_before_trade (test_financial_controls_stdlib.FinancialControls.test_settlement_before_trade) ... ok
+test_small_fee_break (test_financial_controls_stdlib.FinancialControls.test_small_fee_break) ... ok
+test_subcent_rejected (test_financial_controls_stdlib.FinancialControls.test_subcent_rejected) ... ok
+test_trade_gross (test_financial_controls_stdlib.FinancialControls.test_trade_gross) ... ok
+test_trade_missing_currency (test_financial_controls_stdlib.FinancialControls.test_trade_missing_currency) ... ok
+test_trade_valid (test_financial_controls_stdlib.FinancialControls.test_trade_valid) ... ok
+test_unbalanced (test_financial_controls_stdlib.FinancialControls.test_unbalanced) ... ok
+test_complete_domain_forms (test_form_validation_stdlib.FormValidation.test_complete_domain_forms) ... ok
+test_email (test_form_validation_stdlib.FormValidation.test_email) ... ok
+test_floating_benchmark (test_form_validation_stdlib.FormValidation.test_floating_benchmark) ... ok
+test_legacy_compatible (test_form_validation_stdlib.FormValidation.test_legacy_compatible) ... ok
+test_maturity (test_form_validation_stdlib.FormValidation.test_maturity) ... ok
+test_missing_required (test_form_validation_stdlib.FormValidation.test_missing_required) ... ok
+test_nonfinite_fee_rejected (test_form_validation_stdlib.FormValidation.test_nonfinite_fee_rejected) ... ok
+test_percentage (test_form_validation_stdlib.FormValidation.test_percentage) ... ok
+test_reversal (test_form_validation_stdlib.FormValidation.test_reversal) ... ok
+test_settlement_before_trade (test_form_validation_stdlib.FormValidation.test_settlement_before_trade) ... ok
+test_unknown_rejected (test_form_validation_stdlib.FormValidation.test_unknown_rejected) ... ok
+test_zero_fee_allowed (test_form_validation_stdlib.FormValidation.test_zero_fee_allowed) ... ok
+test_client_services_blocked (test_report_release_stdlib.ReportControls.test_client_services_blocked) ... ok
+test_draft_blocked (test_report_release_stdlib.ReportControls.test_draft_blocked) ... ok
+test_manager_release (test_report_release_stdlib.ReportControls.test_manager_release) ... ok
+test_missing_fee (test_report_release_stdlib.ReportControls.test_missing_fee) ... ok
+test_negative_fee (test_report_release_stdlib.ReportControls.test_negative_fee) ... ok
+test_nonfinite_fee (test_report_release_stdlib.ReportControls.test_nonfinite_fee) ... ok
+test_repeat_blocked (test_report_release_stdlib.ReportControls.test_repeat_blocked) ... ok
+test_short_note (test_report_release_stdlib.ReportControls.test_short_note) ... ok
+test_subcent_fee (test_report_release_stdlib.ReportControls.test_subcent_fee) ... ok
+test_unverified_blocked (test_report_release_stdlib.ReportControls.test_unverified_blocked) ... ok
+test_zero_fee_needs_evidence (test_report_release_stdlib.ReportControls.test_zero_fee_needs_evidence) ... ok
+test_zero_with_evidence (test_report_release_stdlib.ReportControls.test_zero_with_evidence) ... ok
+
+----------------------------------------------------------------------
+Ran 48 tests in 0.008s
+
+OK
+
+
+Financial engine benchmarks — PASS
+test_act365_leap (__main__.Accounting.test_act365_leap) ... ok
+test_attribution (__main__.Accounting.test_attribution) ... ok
+test_dividend (__main__.Accounting.test_dividend) ... ok
+test_effective_interest (__main__.Accounting.test_effective_interest) ... ok
+test_fifo_future_block (__main__.Accounting.test_fifo_future_block) ... ok
+test_fifo_partial_conserves (__main__.Accounting.test_fifo_partial_conserves) ... ok
+test_fifo_short_block (__main__.Accounting.test_fifo_short_block) ... ok
+test_fx_signs (__main__.Accounting.test_fx_signs) ... ok
+test_nonfinite (__main__.Accounting.test_nonfinite) ... ok
+test_over_redemption (__main__.Accounting.test_over_redemption) ... ok
+test_split (__main__.Accounting.test_split) ... ok
+test_all_reconciliation_families (__main__.AdditionalCoverage.test_all_reconciliation_families) ... ok
+test_filing_identity_break (__main__.AdditionalCoverage.test_filing_identity_break) ... ok
+test_restatement_cutoff (__main__.AdditionalCoverage.test_restatement_cutoff) ... ok
+test_valuation_known_result (__main__.AdditionalCoverage.test_valuation_known_result) ... ok
+test_cost_suppresses_trading (__main__.Construction.test_cost_suppresses_trading) ... ok
+test_equal_solution (__main__.Construction.test_equal_solution) ... ok
+test_group_constraint (__main__.Construction.test_group_constraint) ... ok
+test_infeasible (__main__.Construction.test_infeasible) ... ok
+test_rebalance_lots (__main__.Construction.test_rebalance_lots) ... ok
+test_risk_budget (__main__.Construction.test_risk_budget) ... ok
+test_unfunded_orders_block (__main__.Construction.test_unfunded_orders_block) ... ok
+test_break (__main__.Reconciliation.test_break) ... ok
+test_currency_never_net (__main__.Reconciliation.test_currency_never_net) ... ok
+test_duplicate_ambiguous (__main__.Reconciliation.test_duplicate_ambiguous) ... ok
+test_empty_block (__main__.Reconciliation.test_empty_block) ... ok
+test_exact (__main__.Reconciliation.test_exact) ... ok
+test_tolerance_policy (__main__.Reconciliation.test_tolerance_policy) ... ok
+test_issuer_reject (__main__.Research.test_issuer_reject) ... ok
+test_pit_no_lookahead (__main__.Research.test_pit_no_lookahead) ... ok
+test_twr_discontinuity (__main__.Research.test_twr_discontinuity) ... ok
+test_twr_flow (__main__.Research.test_twr_flow) ... ok
+test_units (__main__.Research.test_units) ... ok
+test_backtest_all_exceptions (__main__.Risk.test_backtest_all_exceptions) ... ok
+test_backtest_zero_exceptions (__main__.Risk.test_backtest_zero_exceptions) ... ok
+test_bad_covariance (__main__.Risk.test_bad_covariance) ... ok
+test_bond_dv01_finite_difference (__main__.Risk.test_bond_dv01_finite_difference) ... ok
+test_factor_contributions (__main__.Risk.test_factor_contributions) ... ok
+test_historical_exact_tail (__main__.Risk.test_historical_exact_tail) ... ok
+test_liquidity_zero_volume (__main__.Risk.test_liquidity_zero_volume) ... ok
+test_option_known_price_parity (__main__.Risk.test_option_known_price_parity) ... ok
+test_parametric_constant (__main__.Risk.test_parametric_constant) ... ok
+test_simulation_reproducible (__main__.Risk.test_simulation_reproducible) ... ok
+test_zero_coupon (__main__.Risk.test_zero_coupon) ... ok
+
+----------------------------------------------------------------------
+Ran 44 tests in 0.074s
+
+OK
+
+
+Charts, forms and TypeScript integration client — PASS
+✔ readiness uses configured API origin (13.269135ms)
+✔ mutation preserves decimal strings and CSRF (1.153889ms)
+✔ server bearer token attached (0.911736ms)
+✔ API errors remain typed and mutation is not retried (1.58765ms)
+✔ endpoint cannot change API origin (0.589623ms)
+✔ report requires a positive integer identity (0.485779ms)
+✔ calculation inputs preserve money strings (5.401295ms)
+✔ calculation route rejects path injection (2.194285ms)
+✔ currencies are isolated without synthetic FX conversion (1.971729ms)
+✔ measure change uses cash values and preserves negative sign (0.353722ms)
+✔ zero values produce finite zero-width bars (0.273692ms)
+✔ missing and non-finite values are excluded rather than fabricated (0.273712ms)
+✔ new supplied snapshot changes chart values (0.35779ms)
+✔ unsupported measures fail explicitly (0.762046ms)
+✔ V3.3 redesign removed from deployment app (13.833783ms)
+✔ sidebar labels and width-based redraw support shipped (1.33603ms)
+✔ all schemas render labelled sections with required inputs (2.917248ms)
+✔ collector retains decimal strings without conversion (0.552304ms)
+✔ browser/server schema keys agree (2.472596ms)
+ℹ tests 19
+ℹ suites 0
+ℹ pass 19
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 461.441443
+
+
+Python parsing and three release-asset checks — PASS
+
+
+JavaScript syntax: counterparty-portal.js — PASS
+
+
+JavaScript syntax: app.js — PASS
+
+
+JavaScript syntax: investor-portal.js — PASS
+
+
+JavaScript syntax: layout-refinements.js — PASS
+
+
+JavaScript syntax: forms.js — PASS
+
+
+JavaScript syntax: chart-controls.js — PASS
+
+
+JavaScript syntax: public-onboarding.js — PASS
+
+
+API/database integration — BLOCKED
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+ModuleNotFoundError: No module named 'pytest'
+
+
+PostgreSQL migration/concurrent transactions — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Browser visual and interaction UAT — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Independent financial-model validation — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Security penetration and load testing — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Backup restore and disaster recovery — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Role-based business sign-off — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+Licensed live-feed/broker certification — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+SECZim report compliance sign-off — NOT VERIFIED
+Requires staging evidence and responsible owner sign-off.
+
+LIVE DEPLOYMENT: NO-GO until outstanding gates are closed.

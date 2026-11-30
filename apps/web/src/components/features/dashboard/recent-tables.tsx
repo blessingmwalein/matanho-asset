@@ -129,7 +129,7 @@ export function RecentActivity({ rows }: { rows: DashboardOverview['recentActivi
                   </span>
                 </span>
                 <span className="grid justify-items-end gap-0.5">
-                  <span className="num text-[12.5px] font-semibold">{formatMoney(t.amount, t.currency, { decimals: 0 })}</span>
+                  <span className="num text-[12.5px] font-semibold">{formatMoney(t.amount, t.currency, { decimals: 0, native: true })}</span>
                   <TransactionStatus status={t.status} />
                 </span>
               </Link>

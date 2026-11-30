@@ -101,6 +101,90 @@ export interface PreTradeResult {
   messages: string[];
 }
 
+// ── order ticket pre-trade assessment (POST /orders/pre-trade) ──────────────
+export type TicketCheckKey = 'MANDATE' | 'CASH_POSITION' | 'LIQUIDITY' | 'ISSUER' | 'LIMIT_BOOK';
+export type TicketCheckOutcome = 'PASS' | 'WARN' | 'BLOCK';
+export const TICKET_CHECK_LABELS: Record<TicketCheckKey, string> = {
+  MANDATE: 'Mandate eligibility',
+  CASH_POSITION: 'Cash / position availability',
+  LIQUIDITY: 'Liquidity & market impact',
+  ISSUER: 'Issuer concentration',
+  LIMIT_BOOK: 'Other limits',
+};
+
+/** One named pre-trade check. The first four always appear; `LIMIT_BOOK` appears only when another limit of the book is triggered. */
+export interface TicketCheck {
+  key: TicketCheckKey;
+  label: string;
+  outcome: TicketCheckOutcome;
+  /** one line the ticket shows under the label */
+  message: string;
+  /** a WARN that, by policy, needs an independent approver (ADV above the approval threshold, a limit whose action is APPROVAL) */
+  needsApproval?: boolean;
+}
+
+export type AdvStatus = 'WITHIN_GUIDE' | 'ABOVE_GUIDE' | 'NEEDS_APPROVAL';
+
+/**
+ * Structured pre-trade result for the order ticket. Money fields are decimal strings in the portfolio base currency
+ * (`currency`), never converted for display. `outcome` is the overall result that decides what submit does:
+ * BLOCK is refused, APPROVAL needs an independent approver, WARN and OK go through.
+ */
+export interface PreTradeAssessment {
+  outcome: TradeOutcome;
+  blocked: boolean;
+  requiresApproval: boolean;
+  currency: string;
+  side: 'BUY' | 'SELL';
+  quantity: string;
+  price: string;
+  dealingAccount: {
+    /** "CBZ ZWG Operating · •••• 7731", or "No custodian account linked" */
+    label: string;
+    linked: boolean;
+    /** where the label comes from: a linked custodian account, the portfolio setup's cash account, or nothing */
+    source: 'CUSTODIAN_ACCOUNT' | 'PORTFOLIO_SETUP' | 'NONE';
+    portfolioName: string;
+    ledger: string;
+    note: string;
+  };
+  cash: {
+    available: string;
+    /** signed effect of the trade on cash: negative for a buy (consideration plus estimated costs), positive for a sell (proceeds net of costs) */
+    required: string;
+    after: string;
+    note: string;
+  };
+  fee: { pct: number; amount: string; minimumFee: string; minimumApplied: boolean };
+  consideration: { amount: string; quantity: string; price: string };
+  adv: {
+    avgDailyVolume: number | null;
+    participationPct: number | null;
+    status: AdvStatus | null;
+    guidePct: number;
+    approvalPct: number;
+    barsUsed: number;
+    /** why the participation could not be measured */
+    reason: string | null;
+  };
+  issuer: {
+    ticker: string;
+    /** share of the portfolio held in this security after the trade (null when the portfolio has no value) */
+    weightAfterPct: number | null;
+    weightBeforePct: number | null;
+    /** the single-issuer limit that applies, null when none is active or it does not apply to this security */
+    limitPct: number | null;
+    limitAction: 'WARN' | 'APPROVAL' | 'BLOCK' | null;
+    limitRef: string | null;
+    applies: boolean;
+  };
+  checks: TicketCheck[];
+  /** the limit book, limit by limit (the same structure POST /limits/pre-trade returns) */
+  limits: PreTradeResult;
+  /** one line per BLOCK or WARN, for the audit trail and the order timeline */
+  messages: string[];
+}
+
 // ── saved items & price alerts ───────────────────────────────────────────────
 export const saveItemSchema = z.object({
   kind: z.enum(SAVED_ITEM_KINDS),

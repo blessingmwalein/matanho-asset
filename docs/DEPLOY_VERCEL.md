@@ -45,9 +45,11 @@ The Next.js frontend can run on Vercel, but the **NestJS API cannot sensibly run
 | `JWT_EXPIRES_IN` | `8h` |
 | `CORS_ORIGIN` | your Vercel URL (set after Part B; temporary value `https://example.vercel.app`) |
 | `STORAGE_DRIVER` | `db` |
-| `SEED_DEMO_USERS` | `true` |
-| `SEED_ON_BOOT` | `true` (seeds an empty database on first start; skipped if data exists) |
-| `DEMO_PASSWORD` | `Matanho#Demo2026` (or your own) |
+| `SEED_DEMO_USERS` | `true` for a demo, `false` (the default) for real use |
+| `SEED_ON_BOOT` | `true` for a demo (seeds an empty database on first start; skipped if data exists), `false` (the default) for real use |
+| `DEMO_LOGINS` | `true` for a demo (the sign-in page lists the demo accounts), `false` (the default) for real use |
+| `DEMO_PASSWORD` | your own demo password (the documented default is in `DEMO_CREDENTIALS.md`) |
+| `STRICT_PRODUCTION` | `false`; set `true` once the deployment is real to make the API refuse to start while `/health` lists a warning |
 
 5. **Create Web Service** and wait for the build (5–10 minutes) and first start (seeding adds 1–3 minutes).
 6. Check `https://<api-url>/health` returns `{"status":"ok","database":"up",…}`. Copy the API URL.
@@ -72,8 +74,8 @@ The Next.js frontend can run on Vercel, but the **NestJS API cannot sensibly run
 | Key | Value |
 |---|---|
 | `API_URL` | the Render API URL from Part A (https, no trailing slash) |
-| `NEXT_PUBLIC_SHOW_DEMO_LOGINS` | `true` |
-| `NEXT_PUBLIC_DEMO_PASSWORD` | same as the API's `DEMO_PASSWORD` |
+
+Nothing demo-related is set on the web app: the sign-in page asks the API (`/public-config`) whether demo logins are on (`DEMO_LOGINS` on the API).
 
 4. Click **Deploy**. When it finishes, copy the production URL (e.g. `https://matanho-nexus.vercel.app`).
 5. Back in Render → `nexus-api` → Environment → set `CORS_ORIGIN` to that Vercel URL → Save (redeploys the API).

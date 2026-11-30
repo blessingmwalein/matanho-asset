@@ -1,0 +1,38 @@
+name: Release acceptance
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  acceptance:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: nexus_test
+          POSTGRES_USER: nexus_test
+          POSTGRES_PASSWORD: ci-only-password
+        ports: ['5432:5432']
+        options: --health-cmd 'pg_isready -U nexus_test -d nexus_test' --health-interval 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://nexus_test:ci-only-password@localhost:5432/nexus_test
+      NEXUS_TEST_DATABASE_URL: postgresql+psycopg://nexus_test:ci-only-password@localhost:5432/nexus_test
+      APP_ENV: test
+      BOOTSTRAP_SEED: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '24'}
+      - run: pip install -r backend/requirements.txt
+      - run: cd backend && alembic upgrade head && alembic current
+      - run: bash scripts/verify_release.sh
+      - run: npm install && npm run typecheck && npm test
+        working-directory: integrations/typescript
+      - run: pip freeze > requirements.resolved.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acceptance-evidence
+          path: |
+            requirements.resolved.txt
+            test-results.xml
