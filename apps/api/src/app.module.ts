@@ -33,6 +33,7 @@ import { PrivateMarketsModule } from './modules/private-markets/private-markets.
 import { PublicOnboardingModule } from './modules/public-onboarding/public-onboarding.module';
 import { ReconciliationModule } from './modules/reconciliation/reconciliation.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { ResearchModule } from './modules/research/research.module';
 import { SavedItemsModule } from './modules/saved-items/saved-items.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { StressModule } from './modules/stress/stress.module';
@@ -77,6 +78,7 @@ import { SchedulesModule } from './modules/schedules/schedules.module';
     ReconciliationModule,
     CompaniesModule,
     ReportsModule,
+    ResearchModule,
     AdminModule,
     InsightsModule,
   ],

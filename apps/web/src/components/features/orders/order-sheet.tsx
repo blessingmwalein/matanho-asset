@@ -97,6 +97,11 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                       Record fill
                     </Button>
                   )}
+                  {(o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED' || o.status === 'FILLED') && (
+                    <Button asChild variant="secondary">
+                      <Link href={`/internal/operations/reconciliation?tradeReference=${encodeURIComponent(o.ref)}&kind=EXECUTION`}>Post-trade reconciliation</Link>
+                    </Button>
+                  )}
                   {(o.status === 'DRAFT' ? canExecute || (mine && canCreate) : o.status === 'PENDING_APPROVAL' || o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED' ? canExecute : false) && (
                     <Button variant="destructive" onClick={() => setDialog({ kind: 'cancel' })}>
                       {o.status === 'PARTIALLY_FILLED' ? 'Cancel remainder' : 'Cancel order'}

@@ -140,6 +140,8 @@ export function ReconWorkspace() {
   const can = useCan();
   const params = useSearchParams();
   const deepLink = params.get('item');
+  const deepSearch = params.get('tradeReference')?.trim() || params.get('q')?.trim() || '';
+  const deepKind = params.get('kind')?.trim() || '';
   const list = useListState({ pageSize: 30, sort: 'updatedAt', order: 'desc', filters: { bucket: 'open' } });
   const [selected, setSelected] = React.useState<string | null>(deepLink);
   const [sourcesOpen, setSourcesOpen] = React.useState(false);
@@ -154,6 +156,12 @@ export function ReconWorkspace() {
   });
   const s = summary.data;
   const rows = items.data?.data ?? [];
+
+  React.useEffect(() => {
+    if (deepSearch) list.setQ(deepSearch);
+    if (deepKind) list.setFilter('kind', deepKind);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // A deep-linked case stays open until the user changes the filters or picks another row.
   const pinned = React.useRef<string | null>(deepLink);

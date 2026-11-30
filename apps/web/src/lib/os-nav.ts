@@ -9,6 +9,7 @@ import {
   Landmark,
   LayoutGrid,
   Scale,
+  SearchCheck,
   Settings,
   ShieldCheck,
   SlidersHorizontal,
@@ -68,6 +69,7 @@ export const OS_WORKSPACES: OsWorkspace[] = [
     ],
   },
   { key: 'private-markets', label: 'Private markets', icon: Building2, href: '/internal/private-markets', perm: P.PORTFOLIOS_READ, group: 'workspace', match: ['/internal/private-markets'] },
+  { key: 'research', label: 'Research', icon: SearchCheck, href: '/internal/research', perm: P.RESEARCH_READ, group: 'workspace', match: ['/internal/research'] },
   { key: 'risk', label: 'Risk', icon: ShieldCheck, href: '/internal/risk', perm: P.PORTFOLIOS_READ, group: 'workspace', match: ['/internal/risk'] },
   { key: 'performance', label: 'Performance', icon: Activity, href: '/internal/performance', perm: P.PORTFOLIOS_READ, group: 'workspace', match: ['/internal/performance'] },
   {

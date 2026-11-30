@@ -17,10 +17,11 @@ export function DialogContent({
   children,
   title,
   description,
+  breadcrumb,
   size = 'md',
   hideClose,
   ...props
-}: React.ComponentProps<typeof D.Content> & { title: string; description?: string; size?: 'sm' | 'md' | 'lg' | 'xl'; hideClose?: boolean }) {
+}: React.ComponentProps<typeof D.Content> & { title: string; description?: string; breadcrumb?: React.ReactNode; size?: 'sm' | 'md' | 'lg' | 'xl'; hideClose?: boolean }) {
   const w = { sm: 'max-w-md', md: 'max-w-lg', lg: 'max-w-2xl', xl: 'max-w-4xl' }[size];
   return (
     <D.Portal>
@@ -35,6 +36,7 @@ export function DialogContent({
       >
         <header className="flex items-start justify-between gap-4 border-b border-border-soft px-5 py-4">
           <div className="min-w-0">
+            {breadcrumb && <div className="mb-1 text-[12.5px] font-semibold">{breadcrumb}</div>}
             <D.Title className="text-[15px] font-semibold tracking-tight">{title}</D.Title>
             {description ? (
               <D.Description className="mt-1 text-[12px] leading-relaxed text-muted-foreground">{description}</D.Description>

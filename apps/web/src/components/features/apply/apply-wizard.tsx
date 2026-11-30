@@ -65,7 +65,7 @@ function SaveIndicator({ state, savedAt, onRetry }: { state: SaveState; savedAt:
   return <span className="text-muted-foreground">{state === 'dirty' ? 'Unsaved changes' : 'Autosave on'}</span>;
 }
 
-export function ApplyWizard() {
+export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
   const search = useSearchParams();
   const qc = useQueryClient();
   const submitKey = useIdempotencyKey();
@@ -91,7 +91,14 @@ export function ApplyWizard() {
   const cardTop = React.useRef<HTMLDivElement>(null);
 
   // ── identify the draft: resume link first, then the convenience pointer ──
+  // `forceNew` (admin "create new application" page) always starts blank: it ignores and clears any
+  // pointer left by a previous applicant on this device/browser, so one admin never lands on another's draft.
   React.useEffect(() => {
+    if (forceNew) {
+      clearPointer();
+      setBooted(true);
+      return;
+    }
     const ref = search.get('ref');
     const token = search.get('token');
     if (ref && token) setIdentity({ reference: ref, token });
@@ -141,9 +148,9 @@ export function ApplyWizard() {
     stepRef.current = start;
     setSavedAt(data.lastSavedAt ? new Date(data.lastSavedAt) : null);
     setSaveState(data.lastSavedAt ? 'saved' : 'idle');
-    writePointer(identity);
+    if (!forceNew) writePointer(identity);
     setHydrated(true);
-  }, [data, identity]);
+  }, [data, identity, forceNew]);
 
   // ── derived state ──
   const uploadedKey = Object.keys(documents).sort().join(',');
@@ -248,6 +255,7 @@ export function ApplyWizard() {
       setSubmitErrors(null);
       qc.setQueryData<ApplicationView>(['apply', identity!.reference], (old) => (old ? { ...old, status: res.status, submittedAt: res.submittedAt } : old));
       setJustSubmitted(true);
+      clearPointer();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     onError: (e) => {
@@ -272,12 +280,15 @@ export function ApplyWizard() {
   };
 
   const onCreated = (id: DraftIdentity, v: { legalName: string; email: string; investorType?: ApplicationPayload['investorType'] }) => {
-    writePointer(id);
+    // admin "create new application" pages never remember the draft as *their* convenience pointer:
+    // otherwise the next admin click on "+ New application" would resume this one instead of starting blank.
+    if (!forceNew) writePointer(id);
     setNotice(null);
     hydratedFor.current = null;
     setHydrated(false);
     setIdentity(id);
-    window.history.replaceState(null, '', `/apply?ref=${encodeURIComponent(id.reference)}&token=${encodeURIComponent(id.token)}`);
+    const base = window.location.pathname;
+    window.history.replaceState(null, '', `${base}?ref=${encodeURIComponent(id.reference)}&token=${encodeURIComponent(id.token)}`);
     toast.success('Draft created', { description: `Reference ${id.reference}. Copy your resume link to continue later.` });
     void v;
   };

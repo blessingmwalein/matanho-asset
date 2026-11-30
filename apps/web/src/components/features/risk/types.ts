@@ -158,7 +158,7 @@ export interface RiskOverview {
   /** REAL: historical-simulation VaR / expected shortfall from stored prices. Values are null (with `reason`) when there is not enough price history. */
   riskMeasures: RiskMeasures;
   /** REAL: forward liquidity path from the liquidity engine (base case and downside scenario) */
-  forward: { floor: number; floorRef?: string | null; points: Array<{ day: number; label: string; current: number; stress: number }>; assumptions: Record<string, number>; basis?: string; stressScenario?: string };
+  forward: { floor: number; floorRef?: string | null; points: Array<{ day: number; date: string; label: string; current: number; stress: number }>; assumptions: Record<string, number>; basis?: string; stressScenario?: string };
   budget: Ind<{ rows: Array<{ key: string; label: string; pct: number; derived: boolean }>; utilisationPct: number; availablePct: number; note: string }>;
   factors: Ind<{ rows: Array<{ key: string; label: string; blurb: string; action: string; current: number; severe: number }> }>;
   heatmap: Ind<{ rows: string[]; cols: Array<{ key: Sleeve['key']; label: string }>; scores: number[][] }>;

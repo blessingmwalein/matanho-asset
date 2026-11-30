@@ -5,25 +5,19 @@ import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { FileText, SlidersHorizontal, BriefcaseBusiness } from 'lucide-react';
 import {
-  COMPANY_SUBMISSION_LABELS,
-  COMPANY_SUBMISSION_STATUSES,
   formatCompactMoney,
   formatDate,
   formatPercent,
-  type CompanySubmissionStatus,
 } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { Money } from '@/lib/display-currency';
 import { Skeleton } from '@/components/ui/controls';
 import { OS_COLORS, GlanceStrip, OsButton, OsCard, OsKpiCard, OsPageHeader, PillTabs, ScopeChips, waveFrom } from '@/components/os/os-ui';
-import { StatusBars } from '@/components/nx/charts';
-import { ErrorState, Panel, PanelBody, PanelHeader } from '@/components/nx/layout';
+import { ErrorState } from '@/components/nx/layout';
 import { DecisionPulse } from './decision-pulse';
 import { CapitalTopology, LiquidityHorizon, RiskCapacity } from './overview-cards';
 import { PulseCard } from './pulse-card';
-import { PerformanceTab, RiskLiquidityTab } from './dashboard-tabs';
-import { NeedsAttention } from './needs-attention';
-import { RecentActivity, RecentApplications, RecentCompanySubmissions, RecentCustodianSubmissions } from './recent-tables';
+import { DecisionsControlsTab, PerformanceTab, RiskLiquidityTab } from './dashboard-tabs';
 import type { DashboardOverview, DashboardScope, InsightsDashboard } from './types';
 
 const SCOPES: ReadonlyArray<{ key: DashboardScope; label: string }> = [
@@ -35,15 +29,6 @@ const SCOPES: ReadonlyArray<{ key: DashboardScope; label: string }> = [
 ];
 
 type TabKey = 'overview' | 'performance' | 'risk' | 'decisions';
-
-const STATUS_COLORS: Record<CompanySubmissionStatus, string> = {
-  DRAFT: '#b8c0cc',
-  SUBMITTED: '#2457d6',
-  QUESTIONS_OPEN: '#c98a1b',
-  CORRECTIONS_REQUESTED: '#b84758',
-  RESUBMITTED: '#8a6dd8',
-  ACCEPTED: '#138a68',
-};
 
 const catTime = (iso: string | null) => {
   if (!iso) return '—';
@@ -127,47 +112,6 @@ function Glance({ d }: { d: InsightsDashboard }) {
         { label: 'Client activation', value: `${g.activation.ready} ready`, sub: `${g.activation.outstanding} evidence item${g.activation.outstanding === 1 ? '' : 's'} outstanding`, href: '/internal/investors' },
       ]}
     />
-  );
-}
-
-function DecisionsTab({ ov, loading, error, retry }: { ov?: DashboardOverview; loading: boolean; error: boolean; retry: () => void }) {
-  if (loading) return <Skeleton className="h-[420px] rounded-[14px]" />;
-  if (error || !ov) {
-    return (
-      <OsCard>
-        <ErrorState message="Could not load the work queue." onRetry={retry} />
-      </OsCard>
-    );
-  }
-  const cr = ov.metrics.companyReporting;
-  return (
-    <div className="grid gap-4">
-      <NeedsAttention queue={ov.queue} />
-      <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
-        <RecentApplications rows={ov.recentApplications} />
-        <RecentCustodianSubmissions rows={ov.recentCustodianSubmissions} />
-        <div className="lg:col-span-2 xl:col-span-1">
-          <RecentCompanySubmissions rows={ov.recentCompanySubmissions} />
-        </div>
-      </div>
-      <div className="grid gap-4 lg:grid-cols-2">
-        <RecentActivity rows={ov.recentActivity} />
-        <Panel>
-          <PanelHeader
-            title="Company reporting"
-            description={`${cr.total} submission(s) by status`}
-            actions={
-              <Link href="/internal/companies/submissions" className="text-[12px] font-semibold text-primary hover:underline">
-                Review
-              </Link>
-            }
-          />
-          <PanelBody>
-            <StatusBars height={170} items={COMPANY_SUBMISSION_STATUSES.map((s) => ({ label: COMPANY_SUBMISSION_LABELS[s], value: cr.byStatus[s] ?? 0, color: STATUS_COLORS[s] })).filter((i) => i.value > 0)} />
-          </PanelBody>
-        </Panel>
-      </div>
-    </div>
   );
 }
 
@@ -265,7 +209,16 @@ export function DashboardView() {
             )}
             {tab === 'performance' && <PerformanceTab data={d} />}
             {tab === 'risk' && <RiskLiquidityTab data={d} />}
-            {tab === 'decisions' && <DecisionsTab ov={overview.data} loading={overview.isLoading} error={!!overview.error} retry={() => overview.refetch()} />}
+            {tab === 'decisions' &&
+              (overview.isLoading ? (
+                <Skeleton className="h-[420px] rounded-[14px]" />
+              ) : overview.error ? (
+                <OsCard>
+                  <ErrorState message="Could not load the work queue." onRetry={() => overview.refetch()} />
+                </OsCard>
+              ) : (
+                <DecisionsControlsTab data={d} overview={overview.data} onAllWork={openWork} />
+              ))}
           </div>
         )}
       </div>

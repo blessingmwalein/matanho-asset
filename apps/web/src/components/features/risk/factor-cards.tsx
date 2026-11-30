@@ -1,12 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { formatMoney, formatPercent } from '@nexus/shared';
 import { cn } from '@/lib/utils';
-import { Sheet, SheetContent } from '@/components/ui/sheet';
-import { DetailSection } from '@/components/nx/blocks';
-import { EmptyState } from '@/components/nx/layout';
-import { IndicativeTag, OS_COLORS, OsCard, OsCardHeader, OsLink, StatusChip } from '@/components/os/os-ui';
+import { OS_COLORS, OsCard, OsCardHeader } from '@/components/os/os-ui';
+import { RiskCellDetailDialog, type RiskCellPicked } from './risk-cell-dialog';
 import { SECTION_IDS } from './posture-section';
 import type { RiskOverview } from './types';
 
@@ -80,8 +77,7 @@ const cellBg = (n: number) => `rgba(40,100,255,${(0.16 + (n / 100) * 0.84).toFix
 export function SleeveMapCard({ d }: { d: RiskOverview }) {
   const h = d.heatmap;
   const [open, setOpen] = React.useState<{ r: number; c: number } | null>(null);
-  const sleeve = open ? d.sleeves.find((s) => s.key === h.cols[open.c]!.key) : null;
-  const score = open ? h.scores[open.r]![open.c]! : 0;
+  const picked: RiskCellPicked | null = open ? { factor: h.rows[open.r]!, sleeveKey: h.cols[open.c]!.key, sleeveLabel: h.cols[open.c]!.label } : null;
 
   return (
     <OsCard className="flex flex-col">
@@ -116,61 +112,10 @@ export function SleeveMapCard({ d }: { d: RiskOverview }) {
             </React.Fragment>
           ))}
         </div>
-        <p className="mt-4 text-[12.5px] text-[#6d7a8f]">Scores are indicative (real sleeve weights x fixed factor loadings). Opening a cell shows the real exposure of that sleeve.</p>
+        <p className="mt-4 text-[12.5px] text-[#6d7a8f]">Scores are indicative (real sleeve weights x fixed factor loadings). Click a cell to open its full risk-workspace drill-through: real contributors, the matched limit and data lineage.</p>
       </div>
 
-      <Sheet open={!!open} onOpenChange={(o) => !o && setOpen(null)}>
-        {open && sleeve && (
-          <SheetContent eyebrow="Factor / sleeve exposure" title={`${h.rows[open.r]} · ${h.cols[open.c]!.label}`} description={sleeve.label}>
-            <DetailSection title="Indicative score" description="Sample factor loading applied to the real sleeve weight.">
-              <div className="flex items-center gap-3">
-                <span className="num text-[28px] font-extrabold">{score}</span>
-                <StatusChip tone={score >= 70 ? 'red' : score >= 40 ? 'amber' : 'green'}>{level(score)}</StatusChip>
-                <IndicativeTag />
-              </div>
-            </DetailSection>
-            <DetailSection title="Real exposure of this sleeve" description="Calculated from holdings and fund commitments in the book.">
-              <dl className="grid grid-cols-3 gap-3 text-[13px]">
-                <div>
-                  <dt className="os-label text-[11px]">Market value</dt>
-                  <dd className="num mt-1 text-[16px] font-extrabold">{formatMoney(sleeve.marketValue, 'USD', { decimals: 0 })}</dd>
-                </div>
-                <div>
-                  <dt className="os-label text-[11px]">Weight of NAV</dt>
-                  <dd className="num mt-1 text-[16px] font-extrabold">{formatPercent(sleeve.weightPct, 1)}</dd>
-                </div>
-                <div>
-                  <dt className="os-label text-[11px]">Positions</dt>
-                  <dd className="num mt-1 text-[16px] font-extrabold">{sleeve.positionCount}</dd>
-                </div>
-              </dl>
-            </DetailSection>
-            <DetailSection title="Largest positions" description={sleeve.key === 'private' ? 'Private holdings and fund NAV from commitments.' : undefined}>
-              {sleeve.positions.length === 0 ? (
-                <EmptyState title="No positions in this sleeve" description="Nothing is held in this sleeve, so there is no exposure to explain." className="py-8" />
-              ) : (
-                <ul className="divide-y divide-[#eceff4] rounded-[12px] border border-[#e1e7f0]">
-                  {sleeve.positions.map((p, i) => (
-                    <li key={`${p.label}-${i}`} className="flex items-center justify-between gap-4 px-4 py-3">
-                      <div className="min-w-0">
-                        <div className="text-[14px] font-bold">{p.label}</div>
-                        <div className="truncate text-[12.5px] text-[#6d7a8f]">{p.sub}</div>
-                      </div>
-                      <div className="num text-right text-[13px]">
-                        <div className="font-bold">{formatMoney(p.marketValue, 'USD', { decimals: 0 })}</div>
-                        <div className="text-[#6d7a8f]">{formatPercent(p.weightPct, 1)} of NAV</div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              )}
-              <div className="mt-4">
-                <OsLink href={sleeve.key === 'private' ? '/internal/private-markets' : '/internal/holdings'}>{sleeve.key === 'private' ? 'Open private markets' : 'Open holdings'}</OsLink>
-              </div>
-            </DetailSection>
-          </SheetContent>
-        )}
-      </Sheet>
+      <RiskCellDetailDialog picked={picked} onClose={() => setOpen(null)} breadcrumb={[{ label: 'Risk & Compliance', href: '/internal/risk' }]} />
     </OsCard>
   );
 }

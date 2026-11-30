@@ -171,11 +171,11 @@ export function StepReview({
 
       <ReviewCard title="Uploaded documents" step={4} onEdit={goToStep} disabled={disabled}>
         {required.map((s) => (
-          <Item key={s.id} label={s.title}>
+          <Item key={s.id} label={s.title} wide>
             {documents[s.id] ? (
-              <span className="inline-flex items-center gap-1.5">
+              <span className="flex items-start gap-1.5">
                 <Check className="size-3.5 shrink-0 text-success" />
-                <span className="truncate">{documents[s.id]!.fileName}</span>
+                <span className="min-w-0 break-all leading-snug">{documents[s.id]!.fileName}</span>
               </span>
             ) : (
               <span className="text-danger">Missing</span>

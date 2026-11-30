@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -171,9 +172,7 @@ export function OnboardingWorkspace() {
               </DropdownMenuContent>
             </DropdownMenu>
             <OsButton tone="primary" asChild>
-              <a href="/apply" target="_blank" rel="noopener noreferrer">
-                + New application
-              </a>
+              <Link href="/internal/onboarding/new">+ New application</Link>
             </OsButton>
           </>
         }

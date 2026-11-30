@@ -10,6 +10,7 @@ import { EmptyState } from '@/components/nx/layout';
 import { IndicativeTag, OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
 import { LimitFormDialog } from './limit-form-dialog';
 import { LimitRegisterSheet, type LimitFocus } from './limit-register';
+import { useLimits } from './limits-data';
 import { SECTION_IDS } from './posture-section';
 import type { CaseRow, RiskOverview, Signal } from './types';
 import { fmtX } from './types';
@@ -98,6 +99,13 @@ export function LimitBookCard({ d }: { d: RiskOverview }) {
   const indicative = !!d.limitBook.indicative;
   const [register, setRegister] = React.useState<{ open: boolean; focus: LimitFocus | null }>({ open: false, focus: null });
   const [draft, setDraft] = React.useState(false);
+  const [amendId, setAmendId] = React.useState<string | null>(null);
+  const limitsQuery = useLimits(canManage && !indicative);
+  const all = limitsQuery.data ?? [];
+  const byId = React.useMemo(() => new Map(all.map((l) => [l.id, l])), [all]);
+  // a limit can have at most one revision in progress: block Amend on the version it would revise
+  const revisionOf = React.useMemo(() => new Map(all.filter((x) => x.supersedesId && (x.status === 'DRAFT' || x.status === 'PENDING_APPROVAL')).map((x) => [x.supersedesId as string, x])), [all]);
+  const amendLimit = amendId ? (byId.get(amendId) ?? null) : null;
 
   return (
     <OsCard id={SECTION_IDS.limits} className="scroll-mt-24 overflow-hidden">
@@ -175,11 +183,33 @@ export function LimitBookCard({ d }: { d: RiskOverview }) {
                     <StatusChip tone={st.tone}>{st.label}</StatusChip>
                   </td>
                   <td className="px-4 py-4 pr-[22px] text-right">
-                    {canRead && (
-                      <Button variant="osSecondary" size="sm" className="h-[38px] rounded-[10px] px-4 text-[13.5px] font-bold" onClick={() => setRegister({ open: true, focus })}>
-                        {canManage ? 'Edit' : 'View'}
-                      </Button>
-                    )}
+                    {canRead &&
+                      (() => {
+                        const limitId = r.limitId;
+                        const canAmend = canManage && !indicative && r.status === 'ACTIVE' && !!limitId;
+                        if (!canAmend || !limitId) {
+                          return (
+                            <Button variant="osSecondary" size="sm" className="h-[38px] rounded-[10px] px-4 text-[13.5px] font-bold" onClick={() => setRegister({ open: true, focus })}>
+                              {canManage ? 'Edit' : 'View'}
+                            </Button>
+                          );
+                        }
+                        const pending = revisionOf.get(limitId);
+                        const loading = limitsQuery.isLoading;
+                        return (
+                          <Button
+                            variant="osSecondary"
+                            size="sm"
+                            className="h-[38px] rounded-[10px] px-4 text-[13.5px] font-bold"
+                            disabled={loading || !!pending}
+                            loading={loading}
+                            title={pending ? `Revision ${pending.ref} is already in progress` : undefined}
+                            onClick={() => setAmendId(limitId)}
+                          >
+                            Edit
+                          </Button>
+                        );
+                      })()}
                   </td>
                 </tr>
               );
@@ -194,6 +224,7 @@ export function LimitBookCard({ d }: { d: RiskOverview }) {
 
       <LimitRegisterSheet open={register.open} onOpenChange={(o) => setRegister((r) => ({ ...r, open: o }))} focus={register.focus} onClearFocus={() => setRegister((r) => ({ ...r, focus: null }))} />
       <LimitFormDialog open={draft} onOpenChange={setDraft} mode="create" onSaved={() => setRegister({ open: true, focus: null })} />
+      <LimitFormDialog open={!!amendLimit} onOpenChange={(o) => !o && setAmendId(null)} mode="revise" limit={amendLimit} onSaved={() => setAmendId(null)} />
     </OsCard>
   );
 }

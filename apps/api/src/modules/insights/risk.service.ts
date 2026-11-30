@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { CASE_SEVERITY_LABELS, CASE_STATUS_LABELS, LIMIT_METRIC_DIRECTION, LIMIT_METRIC_UNITS, formatCompactMoney, titleCase, type AssetClass, type LimitEvaluation, type LimitMetric } from '@nexus/shared';
 import { D, money, todayUtc, toISODate } from '../../common/decimal';
@@ -60,6 +60,48 @@ const FACTOR_COPY: Record<string, { label: string; blurb: string; action: string
   liquidity: { label: 'Liquidity', blurb: 'Cash and saleable fixed income must cover calls and redemptions in the window.', action: 'Compare cash with upcoming capital calls before approving large trades.' },
   concentration: { label: 'Concentration', blurb: 'The largest single-issuer position is close to the single-issuer limit.', action: 'Seek approval before increasing the largest issuer position.' },
 };
+
+/* ── heatmap cell drill-through (GET /insights/risk/cell) ───────────────────── */
+/** Underlying asset classes behind each sleeve, used to match the sleeve to a real ASSET_CLASS_MAX limit. */
+const SLEEVE_ASSET_CLASSES: Record<Sleeve, string[]> = {
+  listed: ['EQUITY'],
+  fixed: ['FIXED_INCOME'],
+  private: ['PRIVATE_EQUITY', 'PRIVATE_CREDIT'],
+  real: ['REAL_ESTATE', 'OTHER'],
+  cash: ['CASH'],
+};
+/** Same multiplier the dashboard UI used for its own derivation, now computed server-side. */
+const CELL_SEVERE_MULTIPLIER = 1.45;
+const CELL_SOURCE_TAG = 'IBOR / Risk Cube';
+
+/** The real active limit (if any) that governs a given heatmap cell. Picks the tightest (highest usedPct) match. */
+function matchLimitForCell(factor: (typeof FACTORS)[number], sleeveKey: Sleeve, rows: Array<LimitEvaluation & { portfolios: number }>): (LimitEvaluation & { portfolios: number }) | null {
+  const byUsage = (a: LimitEvaluation, b: LimitEvaluation) => b.usedPct - a.usedPct;
+  if (factor === 'Liquidity') {
+    const cover = rows.filter((r) => r.metric === 'LIQUIDITY_COVER_MIN').sort(byUsage);
+    if (cover.length) return cover[0]!;
+  }
+  if (sleeveKey === 'private' || sleeveKey === 'real') {
+    const illiquid = rows.filter((r) => r.metric === 'ILLIQUID').sort(byUsage);
+    if (illiquid.length) return illiquid[0]!;
+  }
+  if (factor === 'FX') {
+    const usd = rows.filter((r) => r.metric === 'USD_EXPOSURE').sort(byUsage);
+    if (usd.length) return usd[0]!;
+  }
+  const classes = SLEEVE_ASSET_CLASSES[sleeveKey];
+  const classMatch = rows.filter((r) => r.metric === 'ASSET_CLASS_MAX' && r.assetClass && classes.includes(r.assetClass)).sort(byUsage);
+  if (classMatch.length) return classMatch[0]!;
+  return null;
+}
+
+/** Readable exposure type for a contributor row, from its exchange (local listings vs OTC/unlisted). */
+function exposureTypeFor(sleeveKey: Sleeve, exchange: string | null): string {
+  if (sleeveKey === 'fixed') return 'Listed fixed income';
+  if (sleeveKey === 'cash') return 'Cash & money market';
+  if (sleeveKey === 'real') return exchange ? 'Listed real estate' : 'Direct property';
+  return exchange ? 'Listed equity' : 'Unlisted equity';
+}
 
 interface LimitRow {
   key: string;
@@ -215,7 +257,7 @@ export class RiskInsightsService {
     const callsDue30 = liqBase.outflows30.issuedCalls + liqBase.outflows30.forecastCalls;
     const fixedValue = bySleeve.get('fixed')!;
     // forward path D0..D90 every 5 days: the conservative rolling cover, base and downside (distributions are not counted)
-    const points = liqBase.points.map((p, i) => ({ day: p.day, label: p.label, current: r2(p.cover ?? 0), stress: r2(liqDown.points[i]?.cover ?? 0) }));
+    const points = liqBase.points.map((p, i) => ({ day: p.day, date: p.date, label: p.label, current: r2(p.cover ?? 0), stress: r2(liqDown.points[i]?.cover ?? 0) }));
 
     // ── limit book (REAL: thresholds, actions, versions, usage and state come from LimitEngine / LimitsService) ──
     const floor = liquidityFloor(activeLimits);
@@ -421,6 +463,11 @@ export class RiskInsightsService {
     // ── indicative blocks ────────────────────────────────────────────────────
     // REAL: historical-simulation VaR / expected shortfall from stored price returns (null + reason when history is too short)
     const riskMeasures = await this.riskMeasures(holdings, commitments);
+    const severeStressPct = r2(
+      riskMeasures.available && typeof riskMeasures.var1dPct === 'number'
+        ? -Math.max(Math.abs(severe.total), riskMeasures.var1dPct * 2)
+        : severe.total,
+    );
 
     const scores = FACTORS.map((f) =>
       SLEEVES.map((s) => {
@@ -469,13 +516,22 @@ export class RiskInsightsService {
     lensRows.sort((a, b) => order.indexOf(a.key) - order.indexOf(b.key));
     const factors = indicative({ rows: lensRows });
 
-    const factorAverage = lensRows.filter((r) => r.key !== 'concentration').reduce((a, r) => a + r.current, 0) / Math.max(1, lensRows.filter((r) => r.key !== 'concentration').length);
+    const nonConcentration = lensRows.filter((r) => r.key !== 'concentration');
+    const factorAverage = nonConcentration.reduce((a, r) => a + r.current, 0) / Math.max(1, nonConcentration.length);
     const concentrationUtil = issuerRow?.utilisationPct ?? 0;
-    const trackErr = Math.round(clamp(35 + factorAverage * 0.35 + concentrationUtil * 0.2, 40, 90));
+    const trackErr = Math.round(
+      clamp(
+        riskMeasures.available && typeof riskMeasures.var1dPct === 'number'
+          ? 25 + riskMeasures.var1dPct * 18
+          : 35 + factorAverage * 0.35 + concentrationUtil * 0.2,
+        40,
+        90,
+      ),
+    );
     const liqUtil = Math.round(clamp(worstOf('LIQUIDITY_COVER_MIN')?.utilisationPct ?? ratio(floor.threshold, cover) * 100, 0, 100));
     const budgetRows = [
       { key: 'issuer', label: 'Issuer concentration', pct: Math.round(clamp(issuerRow?.utilisationPct ?? 0, 0, 100)), derived: true },
-      { key: 'te', label: 'Tracking error', pct: trackErr, derived: false },
+      { key: 'te', label: 'Tracking error', pct: trackErr, derived: true },
       { key: 'liquidity', label: 'Liquidity', pct: liqUtil, derived: true },
       { key: 'private', label: 'Private / Level 3', pct: Math.round(clamp(illiquidRow?.utilisationPct ?? 0, 0, 100)), derived: true },
     ];
@@ -484,7 +540,7 @@ export class RiskInsightsService {
       rows: budgetRows,
       utilisationPct: utilisation,
       availablePct: 100 - utilisation,
-      note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is an indicative value derived from the current factor profile.',
+      note: 'Issuer, liquidity and private rows are derived from real exposures against the active limit book. Tracking error is derived from one-day VaR when available, otherwise from the current factor profile.',
     });
 
     // REAL: the forward liquidity path from LiquidityService (stored calls, forecast items, funding-plan sources and the scenario settings)
@@ -520,7 +576,7 @@ export class RiskInsightsService {
     const sourceCurrent = [positionsCurrent, priceCurrent, activeLimits.length > 0].filter(Boolean).length;
 
     const state = breaches.length ? 'breach' : ambers.length ? 'amber' : 'within';
-    // posture stays flagged because it carries `severeStressPct` (a sample stress result); the state and headline come from the real limit book
+    // posture stays flagged because it carries `severeStressPct` (scenario stress, floored by VaR-derived stress when available); the state and headline come from the real limit book
     const posture = indicative({
       state,
       headline: breaches.length
@@ -536,7 +592,7 @@ export class RiskInsightsService {
       closest: closest
         ? { label: closest.metric === 'SINGLE_ISSUER' && closest.driver ? issuerShortName(closest.driver) : closest.label, utilisationPct: Math.round(closest.utilisationPct), headroom: closest.headroom, unit: closest.unit }
         : { label: 'No active limits', utilisationPct: 0, headroom: 0, unit: '%' as const },
-      severeStressPct: r2(severe.total),
+      severeStressPct,
     });
 
     return {
@@ -582,7 +638,7 @@ export class RiskInsightsService {
           fxLinkedPct: exposure.fxLinkedPct,
         },
         // sensitivities are sample constants (flagged); the cover floor and warning band are the active liquidity-cover limit
-        model: indicative({ ...m, policy: { minLiquidityCover: floor.threshold, nearLimitFraction: floor.warnFraction, minLiquidityCoverRef: floor.ref }, severe: { ...m.defaults, impactPct: r2(severe.total) } }),
+        model: indicative({ ...m, policy: { minLiquidityCover: floor.threshold, nearLimitFraction: floor.warnFraction, minLiquidityCoverRef: floor.ref }, severe: { ...m.defaults, impactPct: severeStressPct } }),
       },
       sources,
       sourceCoverage: { current: sourceCurrent, total: 4, indicative: 1 },
@@ -596,6 +652,156 @@ export class RiskInsightsService {
       },
       signals,
       cases,
+    };
+  }
+
+  /**
+   * REAL: one heatmap cell (factor × sleeve) drill-through for the dashboard risk modal. Contributors come from current
+   * holdings (and fund NAV for the private sleeve); the risk contribution and severe-stress figures scale the whole-book
+   * VaR by the cell's indicative score; the matched limit (when one exists for this factor/sleeve) is the real active
+   * limit, not a sample. Lineage records cite the same holdings snapshot and risk-model version used above.
+   */
+  async cellDetail(factorParam: string, sleeveParam: string) {
+    const factor = FACTORS.find((f) => f.toLowerCase() === factorParam.toLowerCase());
+    const sleeve = SLEEVES.find((s) => s.key === sleeveParam.toLowerCase());
+    if (!factor || !sleeve) throw new BadRequestException(`Unknown risk heatmap cell: ${factorParam} × ${sleeveParam}`);
+
+    const [holdings, commitments, limitEval, limitViews] = await Promise.all([
+      this.prisma.holding.findMany({
+        where: { portfolio: { status: { not: 'CLOSED' } } },
+        select: {
+          portfolioId: true,
+          securityId: true,
+          marketValue: true,
+          currency: true,
+          updatedAt: true,
+          portfolio: { select: { id: true, ref: true, name: true } },
+          security: { select: { ticker: true, name: true, assetClass: true, exchange: true, currency: true } },
+        },
+      }),
+      this.prisma.commitment.findMany({ where: { status: 'ACTIVE' }, select: { id: true, nav: true, fund: { select: { ref: true, name: true } }, investor: { select: { legalName: true } } } }),
+      this.limitEngine.evaluate(),
+      this.limitsService.list({}),
+    ]);
+
+    const book = bookExposure(holdings, commitments.reduce((a, c) => a.add(D(c.nav)), D(0)));
+    const { w } = book;
+    const sleeveWeightPct = r2(w(sleeve.key));
+
+    // same formula as the heatmap in overview()
+    const score = Math.round(clamp(LOADINGS[factor][sleeve.key] * clamp(0.35 + 1.8 * (sleeveWeightPct / 100), 0, 1) * 100, 2, 98));
+
+    const positions =
+      sleeve.key === 'private'
+        ? [
+            ...holdings
+              .filter((h) => sleeveOf(h.security.assetClass) === 'private')
+              .map((h) => ({ ticker: h.security.ticker, name: h.security.name, marketValue: D(h.marketValue), exposureType: 'Private investment', portfolioId: h.portfolio.id as string | null })),
+            ...commitments.map((c) => ({ ticker: c.fund.ref, name: `${c.investor.legalName} · ${c.fund.name}`, marketValue: D(c.nav), exposureType: 'Fund NAV look-through', portfolioId: null as string | null })),
+          ]
+        : holdings
+            .filter((h) => sleeveOf(h.security.assetClass) === sleeve.key)
+            .map((h) => ({ ticker: h.security.ticker, name: h.security.name, marketValue: D(h.marketValue), exposureType: exposureTypeFor(sleeve.key, h.security.exchange), portfolioId: h.portfolio.id as string | null }));
+    positions.sort((a, b) => b.marketValue.comparedTo(a.marketValue));
+    const sleeveTotal = positions.reduce((a, p) => a.add(p.marketValue), D(0));
+
+    // real whole-book VaR (same engine as everywhere else); the cell's share of it is an indicative allocation
+    const riskMeasures = await this.riskMeasures(holdings, commitments);
+    const varPct = riskMeasures.available ? riskMeasures.var1dPct : null;
+    const riskContribution = varPct !== null ? r2((score / 100) * varPct) : null;
+    const severeStress = riskContribution !== null ? r2(-(riskContribution * CELL_SEVERE_MULTIPLIER)) : null;
+
+    const contributors = positions.slice(0, 8).map((p) => {
+      const cellSharePct = sleeveTotal.isZero() ? 0 : r1(D(p.marketValue).div(sleeveTotal).mul(100).toNumber());
+      return {
+        ticker: p.ticker,
+        name: p.name,
+        exposureType: p.exposureType,
+        marketValue: money(p.marketValue).toFixed(2),
+        cellContributionPct: cellSharePct,
+        severeStressPct: severeStress === null ? null : r2(severeStress * (cellSharePct / 100)),
+        source: CELL_SOURCE_TAG,
+        portfolioId: p.portfolioId,
+      };
+    });
+
+    // match a real active limit to this cell, when one applies (ILLIQUID for private/real, USD_EXPOSURE for FX,
+    // LIQUIDITY_COVER_MIN for the liquidity factor, else ASSET_CLASS_MAX for the sleeve's underlying asset class)
+    const matched = matchLimitForCell(factor, sleeve.key, limitEval.byLimit);
+    const matchedMeta = matched ? limitViews.data.find((l) => l.id === matched.limitId) : undefined;
+    const limits = matched
+      ? {
+          matched: true as const,
+          limitId: matched.limitId,
+          ref: matched.ref,
+          label: limitLabel(matched),
+          unit: matched.unit === '×' ? ('x' as const) : ('%' as const),
+          threshold: matched.threshold,
+          currentUsage: r1(matched.current),
+          headroom: r1(matched.headroom),
+          utilisationPct: r1(matched.usedPct),
+          action: matched.action,
+          state: matched.state === 'amber' ? ('tight' as const) : matched.state,
+          version: matchedMeta?.version ?? 1,
+          note: `From the active limit book (${matched.ref}).`,
+        }
+      : {
+          matched: false as const,
+          limitId: null,
+          ref: null,
+          label: null,
+          unit: '%' as const,
+          threshold: r1(Math.max(8, score * 0.32)),
+          currentUsage: r1(score * 0.29),
+          headroom: null,
+          utilisationPct: null,
+          action: null,
+          state: null,
+          version: null,
+          note: 'No active limit maps directly to this factor/sleeve combination; values are an indicative illustration.',
+        };
+
+    const asOfIso = holdings.reduce<Date | null>((a, h) => (!a || h.updatedAt > a ? h.updatedAt : a), null);
+    const asOf = asOfIso ? toISODate(asOfIso) : toISODate(todayUtc());
+    const lineage = [
+      {
+        block: 'Positions',
+        title: 'IBOR position snapshot',
+        note: `${positions.length} position${positions.length === 1 ? '' : 's'} in the ${sleeve.label.toLowerCase()} sleeve · as of ${asOf} · portfolio and sleeve mapping applied.`,
+        recordId: `IBOR.POSITIONS/${asOf}`,
+      },
+      {
+        block: 'Market data',
+        title: 'Approved price & FX snapshot',
+        note: riskMeasures.priceSources.length ? `Prices from ${riskMeasures.priceSources.join(', ')}.` : 'Controlled market close and approved FX set used for exposure conversion.',
+        recordId: `MD.PRICES-FX/${asOf}/CLOSE`,
+      },
+      {
+        block: 'Risk model',
+        title: 'Risk model factor loadings + approved market prices',
+        note: `Model version ${RISK_MODEL.version} · ${riskMeasures.model}.`,
+        recordId: `MODEL.RISK/${RISK_MODEL.version}/${factor.toUpperCase()}`,
+      },
+      {
+        block: 'Cell output',
+        title: `${factor} × ${sleeve.label} · ${score}/100`,
+        note: 'Calculated from mapped positions, model sensitivities and current effective limits.',
+        recordId: `RISK-CUBE/${factor.toUpperCase()}/${sleeve.key.toUpperCase()}/${asOf}`,
+      },
+    ];
+
+    return {
+      asOf,
+      factor,
+      sleeve: { key: sleeve.key, label: sleeve.label },
+      score,
+      mappedExposure: money(sleeveTotal).toFixed(2),
+      weightPct: sleeveWeightPct,
+      riskContribution,
+      severeStress,
+      contributors,
+      limits,
+      lineage,
     };
   }
 

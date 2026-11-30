@@ -68,6 +68,9 @@ export const P = {
   NAV_READ: 'nav.read', // valuation workbench, runs and restatements
   NAV_MANAGE: 'nav.manage', // maker: calculate/recalculate, submit, resolve exceptions, request overrides
   NAV_APPROVE: 'nav.approve', // checker: return/release runs and approve/reject overrides and fee policies
+  RESEARCH_READ: 'research.read', // issuer coverage, filings, valuation models, analyst notes
+  RESEARCH_MANAGE: 'research.manage', // maker: edit valuation models / investment case, import filings, add analyst notes, draft IC packs
+  RESEARCH_APPROVE: 'research.approve', // checker: approve an IC pack for publication (must differ from the drafter)
 
   PORTAL_INVESTOR: 'portal.investor',
   PORTAL_CUSTODIAN: 'portal.custodian',
@@ -90,6 +93,7 @@ export const APPROVAL_PERMISSIONS: Permission[] = [
   P.PORTFOLIOS_APPROVE,
   P.CASH_APPROVE,
   P.NAV_APPROVE,
+  P.RESEARCH_APPROVE,
 ];
 
 /** Permissions the Administrator role may never lose (prevents locking everyone out). */
@@ -123,6 +127,7 @@ const STAFF_READ: Permission[] = [
   P.OPERATIONS_READ,
   P.CASES_READ,
   P.NAV_READ,
+  P.RESEARCH_READ,
 ];
 
 /** Permissions introduced in Phase 3. `npm run roles:sync` merges these into existing database roles. */
@@ -156,8 +161,11 @@ export const WAVE2_PERMISSIONS: Permission[] = [P.CASH_READ, P.CASH_MANAGE, P.CA
 /** Introduced with NAV & Valuation (Wave 3). */
 export const WAVE3_PERMISSIONS: Permission[] = [P.NAV_READ, P.NAV_MANAGE, P.NAV_APPROVE];
 
+/** Introduced with Research & IC (Wave 4). */
+export const WAVE4_PERMISSIONS: Permission[] = [P.RESEARCH_READ, P.RESEARCH_MANAGE, P.RESEARCH_APPROVE];
+
 /** Every permission `roles:sync` tops up on existing roles (only where the default role definition grants it). */
-export const SYNCED_PERMISSIONS: Permission[] = [...PHASE3_PERMISSIONS, ...WAVE1_PERMISSIONS, ...WAVE2_PERMISSIONS, ...WAVE3_PERMISSIONS];
+export const SYNCED_PERMISSIONS: Permission[] = [...PHASE3_PERMISSIONS, ...WAVE1_PERMISSIONS, ...WAVE2_PERMISSIONS, ...WAVE3_PERMISSIONS, ...WAVE4_PERMISSIONS];
 
 export interface RoleDefinition {
   key: RoleKey;
@@ -270,6 +278,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       P.PERFORMANCE_LOCK,
       P.PRIVATEMARKETS_MANAGE,
       P.REPORTS_GENERATE,
+      P.RESEARCH_MANAGE,
     ],
   },
   {
@@ -277,7 +286,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
     name: 'Investment Director',
     description: 'Senior approver: activates portfolios (activation authority) and approves orders, limits and official returns. Holds no maker permissions, so approvals are always independent.',
     orgType: 'ASSET_MANAGER',
-    permissions: [...STAFF_READ, P.PORTFOLIOS_APPROVE, P.ORDERS_APPROVE, P.LIMITS_APPROVE, P.PERFORMANCE_APPROVE],
+    permissions: [...STAFF_READ, P.PORTFOLIOS_APPROVE, P.ORDERS_APPROVE, P.LIMITS_APPROVE, P.PERFORMANCE_APPROVE, P.RESEARCH_APPROVE],
   },
   {
     key: 'DEALER',

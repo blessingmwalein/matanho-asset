@@ -13,6 +13,7 @@ import { OsButton, OsCard, OsCardBody, OsCardHeader, OsPageHeader, PillTabs } fr
 import { SlaCard } from '@/components/features/admin/sla-settings-card';
 import { SettlementLagCard } from '@/components/features/admin/settlement-lag-card';
 import { DealingFeesCard, DisplayCurrencyCard, OrderTicketDefaultsCard } from '@/components/features/admin/trading-settings';
+import { MarketSourceSyncCard } from '@/components/features/admin/market-source-sync-card';
 import { FxCard, LiquidityScenariosCard, MakerCheckerCard, MarketHoursCard, RiskParamsCard, SessionCard, useSettingsList, type SettingRow } from '@/components/features/admin/settings-forms';
 
 interface SystemInfo {
@@ -153,6 +154,7 @@ export default function SettingsPage() {
               <MarketHoursCard row={find<MarketHours>('market.hours')} />
               <FxCard row={find<Record<string, number>>('fx.presentation')} />
               <DisplayCurrencyCard row={find<DisplaySettings>('app.display')} fx={find<Record<string, number>>('fx.presentation')?.value} />
+              <MarketSourceSyncCard />
             </div>
           )}
           {tab === 'risk' && (

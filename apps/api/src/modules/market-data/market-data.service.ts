@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PriceImportInput, PriceImportResult, RevalueInput } from '@nexus/shared';
 import { randomBytes } from 'crypto';
@@ -18,6 +18,27 @@ const MAX_REJECTED_ECHO = 500;
 const CHUNK = 500;
 const MAX_PRICE = new Prisma.Decimal('1000000000000');
 const MAX_VOLUME = new Prisma.Decimal('100000000000000');
+const CENTS_FACTOR = new Prisma.Decimal(100);
+const AFRICAN_FINANCIALS_JOB_ID = 'africanfinancials-eod';
+const AFRICAN_FINANCIALS_SCHEDULE_KEY = 'jobs.marketData.africanFinancials.schedule';
+const AFRICAN_FINANCIALS_STATUS_KEY = 'jobs.marketData.africanFinancials.status';
+const AFRICAN_FINANCIALS_DEFAULT_SCHEDULE = { enabled: true, hourUtc: 16, minuteUtc: 0 };
+const AF_STATUS_STALE_MS = 90 * 60_000;
+
+const AFRICAN_FINANCIALS_SOURCES = [
+  {
+    exchange: 'VFEX',
+    currency: 'USD',
+    source: 'AfricanFinancials VFEX',
+    endpoint: 'https://africanfinancials.com/wp-json/wp/v2/pages?slug=victoria-falls-stock-exchange-share-prices',
+  },
+  {
+    exchange: 'ZSE',
+    currency: 'ZWG',
+    source: 'AfricanFinancials ZSE',
+    endpoint: 'https://africanfinancials.com/wp-json/wp/v2/pages?slug=zimbabwe-stock-exchange-share-prices',
+  },
+] as const;
 
 interface ValidRow {
   line: number;
@@ -29,6 +50,48 @@ interface ValidRow {
   low: Prisma.Decimal;
   close: Prisma.Decimal;
   volume: Prisma.Decimal;
+}
+
+interface SourceRow {
+  ticker: string;
+  name: string;
+  exchange: string;
+  currency: string;
+  sector: string | null;
+  updated: string;
+  close: Prisma.Decimal;
+  volume: Prisma.Decimal;
+  source: string;
+}
+
+interface SourceSyncResult {
+  dryRun: boolean;
+  rowsRead: number;
+  asOf: string | null;
+  securitiesCreated: number;
+  securitiesUpdated: number;
+  pricesInserted: number;
+  pricesUpdated: number;
+  rejected: Array<{ source: string; reason: string }>;
+}
+
+type SyncTrigger = 'MANUAL' | 'SCHEDULED';
+type RunStatus = 'SUCCEEDED' | 'FAILED';
+
+interface AfricanFinancialsSchedule {
+  enabled: boolean;
+  hourUtc: number;
+  minuteUtc: number;
+}
+
+interface AfricanFinancialsJobStatus {
+  running: boolean;
+  currentRunStartedAt: string | null;
+  lastRunStartedAt: string | null;
+  lastRunCompletedAt: string | null;
+  lastRunStatus: RunStatus | null;
+  lastResult: SourceSyncResult | null;
+  lastError: string | null;
 }
 
 const validIsoDate = (s: string): boolean => {
@@ -47,6 +110,8 @@ type Db = Prisma.TransactionClient;
 @Injectable()
 export class MarketDataService {
   private readonly provider: PriceProvider = new CsvPriceProvider();
+  private readonly log = new Logger('MarketData');
+  private afSyncBusy = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -54,6 +119,147 @@ export class MarketDataService {
     private readonly audit: AuditService,
     private readonly savedItems: SavedItemsService,
   ) {}
+
+  private parseSchedule(raw: unknown): AfricanFinancialsSchedule {
+    const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<AfricanFinancialsSchedule>;
+    const hour = Number.isFinite(obj.hourUtc) ? Math.min(23, Math.max(0, Math.trunc(Number(obj.hourUtc)))) : AFRICAN_FINANCIALS_DEFAULT_SCHEDULE.hourUtc;
+    const minute = Number.isFinite(obj.minuteUtc) ? Math.min(59, Math.max(0, Math.trunc(Number(obj.minuteUtc)))) : AFRICAN_FINANCIALS_DEFAULT_SCHEDULE.minuteUtc;
+    return { enabled: obj.enabled === true, hourUtc: hour, minuteUtc: minute };
+  }
+
+  private parseStatus(raw: unknown): AfricanFinancialsJobStatus {
+    const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<AfricanFinancialsJobStatus>;
+    const started = typeof obj.currentRunStartedAt === 'string' ? obj.currentRunStartedAt : null;
+    const isStale = started ? Date.now() - new Date(started).getTime() > AF_STATUS_STALE_MS : false;
+    return {
+      running: obj.running === true && !isStale,
+      currentRunStartedAt: isStale ? null : started,
+      lastRunStartedAt: typeof obj.lastRunStartedAt === 'string' ? obj.lastRunStartedAt : null,
+      lastRunCompletedAt: typeof obj.lastRunCompletedAt === 'string' ? obj.lastRunCompletedAt : null,
+      lastRunStatus: obj.lastRunStatus === 'SUCCEEDED' || obj.lastRunStatus === 'FAILED' ? obj.lastRunStatus : null,
+      lastResult: (obj.lastResult && typeof obj.lastResult === 'object' ? (obj.lastResult as SourceSyncResult) : null),
+      lastError: typeof obj.lastError === 'string' ? obj.lastError : null,
+    };
+  }
+
+  private jsonObject(v: unknown): Record<string, unknown> {
+    return (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}) as Record<string, unknown>;
+  }
+
+  private async getSchedule(): Promise<AfricanFinancialsSchedule> {
+    const row = await this.prisma.systemSetting.findUnique({ where: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY }, select: { value: true } });
+    return this.parseSchedule(row?.value);
+  }
+
+  private async setSchedule(ctx: RequestContext, schedule: AfricanFinancialsSchedule): Promise<void> {
+    const before = await this.getSchedule();
+    await this.prisma.$transaction(async (tx) => {
+      await tx.systemSetting.upsert({
+        where: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY },
+        create: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY, value: schedule as unknown as Prisma.InputJsonValue, updatedById: ctx.userId },
+        update: { value: schedule as unknown as Prisma.InputJsonValue, updatedById: ctx.userId },
+      });
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'MarketDataSourceJob',
+          entityId: AFRICAN_FINANCIALS_JOB_ID,
+          action: 'AFRICAN_FINANCIALS_SCHEDULE_UPDATED',
+          before,
+          after: schedule,
+        },
+        tx,
+      );
+    });
+  }
+
+  private async getStatus(): Promise<AfricanFinancialsJobStatus> {
+    const row = await this.prisma.systemSetting.findUnique({ where: { key: AFRICAN_FINANCIALS_STATUS_KEY }, select: { value: true } });
+    return this.parseStatus(row?.value);
+  }
+
+  private async setStatus(status: AfricanFinancialsJobStatus): Promise<void> {
+    await this.prisma.systemSetting.upsert({
+      where: { key: AFRICAN_FINANCIALS_STATUS_KEY },
+      create: { key: AFRICAN_FINANCIALS_STATUS_KEY, value: status as unknown as Prisma.InputJsonValue },
+      update: { value: status as unknown as Prisma.InputJsonValue },
+    });
+  }
+
+  private scheduleInstant(schedule: AfricanFinancialsSchedule, date: Date): Date {
+    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), schedule.hourUtc, schedule.minuteUtc, 0, 0));
+  }
+
+  private nextRunAt(schedule: AfricanFinancialsSchedule, now: Date): string | null {
+    if (!schedule.enabled) return null;
+    const at = this.scheduleInstant(schedule, now);
+    if (at.getTime() <= now.getTime()) at.setUTCDate(at.getUTCDate() + 1);
+    return at.toISOString();
+  }
+
+  private dueNow(schedule: AfricanFinancialsSchedule, status: AfricanFinancialsJobStatus, now: Date): boolean {
+    if (!schedule.enabled || status.running) return false;
+    const at = this.scheduleInstant(schedule, now);
+    if (now.getTime() < at.getTime()) return false;
+    if (!status.lastRunStartedAt) return true;
+    return new Date(status.lastRunStartedAt).getTime() < at.getTime();
+  }
+
+  async africanFinancialsJob() {
+    const [schedule, status, events] = await Promise.all([
+      this.getSchedule(),
+      this.getStatus(),
+      this.prisma.auditEvent.findMany({
+        where: {
+          entityType: 'MarketDataSourceJob',
+          entityId: AFRICAN_FINANCIALS_JOB_ID,
+          action: { in: ['AFRICAN_FINANCIALS_SYNC_COMPLETED', 'AFRICAN_FINANCIALS_SYNC_FAILED'] },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 20,
+      }),
+    ]);
+    const now = new Date();
+    return {
+      jobId: AFRICAN_FINANCIALS_JOB_ID,
+      schedule: { ...schedule, nextRunAt: this.nextRunAt(schedule, now), dueNow: this.dueNow(schedule, status, now) },
+      status,
+      runs: events.map((e) => {
+        const metadata = this.jsonObject(e.metadata);
+        return {
+          id: e.id,
+          createdAt: e.createdAt,
+          action: e.action,
+          trigger: metadata.trigger === 'SCHEDULED' ? 'SCHEDULED' : 'MANUAL',
+          startedAt: typeof metadata.startedAt === 'string' ? metadata.startedAt : null,
+          completedAt: typeof metadata.completedAt === 'string' ? metadata.completedAt : null,
+          durationMs: typeof metadata.durationMs === 'number' ? metadata.durationMs : null,
+          rowsRead: typeof metadata.rowsRead === 'number' ? metadata.rowsRead : null,
+          pricesUpserted: typeof metadata.pricesUpserted === 'number' ? metadata.pricesUpserted : null,
+          asOf: typeof metadata.asOf === 'string' ? metadata.asOf : null,
+          message: typeof metadata.message === 'string' ? metadata.message : null,
+        };
+      }),
+    };
+  }
+
+  async updateAfricanFinancialsSchedule(ctx: RequestContext, input: { enabled?: boolean; hourUtc?: number; minuteUtc?: number }) {
+    const current = await this.getSchedule();
+    const next = this.parseSchedule({
+      enabled: input.enabled === undefined ? current.enabled : input.enabled,
+      hourUtc: input.hourUtc === undefined ? current.hourUtc : input.hourUtc,
+      minuteUtc: input.minuteUtc === undefined ? current.minuteUtc : input.minuteUtc,
+    });
+    await this.setSchedule(ctx, next);
+    return this.africanFinancialsJob();
+  }
+
+  async runScheduledAfricanFinancialsIfDue(): Promise<boolean> {
+    const [schedule, status] = await Promise.all([this.getSchedule(), this.getStatus()]);
+    if (!this.dueNow(schedule, status, new Date())) return false;
+    await this.syncAfricanFinancials(null, false, 'SCHEDULED');
+    return true;
+  }
 
   // ── read ──────────────────────────────────────────────────────────────────
 
@@ -96,6 +302,301 @@ export class MarketDataService {
     if (!sec) throw new NotFoundException(`Security "${ticker}" not found`);
     const bars = await this.prices.series(sec.id, days);
     return { ticker: sec.ticker, name: sec.name, securityId: sec.id, currency: sec.currency, days, count: bars.length, bars };
+  }
+
+  // ── source sync (AfricanFinancials) ─────────────────────────────────────
+
+  private stripHtml(v: string): string {
+    return v
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&#8217;/g, '\'')
+      .replace(/&amp;/g, '&')
+      .replace(/&quot;/g, '"')
+      .replace(/&#039;/g, '\'')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private numberFrom(v: string): Prisma.Decimal | null {
+    const raw = v.replace(/,/g, '').trim();
+    if (!raw || !NUM.test(raw)) return null;
+    return new Prisma.Decimal(raw);
+  }
+
+  private parseAfricanFinancialsTable(contentHtml: string, meta: (typeof AFRICAN_FINANCIALS_SOURCES)[number]): SourceRow[] {
+    const rows: SourceRow[] = [];
+    const body = contentHtml.match(/<tbody[^>]*class="wpv-loop[^"]*"[^>]*>([\s\S]*?)<\/tbody>/i)?.[1];
+    if (!body) return rows;
+    const tr = body.match(/<tr>([\s\S]*?)<\/tr>/gi) ?? [];
+    for (const rowHtml of tr) {
+      const cells = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => this.stripHtml(m[1] ?? ''));
+      if (cells.length < 8) continue;
+      const title = rowHtml.match(/title="([^"]+)"/i)?.[1] ?? '';
+      const titleParts = title.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
+      const marketCode = titleParts?.[2]?.trim() ?? '';
+      const tickerStem = marketCode.split('.')[0] ?? cells[0] ?? '';
+      if (!tickerStem) continue;
+      const suffix = meta.exchange === 'VFEX' ? 'VX' : 'ZW';
+      const ticker = `${tickerStem.toUpperCase()}.${suffix}`;
+      const name = this.stripHtml(titleParts?.[1] ?? cells[0] ?? tickerStem);
+      const closeCents = this.numberFrom(cells[1] ?? '');
+      const volume = this.numberFrom(cells[4] ?? '') ?? new Prisma.Decimal(0);
+      if (!closeCents || closeCents.lt(0)) continue;
+      const updatedRaw = cells[7] ?? '';
+      const updatedDate = new Date(`${updatedRaw} UTC`);
+      if (Number.isNaN(updatedDate.getTime())) continue;
+      rows.push({
+        ticker,
+        name,
+        exchange: meta.exchange,
+        currency: meta.currency,
+        sector: (cells[6] ?? '').trim() || null,
+        updated: toISODate(updatedDate),
+        close: closeCents.div(CENTS_FACTOR).toDecimalPlaces(6),
+        volume: volume.toDecimalPlaces(2),
+        source: meta.source,
+      });
+    }
+    return rows;
+  }
+
+  async syncAfricanFinancials(ctx: RequestContext | null, dryRun = false, trigger: SyncTrigger = 'MANUAL'): Promise<SourceSyncResult> {
+    if (!dryRun) {
+      if (this.afSyncBusy) throw new ConflictException('AfricanFinancials sync already running');
+      const status = await this.getStatus();
+      if (status.running) throw new ConflictException('AfricanFinancials sync already running');
+    }
+
+    const startedAt = new Date();
+    const startedIso = startedAt.toISOString();
+    if (!dryRun) {
+      this.afSyncBusy = true;
+      try {
+        await this.setStatus({
+          ...(await this.getStatus()),
+          running: true,
+          currentRunStartedAt: startedIso,
+          lastRunStartedAt: startedIso,
+          lastError: null,
+        });
+        await this.audit.recordBestEffort({
+          ctx,
+          entityType: 'MarketDataSourceJob',
+          entityId: AFRICAN_FINANCIALS_JOB_ID,
+          action: 'AFRICAN_FINANCIALS_SYNC_STARTED',
+          metadata: { trigger, startedAt: startedIso },
+        });
+      } catch (e) {
+        this.afSyncBusy = false;
+        throw e;
+      }
+    }
+
+    try {
+      const result = await this.syncAfricanFinancialsCore(ctx, dryRun);
+      if (!dryRun) {
+        const completedAt = new Date();
+        const completedIso = completedAt.toISOString();
+        const durationMs = completedAt.getTime() - startedAt.getTime();
+        const runStatus: RunStatus = result.rowsRead > 0 ? 'SUCCEEDED' : 'FAILED';
+        const message = runStatus === 'SUCCEEDED' ? 'Sync completed' : result.rejected.map((r) => `${r.source}: ${r.reason}`).join(' ; ') || 'No rows imported';
+        try {
+          await this.setStatus({
+            running: false,
+            currentRunStartedAt: null,
+            lastRunStartedAt: startedIso,
+            lastRunCompletedAt: completedIso,
+            lastRunStatus: runStatus,
+            lastResult: result,
+            lastError: runStatus === 'FAILED' ? message : null,
+          });
+          await this.audit.recordBestEffort({
+            ctx,
+            entityType: 'MarketDataSourceJob',
+            entityId: AFRICAN_FINANCIALS_JOB_ID,
+            action: runStatus === 'SUCCEEDED' ? 'AFRICAN_FINANCIALS_SYNC_COMPLETED' : 'AFRICAN_FINANCIALS_SYNC_FAILED',
+            metadata: {
+              trigger,
+              startedAt: startedIso,
+              completedAt: completedIso,
+              durationMs,
+              rowsRead: result.rowsRead,
+              pricesUpserted: result.pricesInserted + result.pricesUpdated,
+              asOf: result.asOf,
+              rejected: result.rejected,
+              message,
+            },
+          });
+        } catch (statusError) {
+          this.log.error(`AfricanFinancials sync status update failed: ${(statusError as Error).message}`);
+        }
+      }
+      return result;
+    } catch (e) {
+      if (!dryRun) {
+        const completedAt = new Date().toISOString();
+        const reason = e instanceof Error ? e.message : 'Sync failed';
+        try {
+          await this.setStatus({
+            running: false,
+            currentRunStartedAt: null,
+            lastRunStartedAt: startedIso,
+            lastRunCompletedAt: completedAt,
+            lastRunStatus: 'FAILED',
+            lastResult: null,
+            lastError: reason,
+          });
+          await this.audit.recordBestEffort({
+            ctx,
+            entityType: 'MarketDataSourceJob',
+            entityId: AFRICAN_FINANCIALS_JOB_ID,
+            action: 'AFRICAN_FINANCIALS_SYNC_FAILED',
+            metadata: { trigger, startedAt: startedIso, completedAt, message: reason },
+          });
+        } catch (statusError) {
+          this.log.error(`AfricanFinancials sync failure status update failed: ${(statusError as Error).message}`);
+        }
+      }
+      throw e;
+    } finally {
+      if (!dryRun) this.afSyncBusy = false;
+    }
+  }
+
+  private async syncAfricanFinancialsCore(ctx: RequestContext | null, dryRun: boolean): Promise<SourceSyncResult> {
+    const allRows: SourceRow[] = [];
+    const rejected: Array<{ source: string; reason: string }> = [];
+    for (const src of AFRICAN_FINANCIALS_SOURCES) {
+      try {
+        const res = await fetch(src.endpoint, {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': 'NexusMarketDataSync/1.0 (+https://matanho-asset.matanho.com)',
+          },
+        });
+        if (!res.ok) {
+          rejected.push({ source: src.source, reason: `HTTP ${res.status}` });
+          continue;
+        }
+        const data = (await res.json()) as Array<{ content?: { rendered?: string } }>;
+        const html = data[0]?.content?.rendered;
+        if (!html) {
+          rejected.push({ source: src.source, reason: 'No table payload in page content' });
+          continue;
+        }
+        const parsed = this.parseAfricanFinancialsTable(html, src);
+        if (!parsed.length) rejected.push({ source: src.source, reason: 'No rows parsed from source table' });
+        allRows.push(...parsed);
+      } catch (e) {
+        rejected.push({ source: src.source, reason: e instanceof Error ? e.message : 'Fetch failed' });
+      }
+    }
+
+    const byTickerDate = new Map<string, SourceRow>();
+    for (const row of allRows) byTickerDate.set(`${row.ticker}|${row.updated}`, row);
+    const rows = [...byTickerDate.values()];
+    const asOf = rows.reduce<string | null>((acc, r) => (!acc || r.updated > acc ? r.updated : acc), null);
+    if (!rows.length) {
+      return { dryRun, rowsRead: 0, asOf: null, securitiesCreated: 0, securitiesUpdated: 0, pricesInserted: 0, pricesUpdated: 0, rejected };
+    }
+
+    let securitiesCreated = 0;
+    let securitiesUpdated = 0;
+    let pricesInserted = 0;
+    let pricesUpdated = 0;
+    if (!dryRun) {
+      await this.prisma.$transaction(async (tx) => {
+        for (const r of rows) {
+          const existing = await tx.security.findUnique({ where: { ticker: r.ticker }, select: { id: true, name: true, exchange: true, currency: true, sector: true, isActive: true, lastPrice: true, priceDate: true, priceSource: true } });
+          if (!existing) {
+            const created = await tx.security.create({
+              data: {
+                ticker: r.ticker,
+                name: r.name,
+                assetClass: 'EQUITY',
+                currency: r.currency,
+                exchange: r.exchange,
+                sector: r.sector,
+                isActive: true,
+                lastPrice: r.close,
+                priceDate: dateOnly(r.updated),
+                priceSource: r.source,
+              },
+              select: { id: true },
+            });
+            securitiesCreated += 1;
+            await tx.securityPrice.create({
+              data: {
+                securityId: created.id,
+                date: dateOnly(r.updated),
+                open: r.close,
+                high: r.close,
+                low: r.close,
+                close: r.close,
+                volume: r.volume,
+                source: r.source,
+              },
+            });
+            pricesInserted += 1;
+            continue;
+          }
+
+          const existingPriceDate = existing.priceDate ? toISODate(existing.priceDate) : null;
+          const shouldPromoteMaster = !existingPriceDate || existingPriceDate <= r.updated;
+          const securityNeedsUpdate =
+            existing.name !== r.name ||
+            existing.exchange !== r.exchange ||
+            existing.currency !== r.currency ||
+            (existing.sector ?? null) !== r.sector ||
+            !existing.isActive ||
+            shouldPromoteMaster;
+          if (securityNeedsUpdate) {
+            await tx.security.update({
+              where: { id: existing.id },
+              data: {
+                name: r.name,
+                exchange: r.exchange,
+                currency: r.currency,
+                sector: r.sector,
+                isActive: true,
+                ...(shouldPromoteMaster ? { lastPrice: r.close, priceDate: dateOnly(r.updated), priceSource: r.source } : {}),
+              },
+            });
+            securitiesUpdated += 1;
+          }
+
+          const prior = await tx.securityPrice.findUnique({ where: { securityId_date: { securityId: existing.id, date: dateOnly(r.updated) } }, select: { open: true, high: true, low: true, close: true, volume: true, source: true } });
+          if (!prior) pricesInserted += 1;
+          else if (!prior.open.eq(r.close) || !prior.high.eq(r.close) || !prior.low.eq(r.close) || !prior.close.eq(r.close) || !prior.volume.eq(r.volume) || prior.source !== r.source) pricesUpdated += 1;
+          await tx.securityPrice.upsert({
+            where: { securityId_date: { securityId: existing.id, date: dateOnly(r.updated) } },
+            update: { open: r.close, high: r.close, low: r.close, close: r.close, volume: r.volume, source: r.source },
+            create: { securityId: existing.id, date: dateOnly(r.updated), open: r.close, high: r.close, low: r.close, close: r.close, volume: r.volume, source: r.source },
+          });
+        }
+        await this.audit.record(
+          {
+            ctx: ctx ?? null,
+            entityType: 'MarketData',
+            action: 'PRICES_IMPORTED',
+            after: {
+              source: 'AfricanFinancials (ZSE + VFEX)',
+              rowsRead: rows.length,
+              securitiesCreated,
+              securitiesUpdated,
+              pricesInserted,
+              pricesUpdated,
+              asOf,
+              rejected,
+            },
+          },
+          tx,
+        );
+      });
+    }
+
+    return { dryRun, rowsRead: rows.length, asOf, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, rejected };
   }
 
   // ── import ────────────────────────────────────────────────────────────────

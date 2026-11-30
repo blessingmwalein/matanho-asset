@@ -101,10 +101,16 @@ function useOrderColumns(extra?: ColumnDef<OrderRow>[]): ColumnDef<OrderRow>[] {
 const NOTICE = 'Orders are approved here and executed with your broker. Nexus has no broker or exchange connection: fills are entered manually by the order desk, and each fill posts a real trade to the portfolio.';
 
 /** Orders tab: the real order register (`/orders`), filterable by status, side, portfolio and search, with the order drawer. */
-export function OrdersRegister({ onNewOrder }: { onNewOrder: () => void }) {
+export function OrdersRegister({
+  onNewOrder,
+  initialFilters,
+}: {
+  onNewOrder: () => void;
+  initialFilters?: { status?: string; side?: string; portfolioId?: string };
+}) {
   const can = useCan();
   const [openId, setOpenId] = React.useState<string | null>(null);
-  const list = useListState({ sort: 'createdAt', pageSize: 15 });
+  const list = useListState({ sort: 'createdAt', pageSize: 15, filters: { status: initialFilters?.status && initialFilters.status !== 'ALL' ? initialFilters.status : undefined, side: initialFilters?.side, portfolioId: initialFilters?.portfolioId } });
   const query = useQuery({ queryKey: ORDER_KEYS.list(list.params), queryFn: () => api<Paged<OrderRow>>('/orders', { query: list.params }), placeholderData: keepPreviousData });
   const summary = useQuery({ queryKey: ORDER_KEYS.summary, queryFn: () => api<OrderSummary>('/orders/summary'), staleTime: 15_000 });
   const portfolios = useQuery({ queryKey: ['portfolio-options'], queryFn: () => api<PortfolioOption[]>('/portfolios/options'), staleTime: 60_000 });

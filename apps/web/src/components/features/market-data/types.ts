@@ -45,6 +45,52 @@ export interface RevalueResult {
   changes: Array<{ portfolioRef: string; ticker: string; quantity: string; oldPrice: string; newPrice: string; priceDate: string; oldValue: string; newValue: string; delta: string }>;
 }
 
+/** POST /market-data/sources/africanfinancials/sync */
+export interface AfricanFinancialsSyncResult {
+  dryRun: boolean;
+  rowsRead: number;
+  asOf: string | null;
+  securitiesCreated: number;
+  securitiesUpdated: number;
+  pricesInserted: number;
+  pricesUpdated: number;
+  rejected: Array<{ source: string; reason: string }>;
+}
+
+/** GET /market-data/sources/africanfinancials/job */
+export interface AfricanFinancialsJobResponse {
+  jobId: string;
+  schedule: {
+    enabled: boolean;
+    hourUtc: number;
+    minuteUtc: number;
+    nextRunAt: string | null;
+    dueNow: boolean;
+  };
+  status: {
+    running: boolean;
+    currentRunStartedAt: string | null;
+    lastRunStartedAt: string | null;
+    lastRunCompletedAt: string | null;
+    lastRunStatus: 'SUCCEEDED' | 'FAILED' | null;
+    lastResult: AfricanFinancialsSyncResult | null;
+    lastError: string | null;
+  };
+  runs: Array<{
+    id: string;
+    createdAt: string;
+    action: 'AFRICAN_FINANCIALS_SYNC_COMPLETED' | 'AFRICAN_FINANCIALS_SYNC_FAILED';
+    trigger: 'MANUAL' | 'SCHEDULED';
+    startedAt: string | null;
+    completedAt: string | null;
+    durationMs: number | null;
+    rowsRead: number | null;
+    pricesUpserted: number | null;
+    asOf: string | null;
+    message: string | null;
+  }>;
+}
+
 export const MARKET_KEYS = { securities: ['market-data', 'securities'] as const };
 
 /** The same days-old rule the API uses for its "stale price" early-warning signal. */

@@ -15,12 +15,14 @@ const GRID = '#e8edf4';
 const AXIS = '#4a5568';
 
 type Horizon = '30' | '60' | '90';
+const shortDate = (iso: string) => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
 
 /* ═══ Forward liquidity risk ═══════════════════════════════════════════════════ */
 export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
   const [h, setH] = React.useState<Horizon>('30');
   const f = d.forward;
   const pts = React.useMemo(() => f.points.filter((p) => p.day <= Number(h)), [f.points, h]);
+  const chart = React.useMemo(() => pts.map((p) => ({ ...p, tick: shortDate(p.date) })), [pts]);
   const floor = f.floor;
   const minCur = Math.min(...pts.map((p) => p.current));
   const minStress = Math.min(...pts.map((p) => p.stress));
@@ -55,7 +57,7 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
       <div className="mt-4 border-t border-[#eceff4] px-3 pt-5">
         <div className="h-[330px] w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={pts} margin={{ top: 12, right: 28, bottom: 4, left: 4 }}>
+            <ComposedChart data={chart} margin={{ top: 12, right: 28, bottom: 4, left: 4 }}>
               <defs>
                 <linearGradient id="riskLiqFill" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="0%" stopColor={TEAL} stopOpacity={0.2} />
@@ -63,7 +65,7 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
                 </linearGradient>
               </defs>
               <CartesianGrid stroke={GRID} vertical={false} />
-              <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 12.5, fill: AXIS, fontWeight: 600 }} padding={{ left: 18, right: 18 }} interval={pts.length > 8 ? 1 : 0} />
+              <XAxis dataKey="tick" tickLine={false} axisLine={false} tick={{ fontSize: 12.5, fill: AXIS, fontWeight: 600 }} padding={{ left: 18, right: 18 }} interval={chart.length > 8 ? 1 : 0} />
               <YAxis
                 tickLine={false}
                 axisLine={false}
@@ -76,10 +78,10 @@ export function ForwardLiquidityCard({ d }: { d: RiskOverview }) {
                 cursor={{ stroke: '#9fb0c8', strokeDasharray: '3 3' }}
                 content={({ active, payload }) => {
                   if (!active || !payload?.length) return null;
-                  const r = payload[0]!.payload as { label: string; day: number; current: number; stress: number };
+                  const r = payload[0]!.payload as { date: string; day: number; current: number; stress: number };
                   return (
                     <div className="min-w-[200px] rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-3 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
-                      <div className="mb-2 font-extrabold">{r.day === 0 ? 'Now' : `In ${r.day} days`}</div>
+                      <div className="mb-2 font-extrabold">{r.day === 0 ? `Now · ${shortDate(r.date)}` : `${shortDate(r.date)} · D+${r.day}`}</div>
                       <TipLine color={TEAL} label="Current forecast" value={fmtX(r.current)} />
                       <TipLine color={VIOLET} label="Downside scenario" value={fmtX(r.stress)} />
                       <TipLine color={FLOOR} label="House floor" value={fmtX(floor)} />

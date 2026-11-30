@@ -4,7 +4,8 @@ import * as React from 'react';
 import Link from 'next/link';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
-import { ArrowLeftRight } from 'lucide-react';
+import { ArrowLeftRight, Download, FileSpreadsheet, FileText } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   P,
   SIDES,
@@ -32,6 +33,7 @@ import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { InfoList, InfoRow, Panel, PanelSkeleton } from '@/components/nx/layout';
 import { OsButton, OsPageHeader } from '@/components/os/os-ui';
 import { StatusIndicator, TransactionStatus } from '@/components/nx/status';
+import { downloadCsv } from '@/components/features/operations/csv';
 import { TransactionDialog } from './transaction-dialog';
 import { portfolioOptionLabel, type PortfolioOption, type TxnRow } from './types';
 
@@ -52,6 +54,7 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
   const can = useCan();
   const [recording, setRecording] = React.useState(false);
   const [openId, setOpenId] = React.useState<string | null>(null);
+  const [exporting, setExporting] = React.useState<null | 'csv' | 'excel' | 'pdf'>(null);
   const list = useListState({ sort: 'tradeDate', filters: { portfolioId: initialPortfolioId } });
   const query = useQuery({
     queryKey: ['transactions', list.params],
@@ -108,6 +111,94 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
 
   const f = list.state.filters;
   const hasFilters = !!(list.state.q || f.portfolioId || f.type || f.side || f.status || f.from || f.to);
+  const exportedAt = new Date();
+  const ymd = exportedAt.toISOString().slice(0, 10);
+
+  const fetchExportRows = React.useCallback(async () => {
+    const pageSize = 250;
+    let page = 1;
+    let totalPages = 1;
+    const out: TxnRow[] = [];
+    while (page <= totalPages) {
+      const res = await api<Paged<TxnRow>>('/transactions', { query: { ...list.params, page, pageSize } });
+      out.push(...res.data);
+      totalPages = Math.max(1, Math.ceil(res.meta.total / pageSize));
+      page += 1;
+    }
+    return out;
+  }, [list.params]);
+
+  const exportRows = (rows: TxnRow[]) =>
+    rows.map((r) => [
+      r.tradeReference ?? r.ref,
+      r.ref,
+      r.portfolio.ref,
+      r.portfolio.name,
+      r.security?.ticker ?? 'Cash',
+      TRANSACTION_TYPE_LABELS[r.type],
+      r.side ? titleCase(r.side) : '',
+      r.type === 'TRADE' ? Number(r.quantity) : '',
+      r.type === 'TRADE' ? Number(r.price) : '',
+      Number(r.amount),
+      r.currency,
+      formatDate(r.tradeDate),
+      formatDate(r.settlementDate),
+      titleCase(r.status),
+      r.broker ?? '',
+      r.notes ?? '',
+    ]);
+
+  const exportHtmlTable = (rows: TxnRow[]) => {
+    const head = ['Reference', 'Record', 'Portfolio ref', 'Portfolio name', 'Security', 'Type', 'Side', 'Quantity', 'Price', 'Amount', 'Currency', 'Trade date', 'Settlement date', 'Status', 'Broker', 'Notes'];
+    const body = exportRows(rows)
+      .map((r) => `<tr>${r.map((v) => `<td>${String(v).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}</td>`).join('')}</tr>`)
+      .join('');
+    return `<table><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
+  };
+
+  const runExport = async (fmt: 'csv' | 'excel' | 'pdf') => {
+    try {
+      setExporting(fmt);
+      const rows = await fetchExportRows();
+      if (rows.length === 0) {
+        toast.info('No activity rows match the current filters.');
+        return;
+      }
+      if (fmt === 'csv') {
+        downloadCsv(`investment-activity-${ymd}.csv`, [['Reference', 'Record', 'Portfolio ref', 'Portfolio name', 'Security', 'Type', 'Side', 'Quantity', 'Price', 'Amount', 'Currency', 'Trade date', 'Settlement date', 'Status', 'Broker', 'Notes'], ...exportRows(rows)]);
+        toast.success(`Exported ${rows.length} row${rows.length === 1 ? '' : 's'} to CSV.`);
+        return;
+      }
+      if (fmt === 'excel') {
+        const html = `<html><head><meta charset="utf-8"/><style>body{font-family:Segoe UI,Arial,sans-serif;font-size:12px}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5deea;padding:6px 8px;text-align:left}th{background:#f5f8fc;font-weight:700}</style></head><body><h3>Investment Activity (${ymd})</h3>${exportHtmlTable(rows)}</body></html>`;
+        const blob = new Blob([html], { type: 'application/vnd.ms-excel;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `investment-activity-${ymd}.xls`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast.success(`Exported ${rows.length} row${rows.length === 1 ? '' : 's'} to Excel.`);
+        return;
+      }
+      const w = window.open('', '_blank', 'noopener,noreferrer,width=1200,height=900');
+      if (!w) {
+        toast.error('The PDF preview was blocked by the browser. Allow popups and try again.');
+        return;
+      }
+      w.document.write(`<html><head><meta charset="utf-8"/><title>Investment Activity ${ymd}</title><style>body{font-family:Segoe UI,Arial,sans-serif;margin:20px;font-size:11px}h2{margin:0 0 12px 0}table{border-collapse:collapse;width:100%}th,td{border:1px solid #d5deea;padding:5px 6px;text-align:left}th{background:#f5f8fc;font-weight:700}</style></head><body><h2>Investment Activity (${ymd})</h2>${exportHtmlTable(rows)}</body></html>`);
+      w.document.close();
+      w.focus();
+      w.print();
+      toast.success(`Prepared ${rows.length} row${rows.length === 1 ? '' : 's'} for PDF print/download.`);
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : 'Export failed. Try again.');
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <>
@@ -116,11 +207,22 @@ export function ActivityRegister({ initialPortfolioId }: { initialPortfolioId?: 
         title="Investment Activity"
         description="Trades and cash events across all portfolios. Completed transactions update holdings and the portfolio valuation."
         actions={
-          can(P.TRANSACTIONS_RECORD) ? (
-            <OsButton tone="primary" onClick={() => setRecording(true)}>
-              <ArrowLeftRight /> Record cash event
+          <>
+            <OsButton onClick={() => void runExport('csv')} loading={exporting === 'csv'}>
+              <Download /> Export CSV
             </OsButton>
-          ) : undefined
+            <OsButton onClick={() => void runExport('excel')} loading={exporting === 'excel'}>
+              <FileSpreadsheet /> Export Excel
+            </OsButton>
+            <OsButton onClick={() => void runExport('pdf')} loading={exporting === 'pdf'}>
+              <FileText /> Print / PDF
+            </OsButton>
+            {can(P.TRANSACTIONS_RECORD) && (
+              <OsButton tone="primary" onClick={() => setRecording(true)}>
+                <ArrowLeftRight /> Record cash event
+              </OsButton>
+            )}
+          </>
         }
       />
       <Panel>

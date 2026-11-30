@@ -44,7 +44,10 @@ const NOTICE = 'Orders are approved in Nexus and executed with your broker. Ther
 export function OrdersWorkspace() {
   const can = useCan();
   const params = useSearchParams();
-  const [pageTab, setPageTab] = React.useState<PageTab>('trade');
+  const [pageTab, setPageTab] = React.useState<PageTab>(() => {
+    const raw = params.get('tab');
+    return raw === 'orders' || raw === 'approvals' || raw === 'trade' ? raw : 'trade';
+  });
   const [secTab, setSecTab] = React.useState<SecTab>('price');
   const [selected, setSelected] = React.useState<string | null>(params.get('ticker'));
   const [ticket, setTicket] = React.useState<{ open: boolean; securityId?: string }>({ open: false });
@@ -86,7 +89,7 @@ export function OrdersWorkspace() {
       <OsPageHeader eyebrow="Analyse · decide · execute" title="Orders & Execution" description="Select a security, analyse price, position, liquidity and research, then execute from one controlled order ticket." />
       <PillTabs tabs={pageTabs} value={pageTab} onChange={setPageTab} className="mb-4" />
 
-      {pageTab === 'orders' && <OrdersRegister onNewOrder={() => openTicket()} />}
+      {pageTab === 'orders' && <OrdersRegister onNewOrder={() => openTicket()} initialFilters={{ status: params.get('status') ?? undefined, side: params.get('side') ?? undefined, portfolioId: params.get('portfolioId') ?? undefined }} />}
       {pageTab === 'approvals' && <ApprovalsPanel />}
 
       {pageTab === 'trade' && (

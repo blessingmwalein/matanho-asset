@@ -54,7 +54,7 @@ const ACTION_HELP: Record<LimitAction, string> = {
 const COPY: Record<LimitFormMode, { title: string; description: string; cta: string }> = {
   create: { title: 'Draft limit', description: 'A new limit starts as a draft. It is not in force until it is submitted and approved by someone other than its author.', cta: 'Save draft' },
   edit: { title: 'Edit draft limit', description: 'Scope, metric and asset class are fixed once a limit is created. Change the threshold, action or dates here.', cta: 'Save changes' },
-  revise: { title: 'Revise limit', description: 'This creates a new draft version. The current version stays in force until the revision is approved.', cta: 'Create revision' },
+  revise: { title: 'Amend limit', description: 'Draft changes never affect dealing until independent approval and effective dating.', cta: 'Save draft' },
 };
 
 /** Map a shared-schema field name onto the form field that edits it. */
@@ -225,6 +225,7 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
               </div>
             )}
             <DialogFooter>
+              {mode === 'revise' && <span className="mr-auto self-center text-[12.5px] font-semibold text-[#6d7a8f]">Maker/checker required before activation.</span>}
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>

@@ -119,6 +119,7 @@ export class DashboardInsightsService {
       }),
     ]);
     const floor = liquidityFloor(activeLimits);
+    const asOfIso = toISODate(today);
 
     /* ── sleeve (scope) filtering: real ─────────────────────────────────── */
     const fundNavTotal = sum(commitments.map((c) => c.nav));
@@ -331,7 +332,7 @@ export class DashboardInsightsService {
     return {
       scope,
       scopeLabel: SCOPE_LABEL[scope],
-      asOf: toISODate(today),
+      asOf: asOfIso,
       currency: 'USD',
       syncedAt: syncedAt ? syncedAt.toISOString() : null,
       kpis: {

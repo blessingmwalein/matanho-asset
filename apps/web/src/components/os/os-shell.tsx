@@ -107,11 +107,12 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
   const renderRail = ({ ws, landing }: NavEntry) => {
     const active = current?.key === ws.key;
     const count = badgeFor(ws, counts.data);
+    const target = ws.key === 'investor-service' ? '/internal/service?tab=requests' : landing;
     return (
       <li key={ws.key}>
         <Tooltip content={ws.label}>
           <Link
-            href={landing}
+            href={target}
             onClick={onNavigate}
             aria-label={ws.label}
             aria-current={active ? 'page' : undefined}
@@ -132,6 +133,7 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
   const renderEntry = ({ ws, pages, landing }: NavEntry) => {
     const active = current?.key === ws.key;
     const count = badgeFor(ws, counts.data);
+    const target = ws.key === 'investor-service' ? '/internal/service?tab=requests' : landing;
     const rowBase = 'group relative flex h-[44px] items-center rounded-[12px] border text-[14.5px] font-medium transition-colors [@media(max-height:820px)]:h-[38px]';
     const linkFocus = 'outline-none focus-visible:ring-2 focus-visible:ring-primary/40';
 
@@ -139,7 +141,7 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
       return (
         <li key={ws.key}>
           <Link
-            href={landing}
+            href={target}
             onClick={onNavigate}
             aria-current={active ? 'page' : undefined}
             className={cn(rowBase, 'gap-3 px-3', linkFocus, active ? 'border-[#d3e0ff] bg-[#eef3ff] font-semibold text-[#2052dc]' : 'border-transparent text-[#111827] hover:bg-[#f3f6fb]')}
@@ -158,7 +160,7 @@ function SidebarContent({ collapsed, onToggle, onNavigate }: { collapsed: boolea
     return (
       <li key={ws.key}>
         <div className={cn(rowBase, 'pr-1.5', active ? 'border-[#e3ecff] bg-[#f6f9ff] font-semibold text-[#2052dc]' : 'border-transparent text-[#111827] hover:bg-[#f3f6fb]')}>
-          <Link href={landing} onClick={onNavigate} className={cn('flex h-full min-w-0 flex-1 items-center gap-3 rounded-[12px] pl-3 pr-1', linkFocus)}>
+          <Link href={target} onClick={onNavigate} className={cn('flex h-full min-w-0 flex-1 items-center gap-3 rounded-[12px] pl-3 pr-1', linkFocus)}>
             <ws.icon className={cn('size-[19px] shrink-0', active ? 'text-[#245cff]' : 'text-[#2b3340] group-hover:text-foreground')} strokeWidth={1.7} />
             <span className="min-w-0 flex-1 truncate">{ws.label}</span>
           </Link>
