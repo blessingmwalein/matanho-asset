@@ -4,10 +4,12 @@
   "private": true,
   "description": "Matanho Nexus NestJS API (modular monolith)",
   "scripts": {
+    "prebuild": "npm run build -w @nexus/shared",
     "build": "prisma generate && nest build",
     "start": "node dist/main",
     "start:dev": "nest start --watch",
     "start:prod": "prisma migrate deploy && node dist/seed/sync-roles.js && node dist/main",
+    "pretypecheck": "npm run build -w @nexus/shared",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "prisma:generate": "prisma generate",
     "prisma:validate": "prisma validate",
