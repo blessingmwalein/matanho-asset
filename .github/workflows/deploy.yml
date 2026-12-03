@@ -1,0 +1,165 @@
+name: Build and deploy (Kubernetes)
+
+# On every push to `main`: build ONLY the images whose inputs changed, push them to
+#   ghcr.io/blessingmwalein/matanho-asset-api:dev-<sha7>   and   ghcr.io/blessingmwalein/matanho-asset-web:dev-<sha7>
+# then commit the new tags to the GitOps repo (blessingmwalein/matanho-infrastructure). Argo CD rolls the change out onto the
+# Kubernetes server (namespace matanho-asset). Nothing in this workflow touches the cluster. The first run (or a manual run) builds both.
+#
+# Required repository secret (Settings -> Secrets and variables -> Actions); the first job fails fast and says so if it is missing:
+#   INFRA_DEPLOY_KEY   PRIVATE half of an SSH deploy key WITH WRITE ACCESS on blessingmwalein/matanho-infrastructure
+#                      (ssh-keygen -t ed25519 -N "" -C "ci-matanho-asset" -f key ; add key.pub under that repo's Settings -> Deploy keys with
+#                      "Allow write access" ON ; paste the private file `key` into this secret ; delete both local files).
+# Images are pushed with this repository's own GITHUB_TOKEN: the repository owner is also the registry owner, so no personal token is stored.
+# Third-party actions are pinned by commit SHA (tag in the comment); bump them deliberately.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: k8s-deploy
+  cancel-in-progress: false
+
+env:
+  REGISTRY_OWNER: blessingmwalein
+  INFRA_REPO: blessingmwalein/matanho-infrastructure
+  KUSTOMIZATION: applications/matanho-asset/overlays/dev/kustomization.yaml
+
+jobs:
+  plan:
+    name: plan (what needs building)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      images: ${{ steps.plan.outputs.images }}
+      any: ${{ steps.plan.outputs.any }}
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - name: Check the required secret exists
+        env:
+          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY }}
+        run: |
+          if [ -z "${INFRA_DEPLOY_KEY}" ]; then
+            echo "::error::Repository secret INFRA_DEPLOY_KEY is missing (write deploy key for ${INFRA_REPO}); see the header of .github/workflows/deploy.yml"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide which images to build
+        id: plan
+        env:
+          BEFORE: ${{ github.event.before }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          build_all=0
+          if [ "${EVENT}" = "workflow_dispatch" ] || [ -z "${BEFORE}" ] || [[ "${BEFORE}" =~ ^0+$ ]] || ! git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+            build_all=1; changed=""
+          else
+            changed="$(git diff --name-only "${BEFORE}" "${GITHUB_SHA}")"
+          fi
+          echo "build_all=${build_all}"; echo "changed files:"; echo "${changed}"
+          export BUILD_ALL="${build_all}" CHANGED="${changed}"
+          python3 - <<'PY'
+          import json, os, re
+          changed = [l for l in os.environ.get("CHANGED", "").splitlines() if l]
+          sel = {"api", "web"} if os.environ.get("BUILD_ALL") == "1" else set()
+          shared = re.compile(r"^(packages/|package(-lock)?\.json$|\.dockerignore$)")
+          for p in changed:
+              if p == ".github/workflows/deploy.yml" or shared.match(p):
+                  sel.update(["api", "web"])      # the pipeline, the shared package or the lockfile changed: both images are affected
+              if p.startswith("apps/api/"):
+                  sel.add("api")
+              if p.startswith("apps/web/"):
+                  sel.add("web")
+          include = [{"name": n, "file": f"apps/{n}/Dockerfile"} for n in ("api", "web") if n in sel]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write("matrix=" + json.dumps({"include": include}) + "\n")
+              f.write("images=" + " ".join(i["name"] for i in include) + "\n")
+              f.write("any=" + ("true" if include else "false") + "\n")
+              f.write("tag=dev-" + os.environ["GITHUB_SHA"][:7] + "\n")
+          print("images to build:", [i["name"] for i in include] or "none")
+          PY
+
+  build:
+    name: build ${{ matrix.name }}
+    needs: plan
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Build context MUST be the repository root (see the Dockerfiles); nothing environment-specific is baked into either image.
+      - name: Build and push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: ${{ matrix.file }}
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+          tags: ghcr.io/${{ env.REGISTRY_OWNER }}/matanho-asset-${{ matrix.name }}:${{ needs.plan.outputs.tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+
+  bump:
+    name: update the GitOps repo
+    needs: [plan, build]
+    if: needs.plan.outputs.any == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set the new tags in matanho-infrastructure
+        env:
+          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY }}
+          IMAGES: ${{ needs.plan.outputs.images }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "${INFRA_DEPLOY_KEY}" > ~/.ssh/infra_ci
+          chmod 600 ~/.ssh/infra_ci
+          # trust GitHub's published SSH host keys (fetched over HTTPS), not whatever answers first
+          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          export GIT_SSH_COMMAND="ssh -i ${HOME}/.ssh/infra_ci -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+
+          git clone --depth 1 "git@github.com:${INFRA_REPO}.git" infra
+          cd infra
+          for name in ${IMAGES}; do
+            img="ghcr.io/${REGISTRY_OWNER}/matanho-asset-${name}"
+            grep -q "name: ${img}\$" "${KUSTOMIZATION}" || { echo "::error::${img} is not listed in ${KUSTOMIZATION}"; exit 1; }
+            sed -i "\|name: ${img}\$|{n;s|newTag: .*|newTag: ${TAG}|}" "${KUSTOMIZATION}"
+            grep -A1 "name: ${img}\$" "${KUSTOMIZATION}" | grep -q "newTag: ${TAG}\$" || { echo "::error::could not set the tag for ${img}"; exit 1; }
+          done
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "tags already up to date"; exit 0; fi
+          git commit -m "ci(asset): ${IMAGES} -> ${TAG}" -m "source: ${GITHUB_REPOSITORY}@${GITHUB_SHA}"
+          for attempt in 1 2 3 4 5; do
+            if git push origin HEAD:main; then echo "pushed (attempt ${attempt})"; exit 0; fi
+            echo "push rejected, rebasing (attempt ${attempt})"; git pull --rebase origin main
+          done
+          echo "::error::could not push to ${INFRA_REPO} after 5 attempts"; exit 1
