@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type { PriceImportInput, PriceImportResult, RevalueInput } from '@nexus/shared';
 import { randomBytes } from 'crypto';
@@ -6,10 +6,12 @@ import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, dateOnly, marketValue, money, todayUtc, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { SettingsService } from '../settings/settings.service';
 import { SavedItemsService } from '../saved-items/saved-items.service';
 import { syncValuation } from '../portfolios/valuation';
 import { CsvPriceProvider, type PriceProvider, type PriceRejection, type RawPriceRow } from './price-provider';
 import { PriceService } from './price.service';
+import { harareDate } from './sources/html';
 
 const NUM = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -18,27 +20,6 @@ const MAX_REJECTED_ECHO = 500;
 const CHUNK = 500;
 const MAX_PRICE = new Prisma.Decimal('1000000000000');
 const MAX_VOLUME = new Prisma.Decimal('100000000000000');
-const CENTS_FACTOR = new Prisma.Decimal(100);
-const AFRICAN_FINANCIALS_JOB_ID = 'africanfinancials-eod';
-const AFRICAN_FINANCIALS_SCHEDULE_KEY = 'jobs.marketData.africanFinancials.schedule';
-const AFRICAN_FINANCIALS_STATUS_KEY = 'jobs.marketData.africanFinancials.status';
-const AFRICAN_FINANCIALS_DEFAULT_SCHEDULE = { enabled: true, hourUtc: 16, minuteUtc: 0 };
-const AF_STATUS_STALE_MS = 90 * 60_000;
-
-const AFRICAN_FINANCIALS_SOURCES = [
-  {
-    exchange: 'VFEX',
-    currency: 'USD',
-    source: 'AfricanFinancials VFEX',
-    endpoint: 'https://africanfinancials.com/wp-json/wp/v2/pages?slug=victoria-falls-stock-exchange-share-prices',
-  },
-  {
-    exchange: 'ZSE',
-    currency: 'ZWG',
-    source: 'AfricanFinancials ZSE',
-    endpoint: 'https://africanfinancials.com/wp-json/wp/v2/pages?slug=zimbabwe-stock-exchange-share-prices',
-  },
-] as const;
 
 interface ValidRow {
   line: number;
@@ -52,56 +33,25 @@ interface ValidRow {
   volume: Prisma.Decimal;
 }
 
-interface SourceRow {
-  ticker: string;
-  name: string;
-  exchange: string;
-  currency: string;
-  sector: string | null;
-  updated: string;
-  close: Prisma.Decimal;
-  volume: Prisma.Decimal;
-  source: string;
-}
-
-interface SourceSyncResult {
-  dryRun: boolean;
-  rowsRead: number;
-  asOf: string | null;
-  securitiesCreated: number;
-  securitiesUpdated: number;
-  pricesInserted: number;
-  pricesUpdated: number;
-  rejected: Array<{ source: string; reason: string }>;
-  /** Rows skipped because the source quotes the ticker in a different currency from the security already in the master: a sync never changes a security's currency (its holdings and orders are valued in it). */
-  conflicts?: Array<{ ticker: string; name: string; existingCurrency: string; sourceCurrency: string; sourcePrice: string }>;
-}
-
-type SyncTrigger = 'MANUAL' | 'SCHEDULED';
-type RunStatus = 'SUCCEEDED' | 'FAILED';
-
-interface AfricanFinancialsSchedule {
-  enabled: boolean;
-  hourUtc: number;
-  minuteUtc: number;
-}
-
-interface AfricanFinancialsJobStatus {
-  running: boolean;
-  currentRunStartedAt: string | null;
-  lastRunStartedAt: string | null;
-  lastRunCompletedAt: string | null;
-  lastRunStatus: RunStatus | null;
-  lastResult: SourceSyncResult | null;
-  lastError: string | null;
-}
-
 const validIsoDate = (s: string): boolean => {
   if (!ISO.test(s)) return false;
   const d = new Date(`${s}T00:00:00.000Z`);
   return !Number.isNaN(d.getTime()) && toISODate(d) === s;
 };
 const cuidLike = () => `c${randomBytes(12).toString('hex')}`;
+
+/** Weekdays (Monday to Friday) after `from` up to and including `to`, both YYYY-MM-DD. */
+function businessDaysBetween(from: string, to: string): number {
+  let n = 0;
+  const d = new Date(`${from}T00:00:00Z`);
+  const end = new Date(`${to}T00:00:00Z`);
+  while (d < end) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    const wd = d.getUTCDay();
+    if (wd !== 0 && wd !== 6) n += 1;
+  }
+  return n;
+}
 
 type Db = Prisma.TransactionClient;
 
@@ -112,156 +62,14 @@ type Db = Prisma.TransactionClient;
 @Injectable()
 export class MarketDataService {
   private readonly provider: PriceProvider = new CsvPriceProvider();
-  private readonly log = new Logger('MarketData');
-  private afSyncBusy = false;
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly prices: PriceService,
     private readonly audit: AuditService,
     private readonly savedItems: SavedItemsService,
+    private readonly settings: SettingsService,
   ) {}
-
-  private parseSchedule(raw: unknown): AfricanFinancialsSchedule {
-    const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<AfricanFinancialsSchedule>;
-    const hour = Number.isFinite(obj.hourUtc) ? Math.min(23, Math.max(0, Math.trunc(Number(obj.hourUtc)))) : AFRICAN_FINANCIALS_DEFAULT_SCHEDULE.hourUtc;
-    const minute = Number.isFinite(obj.minuteUtc) ? Math.min(59, Math.max(0, Math.trunc(Number(obj.minuteUtc)))) : AFRICAN_FINANCIALS_DEFAULT_SCHEDULE.minuteUtc;
-    return { enabled: obj.enabled === true, hourUtc: hour, minuteUtc: minute };
-  }
-
-  private parseStatus(raw: unknown): AfricanFinancialsJobStatus {
-    const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<AfricanFinancialsJobStatus>;
-    const started = typeof obj.currentRunStartedAt === 'string' ? obj.currentRunStartedAt : null;
-    const isStale = started ? Date.now() - new Date(started).getTime() > AF_STATUS_STALE_MS : false;
-    return {
-      running: obj.running === true && !isStale,
-      currentRunStartedAt: isStale ? null : started,
-      lastRunStartedAt: typeof obj.lastRunStartedAt === 'string' ? obj.lastRunStartedAt : null,
-      lastRunCompletedAt: typeof obj.lastRunCompletedAt === 'string' ? obj.lastRunCompletedAt : null,
-      lastRunStatus: obj.lastRunStatus === 'SUCCEEDED' || obj.lastRunStatus === 'FAILED' ? obj.lastRunStatus : null,
-      lastResult: (obj.lastResult && typeof obj.lastResult === 'object' ? (obj.lastResult as SourceSyncResult) : null),
-      lastError: typeof obj.lastError === 'string' ? obj.lastError : null,
-    };
-  }
-
-  private jsonObject(v: unknown): Record<string, unknown> {
-    return (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {}) as Record<string, unknown>;
-  }
-
-  private async getSchedule(): Promise<AfricanFinancialsSchedule> {
-    const row = await this.prisma.systemSetting.findUnique({ where: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY }, select: { value: true } });
-    return this.parseSchedule(row?.value);
-  }
-
-  private async setSchedule(ctx: RequestContext, schedule: AfricanFinancialsSchedule): Promise<void> {
-    const before = await this.getSchedule();
-    await this.prisma.$transaction(async (tx) => {
-      await tx.systemSetting.upsert({
-        where: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY },
-        create: { key: AFRICAN_FINANCIALS_SCHEDULE_KEY, value: schedule as unknown as Prisma.InputJsonValue, updatedById: ctx.userId },
-        update: { value: schedule as unknown as Prisma.InputJsonValue, updatedById: ctx.userId },
-      });
-      await this.audit.record(
-        {
-          ctx,
-          entityType: 'MarketDataSourceJob',
-          entityId: AFRICAN_FINANCIALS_JOB_ID,
-          action: 'AFRICAN_FINANCIALS_SCHEDULE_UPDATED',
-          before,
-          after: schedule,
-        },
-        tx,
-      );
-    });
-  }
-
-  private async getStatus(): Promise<AfricanFinancialsJobStatus> {
-    const row = await this.prisma.systemSetting.findUnique({ where: { key: AFRICAN_FINANCIALS_STATUS_KEY }, select: { value: true } });
-    return this.parseStatus(row?.value);
-  }
-
-  private async setStatus(status: AfricanFinancialsJobStatus): Promise<void> {
-    await this.prisma.systemSetting.upsert({
-      where: { key: AFRICAN_FINANCIALS_STATUS_KEY },
-      create: { key: AFRICAN_FINANCIALS_STATUS_KEY, value: status as unknown as Prisma.InputJsonValue },
-      update: { value: status as unknown as Prisma.InputJsonValue },
-    });
-  }
-
-  private scheduleInstant(schedule: AfricanFinancialsSchedule, date: Date): Date {
-    return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate(), schedule.hourUtc, schedule.minuteUtc, 0, 0));
-  }
-
-  private nextRunAt(schedule: AfricanFinancialsSchedule, now: Date): string | null {
-    if (!schedule.enabled) return null;
-    const at = this.scheduleInstant(schedule, now);
-    if (at.getTime() <= now.getTime()) at.setUTCDate(at.getUTCDate() + 1);
-    return at.toISOString();
-  }
-
-  private dueNow(schedule: AfricanFinancialsSchedule, status: AfricanFinancialsJobStatus, now: Date): boolean {
-    if (!schedule.enabled || status.running) return false;
-    const at = this.scheduleInstant(schedule, now);
-    if (now.getTime() < at.getTime()) return false;
-    if (!status.lastRunStartedAt) return true;
-    return new Date(status.lastRunStartedAt).getTime() < at.getTime();
-  }
-
-  async africanFinancialsJob() {
-    const [schedule, status, events] = await Promise.all([
-      this.getSchedule(),
-      this.getStatus(),
-      this.prisma.auditEvent.findMany({
-        where: {
-          entityType: 'MarketDataSourceJob',
-          entityId: AFRICAN_FINANCIALS_JOB_ID,
-          action: { in: ['AFRICAN_FINANCIALS_SYNC_COMPLETED', 'AFRICAN_FINANCIALS_SYNC_FAILED'] },
-        },
-        orderBy: { createdAt: 'desc' },
-        take: 20,
-      }),
-    ]);
-    const now = new Date();
-    return {
-      jobId: AFRICAN_FINANCIALS_JOB_ID,
-      schedule: { ...schedule, nextRunAt: this.nextRunAt(schedule, now), dueNow: this.dueNow(schedule, status, now) },
-      status,
-      runs: events.map((e) => {
-        const metadata = this.jsonObject(e.metadata);
-        return {
-          id: e.id,
-          createdAt: e.createdAt,
-          action: e.action,
-          trigger: metadata.trigger === 'SCHEDULED' ? 'SCHEDULED' : 'MANUAL',
-          startedAt: typeof metadata.startedAt === 'string' ? metadata.startedAt : null,
-          completedAt: typeof metadata.completedAt === 'string' ? metadata.completedAt : null,
-          durationMs: typeof metadata.durationMs === 'number' ? metadata.durationMs : null,
-          rowsRead: typeof metadata.rowsRead === 'number' ? metadata.rowsRead : null,
-          pricesUpserted: typeof metadata.pricesUpserted === 'number' ? metadata.pricesUpserted : null,
-          asOf: typeof metadata.asOf === 'string' ? metadata.asOf : null,
-          message: typeof metadata.message === 'string' ? metadata.message : null,
-        };
-      }),
-    };
-  }
-
-  async updateAfricanFinancialsSchedule(ctx: RequestContext, input: { enabled?: boolean; hourUtc?: number; minuteUtc?: number }) {
-    const current = await this.getSchedule();
-    const next = this.parseSchedule({
-      enabled: input.enabled === undefined ? current.enabled : input.enabled,
-      hourUtc: input.hourUtc === undefined ? current.hourUtc : input.hourUtc,
-      minuteUtc: input.minuteUtc === undefined ? current.minuteUtc : input.minuteUtc,
-    });
-    await this.setSchedule(ctx, next);
-    return this.africanFinancialsJob();
-  }
-
-  async runScheduledAfricanFinancialsIfDue(): Promise<boolean> {
-    const [schedule, status] = await Promise.all([this.getSchedule(), this.getStatus()]);
-    if (!this.dueNow(schedule, status, new Date())) return false;
-    await this.syncAfricanFinancials(null, false, 'SCHEDULED');
-    return true;
-  }
 
   // ── read ──────────────────────────────────────────────────────────────────
 
@@ -295,7 +103,23 @@ export class MarketDataService {
     });
     const withHistory = data.filter((d) => d.historyLength > 0).length;
     const latestBar = data.reduce<string | null>((a, d) => (d.historyTo && (!a || d.historyTo > a) ? d.historyTo : a), null);
-    return { data, summary: { securities: data.length, withHistory, withoutHistory: data.length - withHistory, latestBar } };
+    // freshness against the NAV policy: the newest master price must not be older than `maxPriceAgeBusinessDays` weekdays
+    const newestPrice = data.reduce<string | null>((a, d) => (!a || d.priceDate > a ? d.priceDate : a), null);
+    const policy = await this.settings.get('nav.policy');
+    const priceAgeBusinessDays = newestPrice ? businessDaysBetween(newestPrice, harareDate(new Date())) : null;
+    return {
+      data,
+      summary: {
+        securities: data.length,
+        withHistory,
+        withoutHistory: data.length - withHistory,
+        latestBar,
+        newestPrice,
+        priceAgeBusinessDays,
+        maxPriceAgeBusinessDays: policy.maxPriceAgeBusinessDays,
+        priceStale: priceAgeBusinessDays !== null && priceAgeBusinessDays > policy.maxPriceAgeBusinessDays,
+      },
+    };
   }
 
   /** Stored bars of one security within `days` calendar days of its latest bar. */
@@ -304,366 +128,6 @@ export class MarketDataService {
     if (!sec) throw new NotFoundException(`Security "${ticker}" not found`);
     const bars = await this.prices.series(sec.id, days);
     return { ticker: sec.ticker, name: sec.name, securityId: sec.id, currency: sec.currency, days, count: bars.length, bars };
-  }
-
-  // ── source sync (AfricanFinancials) ─────────────────────────────────────
-
-  private stripHtml(v: string): string {
-    return v
-      .replace(/<[^>]*>/g, ' ')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&#8217;/g, '\'')
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/&#039;/g, '\'')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  private numberFrom(v: string): Prisma.Decimal | null {
-    const raw = v.replace(/,/g, '').trim();
-    if (!raw || !NUM.test(raw)) return null;
-    return new Prisma.Decimal(raw);
-  }
-
-  private parseAfricanFinancialsTable(contentHtml: string, meta: (typeof AFRICAN_FINANCIALS_SOURCES)[number]): SourceRow[] {
-    const rows: SourceRow[] = [];
-    const body = contentHtml.match(/<tbody[^>]*class="wpv-loop[^"]*"[^>]*>([\s\S]*?)<\/tbody>/i)?.[1];
-    if (!body) return rows;
-    const tr = body.match(/<tr>([\s\S]*?)<\/tr>/gi) ?? [];
-    for (const rowHtml of tr) {
-      const cells = [...rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)].map((m) => this.stripHtml(m[1] ?? ''));
-      if (cells.length < 8) continue;
-      const title = rowHtml.match(/title="([^"]+)"/i)?.[1] ?? '';
-      const titleParts = title.match(/^(.*?)\s*\(([^)]+)\)\s*$/);
-      const marketCode = titleParts?.[2]?.trim() ?? '';
-      const tickerStem = marketCode.split('.')[0] ?? cells[0] ?? '';
-      if (!tickerStem) continue;
-      const suffix = meta.exchange === 'VFEX' ? 'VX' : 'ZW';
-      const ticker = `${tickerStem.toUpperCase()}.${suffix}`;
-      const name = this.stripHtml(titleParts?.[1] ?? cells[0] ?? tickerStem);
-      const closeCents = this.numberFrom(cells[1] ?? '');
-      const volume = this.numberFrom(cells[4] ?? '') ?? new Prisma.Decimal(0);
-      if (!closeCents || closeCents.lt(0)) continue;
-      const updatedRaw = cells[7] ?? '';
-      const updatedDate = new Date(`${updatedRaw} UTC`);
-      if (Number.isNaN(updatedDate.getTime())) continue;
-      rows.push({
-        ticker,
-        name,
-        exchange: meta.exchange,
-        currency: meta.currency,
-        sector: (cells[6] ?? '').trim() || null,
-        updated: toISODate(updatedDate),
-        close: closeCents.div(CENTS_FACTOR).toDecimalPlaces(6),
-        volume: volume.toDecimalPlaces(2),
-        source: meta.source,
-      });
-    }
-    return rows;
-  }
-
-  async syncAfricanFinancials(ctx: RequestContext | null, dryRun = false, trigger: SyncTrigger = 'MANUAL'): Promise<SourceSyncResult> {
-    if (!dryRun) {
-      if (this.afSyncBusy) throw new ConflictException('AfricanFinancials sync already running');
-      const status = await this.getStatus();
-      if (status.running) throw new ConflictException('AfricanFinancials sync already running');
-    }
-
-    const startedAt = new Date();
-    const startedIso = startedAt.toISOString();
-    if (!dryRun) {
-      this.afSyncBusy = true;
-      try {
-        await this.setStatus({
-          ...(await this.getStatus()),
-          running: true,
-          currentRunStartedAt: startedIso,
-          lastRunStartedAt: startedIso,
-          lastError: null,
-        });
-        await this.audit.recordBestEffort({
-          ctx,
-          entityType: 'MarketDataSourceJob',
-          entityId: AFRICAN_FINANCIALS_JOB_ID,
-          action: 'AFRICAN_FINANCIALS_SYNC_STARTED',
-          metadata: { trigger, startedAt: startedIso },
-        });
-      } catch (e) {
-        this.afSyncBusy = false;
-        throw e;
-      }
-    }
-
-    try {
-      const result = await this.syncAfricanFinancialsCore(ctx, dryRun);
-      if (!dryRun) {
-        const completedAt = new Date();
-        const completedIso = completedAt.toISOString();
-        const durationMs = completedAt.getTime() - startedAt.getTime();
-        const runStatus: RunStatus = result.rowsRead > 0 ? 'SUCCEEDED' : 'FAILED';
-        const message = runStatus === 'SUCCEEDED' ? 'Sync completed' : result.rejected.map((r) => `${r.source}: ${r.reason}`).join(' ; ') || 'No rows imported';
-        try {
-          await this.setStatus({
-            running: false,
-            currentRunStartedAt: null,
-            lastRunStartedAt: startedIso,
-            lastRunCompletedAt: completedIso,
-            lastRunStatus: runStatus,
-            lastResult: result,
-            lastError: runStatus === 'FAILED' ? message : null,
-          });
-          await this.audit.recordBestEffort({
-            ctx,
-            entityType: 'MarketDataSourceJob',
-            entityId: AFRICAN_FINANCIALS_JOB_ID,
-            action: runStatus === 'SUCCEEDED' ? 'AFRICAN_FINANCIALS_SYNC_COMPLETED' : 'AFRICAN_FINANCIALS_SYNC_FAILED',
-            metadata: {
-              trigger,
-              startedAt: startedIso,
-              completedAt: completedIso,
-              durationMs,
-              rowsRead: result.rowsRead,
-              pricesUpserted: result.pricesInserted + result.pricesUpdated,
-              asOf: result.asOf,
-              rejected: result.rejected,
-              message,
-            },
-          });
-        } catch (statusError) {
-          this.log.error(`AfricanFinancials sync status update failed: ${(statusError as Error).message}`);
-        }
-      }
-      return result;
-    } catch (e) {
-      if (!dryRun) {
-        const completedAt = new Date().toISOString();
-        const reason = e instanceof Error ? e.message : 'Sync failed';
-        try {
-          await this.setStatus({
-            running: false,
-            currentRunStartedAt: null,
-            lastRunStartedAt: startedIso,
-            lastRunCompletedAt: completedAt,
-            lastRunStatus: 'FAILED',
-            lastResult: null,
-            lastError: reason,
-          });
-          await this.audit.recordBestEffort({
-            ctx,
-            entityType: 'MarketDataSourceJob',
-            entityId: AFRICAN_FINANCIALS_JOB_ID,
-            action: 'AFRICAN_FINANCIALS_SYNC_FAILED',
-            metadata: { trigger, startedAt: startedIso, completedAt, message: reason },
-          });
-        } catch (statusError) {
-          this.log.error(`AfricanFinancials sync failure status update failed: ${(statusError as Error).message}`);
-        }
-      }
-      throw e;
-    } finally {
-      if (!dryRun) this.afSyncBusy = false;
-    }
-  }
-
-  private async syncAfricanFinancialsCore(ctx: RequestContext | null, dryRun: boolean): Promise<SourceSyncResult> {
-    const allRows: SourceRow[] = [];
-    const rejected: Array<{ source: string; reason: string }> = [];
-    for (const src of AFRICAN_FINANCIALS_SOURCES) {
-      try {
-        const res = await fetch(src.endpoint, {
-          signal: AbortSignal.timeout(20_000),
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'NexusMarketDataSync/1.0 (+https://matanho-asset.matanho.com)',
-          },
-        });
-        if (!res.ok) {
-          rejected.push({ source: src.source, reason: `HTTP ${res.status}` });
-          continue;
-        }
-        const data = (await res.json()) as Array<{ content?: { rendered?: string } }>;
-        const html = data[0]?.content?.rendered;
-        if (!html) {
-          rejected.push({ source: src.source, reason: 'No table payload in page content' });
-          continue;
-        }
-        const parsed = this.parseAfricanFinancialsTable(html, src);
-        if (!parsed.length) rejected.push({ source: src.source, reason: 'No rows parsed from source table' });
-        allRows.push(...parsed);
-      } catch (e) {
-        rejected.push({ source: src.source, reason: e instanceof Error ? e.message : 'Fetch failed' });
-      }
-    }
-
-    const byTickerDate = new Map<string, SourceRow>();
-    for (const row of allRows) byTickerDate.set(`${row.ticker}|${row.updated}`, row);
-    const rows = [...byTickerDate.values()];
-    const asOf = rows.reduce<string | null>((acc, r) => (!acc || r.updated > acc ? r.updated : acc), null);
-    if (!rows.length) {
-      return { dryRun, rowsRead: 0, asOf: null, securitiesCreated: 0, securitiesUpdated: 0, pricesInserted: 0, pricesUpdated: 0, rejected, conflicts: [] };
-    }
-
-    // The previous version did 3 to 4 database round trips PER SECURITY inside one interactive transaction. At about 0.45 s per
-    // round trip to the hosted database that is minutes for ~150 securities, and Prisma closed the transaction mid-run
-    // (P2028 "Transaction not found"). Now: two reads, the decisions are made in memory, and the writes are a handful of bulk
-    // statements inside one short transaction (explicit timeout), so the cost no longer grows with the number of securities.
-    const tickers = [...new Set(rows.map((r) => r.ticker))];
-    const existingList = await this.prisma.security.findMany({
-      where: { ticker: { in: tickers } },
-      select: { id: true, ticker: true, name: true, exchange: true, currency: true, sector: true, isActive: true, priceDate: true, lastPrice: true, priceSource: true },
-    });
-    const existingByTicker = new Map(existingList.map((x) => [x.ticker, x]));
-    const wantedDates = [...new Set(rows.map((r) => r.updated))].map((d) => dateOnly(d));
-    const priorList = existingList.length
-      ? await this.prisma.securityPrice.findMany({
-          where: { securityId: { in: existingList.map((x) => x.id) }, date: { in: wantedDates } },
-          select: { id: true, securityId: true, date: true, open: true, high: true, low: true, close: true, volume: true, source: true },
-        })
-      : [];
-    const priorByKey = new Map(priorList.map((x) => [`${x.securityId}|${toISODate(x.date)}`, x]));
-
-    // oldest first, so when one ticker appears for several dates the latest row becomes the master record
-    const ordered = [...rows].sort((x, y) => (x.updated < y.updated ? -1 : x.updated > y.updated ? 1 : 0));
-    const createByTicker = new Map<string, Prisma.SecurityCreateManyInput>();
-    const secUpdates = new Map<string, { id: string; name: string; exchange: string; currency: string; sector: string | null; promote: boolean; lastPrice: string; priceDate: string; priceSource: string }>();
-    const priceInserts: Array<{ ticker: string; securityId: string | null; row: SourceRow }> = [];
-    const conflicts: NonNullable<SourceSyncResult['conflicts']> = [];
-    const priceUpdates: Array<{ id: string; row: SourceRow }> = [];
-
-    for (const r of ordered) {
-      const existing = existingByTicker.get(r.ticker);
-      if (existing && existing.currency !== r.currency) {
-        // Never overwrite the currency (or the price scale) of a security that already exists: portfolios hold it in that
-        // currency. The source's quote is reported for a person to resolve (for example a separate ZWG listing).
-        conflicts.push({ ticker: r.ticker, name: r.name, existingCurrency: existing.currency, sourceCurrency: r.currency, sourcePrice: r.close.toString() });
-        continue;
-      }
-      if (!existing) {
-        createByTicker.set(r.ticker, {
-          ticker: r.ticker,
-          name: r.name,
-          assetClass: 'EQUITY',
-          currency: r.currency,
-          exchange: r.exchange,
-          sector: r.sector,
-          isActive: true,
-          lastPrice: r.close,
-          priceDate: dateOnly(r.updated),
-          priceSource: r.source,
-        });
-        priceInserts.push({ ticker: r.ticker, securityId: null, row: r });
-        continue;
-      }
-
-      const existingPriceDate = existing.priceDate ? toISODate(existing.priceDate) : null;
-      const shouldPromoteMaster = !existingPriceDate || existingPriceDate <= r.updated;
-      // rewriting the master price with the identical value is not a change: only count and write real differences
-      const masterDiffers = !existing.lastPrice.eq(r.close) || existingPriceDate !== r.updated || existing.priceSource !== r.source;
-      const securityNeedsUpdate =
-        existing.name !== r.name ||
-        existing.exchange !== r.exchange ||
-        existing.currency !== r.currency ||
-        (existing.sector ?? null) !== r.sector ||
-        !existing.isActive ||
-        (shouldPromoteMaster && masterDiffers);
-      if (securityNeedsUpdate) {
-        secUpdates.set(existing.id, {
-          id: existing.id,
-          name: r.name,
-          exchange: r.exchange,
-          currency: r.currency,
-          sector: r.sector,
-          promote: shouldPromoteMaster,
-          lastPrice: r.close.toString(),
-          priceDate: r.updated,
-          priceSource: r.source,
-        });
-      }
-
-      const prior = priorByKey.get(`${existing.id}|${r.updated}`);
-      if (!prior) priceInserts.push({ ticker: r.ticker, securityId: existing.id, row: r });
-      else if (!prior.open.eq(r.close) || !prior.high.eq(r.close) || !prior.low.eq(r.close) || !prior.close.eq(r.close) || !prior.volume.eq(r.volume) || prior.source !== r.source) priceUpdates.push({ id: prior.id, row: r });
-    }
-
-    const securitiesCreated = createByTicker.size;
-    const securitiesUpdated = secUpdates.size;
-    const pricesInserted = priceInserts.length;
-    const pricesUpdated = priceUpdates.length;
-
-    if (!dryRun && (securitiesCreated || securitiesUpdated || pricesInserted || pricesUpdated)) {
-      await this.prisma.$transaction(
-        async (tx) => {
-          // new securities (one statement), then their ids (one statement)
-          const newIds = new Map<string, string>();
-          if (createByTicker.size) {
-            await tx.security.createMany({ data: [...createByTicker.values()], skipDuplicates: true });
-            const made = await tx.security.findMany({ where: { ticker: { in: [...createByTicker.keys()] } }, select: { id: true, ticker: true } });
-            for (const m of made) newIds.set(m.ticker, m.id);
-          }
-
-          // changed securities (one statement): names, exchange, sector, reactivation, and the master price only when this row is not older
-          if (secUpdates.size) {
-            const u = [...secUpdates.values()];
-            await tx.$executeRaw`
-              UPDATE "Security" AS s SET
-                "name" = v.name,
-                "exchange" = v.exchange,
-                "currency" = v.currency,
-                "sector" = NULLIF(v.sector, ''),
-                "isActive" = true,
-                "lastPrice" = CASE WHEN v.promote THEN v.last_price ELSE s."lastPrice" END,
-                "priceDate" = CASE WHEN v.promote THEN v.price_date ELSE s."priceDate" END,
-                "priceSource" = CASE WHEN v.promote THEN v.price_source ELSE s."priceSource" END,
-                "updatedAt" = NOW()
-              FROM unnest(
-                ${u.map((x) => x.id)}::text[], ${u.map((x) => x.name)}::text[], ${u.map((x) => x.exchange)}::text[], ${u.map((x) => x.currency)}::text[],
-                ${u.map((x) => x.sector ?? '')}::text[], ${u.map((x) => x.promote)}::boolean[], ${u.map((x) => x.lastPrice)}::numeric[],
-                ${u.map((x) => x.priceDate)}::date[], ${u.map((x) => x.priceSource)}::text[]
-              ) AS v(id, name, exchange, currency, sector, promote, last_price, price_date, price_source)
-              WHERE s.id = v.id`;
-          }
-
-          // new daily prices (one statement; the unique [securityId, date] makes a re-run harmless)
-          if (priceInserts.length) {
-            await tx.securityPrice.createMany({
-              data: priceInserts.map((p) => ({
-                securityId: (p.securityId ?? newIds.get(p.ticker))!,
-                date: dateOnly(p.row.updated),
-                open: p.row.close,
-                high: p.row.close,
-                low: p.row.close,
-                close: p.row.close,
-                volume: p.row.volume,
-                source: p.row.source,
-              })),
-              skipDuplicates: true,
-            });
-          }
-
-          // corrected daily prices (one statement)
-          if (priceUpdates.length) {
-            await tx.$executeRaw`
-              UPDATE "SecurityPrice" AS p SET "open" = v.px, "high" = v.px, "low" = v.px, "close" = v.px, "volume" = v.vol, "source" = v.src
-              FROM unnest(${priceUpdates.map((x) => x.id)}::text[], ${priceUpdates.map((x) => x.row.close.toString())}::numeric[], ${priceUpdates.map((x) => x.row.volume.toString())}::numeric[], ${priceUpdates.map((x) => x.row.source)}::text[]) AS v(id, px, vol, src)
-              WHERE p.id = v.id`;
-          }
-
-          await this.audit.record(
-            {
-              ctx: ctx ?? null,
-              entityType: 'MarketData',
-              action: 'PRICES_IMPORTED',
-              after: { source: 'AfricanFinancials (ZSE + VFEX)', rowsRead: rows.length, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, asOf, rejected, currencyConflicts: conflicts.map((c) => c.ticker) },
-            },
-            tx,
-          );
-        },
-        { timeout: 120_000, maxWait: 10_000 },
-      );
-    }
-
-    return { dryRun, rowsRead: rows.length, asOf, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, rejected, conflicts };
   }
 
   // ── import ────────────────────────────────────────────────────────────────

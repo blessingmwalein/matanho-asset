@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { createHash } from 'crypto';
-import { NAV_CALC_VERSION, NAV_TIMEZONE, P, navCanonicalJson, type CalculateNavInput, type DraftFeePolicyInput, type NavFeePolicyStatus, type NavFeePolicyView, type NavInputsFingerprint, type NavOverrideStatus, type NavOverrideView, type NavPortfolioOption, type NavRestatementView, type NavRunMode, type NavRunStatus, type NavRunStoredStatus, type NavRunSummary, type NavSummary, type NavUnitEventStatus, type NavUnitEventView, type NavUnitsOverview, type NavWorkbench } from '@nexus/shared';
+import { NAV_BRIDGE_LINE_LABELS, NAV_BRIDGE_LINES, NAV_CALC_VERSION, NAV_EXCEPTION_RULES, NAV_TIMEZONE, P, navCanonicalJson, type CalculateNavInput, type DraftFeePolicyInput, type NavFeePolicyStatus, type NavFeePolicyView, type NavAccrualView, type NavBridge, type NavExceptionType, type NavInputsFingerprint, type NavInputsSnapshot, type NavOverrideStatus, type NavOverrideView, type NavPortfolioOption, type NavRestatementView, type NavRunDetail, type NavRunMode, type NavRunStatus, type NavRunStoredStatus, type NavRunSummary, type NavSummary, type NavUnitEventStatus, type NavUnitEventView, type NavUnitsOverview, type NavWorkbench } from '@nexus/shared';
 import { Prisma, type NavExceptionSeverity } from '@prisma/client';
 import { AuditService } from '../../common/audit/audit.service';
 import type { RequestContext } from '../../common/auth/request-context';
 import { D, dateOnly, toISODate } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
+import { computeFeeAccrual, setupManagementFeePct } from './nav-fees';
 import { navFeePolicyStatuses, navOverrideStatuses, navRunStatuses, navUnitEventStatuses, type NavFeePolicyListQuery, type NavOverrideListQuery, type NavRestatementListQuery, type NavRunListQuery, type NavUnitEventsQuery, type NavWorkbenchQuery } from './nav.dto';
 
 type RunRow = Prisma.NavRunGetPayload<{
@@ -114,15 +115,15 @@ export class NavService {
     });
     if (!portfolio) throw new NotFoundException('Portfolio not found');
 
-    const [lastOfficial, hasApprovedFeePolicy, latestActivity, nextBizDayAfterOfficial] = await Promise.all([
+    const [lastOfficial, approvedPolicies, latestActivity, nextBizDayAfterOfficial] = await Promise.all([
       this.prisma.navRun.findFirst({
         where: { portfolioId: query.portfolioId, status: 'RELEASED' },
         orderBy: [{ valuationDate: 'desc' }, { version: 'desc' }],
         select: { id: true, ref: true, valuationDate: true, nav: true, navPerUnit: true, releasedAt: true, updatedAt: true },
       }),
-      this.prisma.navFeePolicy.findFirst({
+      this.prisma.navFeePolicy.findMany({
         where: { portfolioId: query.portfolioId, status: { in: ['APPROVED', 'SUPERSEDED'] } },
-        select: { id: true },
+        select: { id: true, effectiveFrom: true },
       }),
       this.prisma.investmentTransaction.aggregate({
         where: { portfolioId: query.portfolioId, status: 'COMPLETED' },
@@ -140,9 +141,13 @@ export class NavService {
     const earliestDate = maxIsoDate(earliestFromOfficial, earliestFromActivity);
     const latestDate = suggestedValuationDate;
 
+    // The engine accrues with the policy in force ON the valuation date (greatest effectiveFrom on or before it among APPROVED and SUPERSEDED).
+    const hasApprovedFeePolicy = approvedPolicies.length > 0;
+    const policyInForce = approvedPolicies.some((p) => toISODate(p.effectiveFrom) <= valuationDate);
     let calculateReason: string | null = null;
     if (portfolio.status !== 'ACTIVE') calculateReason = 'Only active portfolios can be valued.';
     else if (!hasApprovedFeePolicy) calculateReason = 'Approve a fee policy before calculating NAV.';
+    else if (!policyInForce) calculateReason = `No approved fee policy is in force on ${valuationDate}: approve one effective on or before that date.`;
     else if (earliestDate && valuationDate < earliestDate) calculateReason = `Valuation date must be on or after ${earliestDate}.`;
     else if (valuationDate > latestDate) calculateReason = `Valuation date cannot be after ${latestDate}.`;
 
@@ -163,7 +168,7 @@ export class NavService {
           }
         : null,
       calculate: { allowed: !calculateReason, reason: calculateReason, earliestDate, latestDate },
-      hasApprovedFeePolicy: !!hasApprovedFeePolicy,
+      hasApprovedFeePolicy,
     };
   }
 
@@ -294,6 +299,83 @@ export class NavService {
     return mapped[0]!;
   }
 
+  /**
+   * GET runs/:id: the run summary plus the bridge and the management fee accrual rebuilt from the STORED figures (never recalculated),
+   * the daily accrual rows and the run's exceptions.
+   */
+  async runDetail(id: string): Promise<NavRunDetail> {
+    const row = await this.prisma.navRun.findUnique({
+      where: { id },
+      include: {
+        portfolio: { include: { investor: { select: { id: true, legalName: true } } } },
+        accruals: { orderBy: { accrualDate: 'asc' } },
+        exceptions: { orderBy: [{ severity: 'asc' }, { createdAt: 'asc' }] },
+      },
+    });
+    if (!row) throw new NotFoundException('NAV run not found');
+    const [summary] = await this.toSummaries([row]);
+    const policy = row.feePolicyId ? await this.prisma.navFeePolicy.findUnique({ where: { id: row.feePolicyId } }) : null;
+
+    const money = (v: Prisma.Decimal.Value) => D(v).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2);
+    let bridge: NavBridge | null = null;
+    if (row.previousNav && row.previousNavDate) {
+      const foots = D(row.previousNav).add(row.marketMovement).add(row.netFlows).add(row.feesAndAccruals).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).eq(D(row.nav).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP));
+      const amounts: Record<(typeof NAV_BRIDGE_LINES)[number], string> = {
+        PREVIOUS_NAV: money(row.previousNav),
+        MARKET_MOVEMENT: money(row.marketMovement),
+        NET_FLOWS: money(row.netFlows),
+        FEES_AND_ACCRUALS: money(row.feesAndAccruals),
+        DRAFT_NAV: money(row.nav),
+      };
+      bridge = {
+        previousNav: amounts.PREVIOUS_NAV,
+        previousNavDate: toISODate(row.previousNavDate),
+        previousNavSource: row.previousNavSource === 'VALUATION_SERIES' ? 'VALUATION_SERIES' : 'OFFICIAL',
+        marketMovement: amounts.MARKET_MOVEMENT,
+        netFlows: amounts.NET_FLOWS,
+        feesAndAccruals: amounts.FEES_AND_ACCRUALS,
+        draftNav: amounts.DRAFT_NAV,
+        foots,
+        lines: NAV_BRIDGE_LINES.map((key) => ({ key, label: NAV_BRIDGE_LINE_LABELS[key], amount: amounts[key] })),
+      };
+    }
+
+    const days = row.previousNavDate ? Math.round((row.valuationDate.getTime() - row.previousNavDate.getTime()) / 86_400_000) : 0;
+    const accrual: NavAccrualView = {
+      policy: policy
+        ? { id: policy.id, version: policy.version, managementFeePct: D(policy.managementFeePct).toFixed(4), performanceFeePct: D(policy.performanceFeePct).toFixed(4), basis: 'PRIOR_NAV', dayCount: 'ACT_365' }
+        : null,
+      basisNav: row.previousNav ? money(row.previousNav) : null,
+      fromDate: row.previousNavDate ? toISODate(row.previousNavDate) : null,
+      toDate: toISODate(row.valuationDate),
+      days,
+      openingAccruedFees: money(row.openingAccruedFees),
+      periodAccrual: money(row.periodAccrual),
+      feesPaid: money(row.feesPaid),
+      feesSettled: money(row.feesSettled),
+      accruedFees: money(row.accruedFees),
+      performanceFeeAccrued: false,
+      daily: row.accruals.map((a) => ({ date: toISODate(a.accrualDate), basisNav: money(a.basisNav), ratePct: D(a.ratePct).toFixed(4), amount: money(a.amount) })),
+    };
+
+    return {
+      ...summary!,
+      bridge,
+      accrual,
+      exceptions: row.exceptions.map((e) => ({
+        id: e.id,
+        type: e.type as NavExceptionType,
+        severity: e.severity,
+        status: e.status,
+        title: e.title,
+        detail: e.detail,
+        rules: { note: NAV_EXCEPTION_RULES[e.type as NavExceptionType].note, override: NAV_EXCEPTION_RULES[e.type as NavExceptionType].override, clears: NAV_EXCEPTION_RULES[e.type as NavExceptionType].clears },
+      })),
+      calcVersion: row.calcVersion,
+      inputsHash: row.inputsHash,
+    };
+  }
+
   async calculate(ctx: RequestContext, input: CalculateNavInput): Promise<NavRunSummary> {
     const valuationDate = dateOnly(input.valuationDate);
     const portfolio = await this.prisma.portfolio.findUnique({
@@ -307,11 +389,16 @@ export class NavService {
     if (portfolio.status !== 'ACTIVE') throw new ConflictException('Only active portfolios can be valued.');
 
     const navPolicy = await this.settings.get('nav.policy');
-    const [priorReleased, feePolicy] = await Promise.all([
+    const [priorReleased, laterReleased, feePolicy] = await Promise.all([
       this.prisma.navRun.findFirst({
         where: { portfolioId: portfolio.id, status: 'RELEASED', valuationDate: { lt: valuationDate } },
         orderBy: [{ valuationDate: 'desc' }, { version: 'desc' }],
-        select: { id: true, valuationDate: true, nav: true, navPerUnit: true, ref: true },
+        select: { id: true, valuationDate: true, nav: true, navPerUnit: true, ref: true, accruedFees: true },
+      }),
+      this.prisma.navRun.findFirst({
+        where: { portfolioId: portfolio.id, status: 'RELEASED', valuationDate: { gt: valuationDate } },
+        orderBy: [{ valuationDate: 'asc' }],
+        select: { ref: true, valuationDate: true },
       }),
       this.prisma.navFeePolicy.findFirst({
         where: { portfolioId: portfolio.id, status: { in: ['APPROVED', 'SUPERSEDED'] }, effectiveFrom: { lte: valuationDate } },
@@ -319,6 +406,10 @@ export class NavService {
         select: { id: true, version: true, managementFeePct: true },
       }),
     ]);
+    // A fee period is accrued once: a date before an already released NAV would accrue the same days again.
+    if (laterReleased) {
+      throw new ConflictException(`NAV ${laterReleased.ref} was already released for ${toISODate(laterReleased.valuationDate)}; a valuation date before it cannot be calculated because its fee period is already accrued.`);
+    }
     const sameDateLast = await this.prisma.navRun.findFirst({
       where: { portfolioId: portfolio.id, valuationDate },
       orderBy: { version: 'desc' },
@@ -332,18 +423,29 @@ export class NavService {
     const securitiesValue = nonCash.reduce((acc, h) => acc.add(h.marketValue), D(0));
     const cashValue = cashHoldings.reduce((acc, h) => acc.add(h.marketValue), D(0));
     const grossAssets = securitiesValue.add(cashValue);
-    const accruedFees = D(0);
-    const nav = grossAssets.sub(accruedFees);
-    const openingUnits = D(portfolio.navUnitRegister?.unitsOutstanding ?? 0);
-    const unitsOutstanding = openingUnits;
-    const navPerUnit = unitsOutstanding.gt(0) ? nav.div(unitsOutstanding).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP) : null;
     const pricedCount = nonCash.filter((h) => D(h.currentPrice).gt(0)).length;
     const priceCoveragePct = nonCash.length ? D(pricedCount).mul(100).div(nonCash.length).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP) : D(100);
 
     const flows = await this.flowSummary(portfolio.id, priorReleased?.valuationDate ?? null, valuationDate);
     const netFlows = flows.cashIn.sub(flows.cashOut);
     const previousNav = priorReleased ? D(priorReleased.nav) : null;
-    const feesAndAccruals = D(0);
+
+    // Management fee accrual (rules: nav-fees.ts and NavAccrualView in the shared contract). The liability reduces the NAV; the
+    // fee line of the bridge is -(periodAccrual + feesPaid - feesSettled); the market movement stays the balancing component.
+    const accrual = computeFeeAccrual({
+      previousNav,
+      previousNavDate: priorReleased?.valuationDate ?? null,
+      valuationDate,
+      managementFeePct: feePolicy ? D(feePolicy.managementFeePct) : null,
+      openingAccruedFees: priorReleased ? D(priorReleased.accruedFees) : D(0),
+      feeTransactions: flows.feeRows,
+    });
+    const accruedFees = accrual.accruedFees;
+    const nav = grossAssets.sub(accruedFees);
+    const openingUnits = D(portfolio.navUnitRegister?.unitsOutstanding ?? 0);
+    const unitsOutstanding = openingUnits;
+    const navPerUnit = unitsOutstanding.gt(0) ? nav.div(unitsOutstanding).toDecimalPlaces(6, Prisma.Decimal.ROUND_HALF_UP) : null;
+    const feesAndAccruals = accrual.feesAndAccruals;
     const marketMovement = nav.sub(previousNav ?? D(0)).sub(netFlows).sub(feesAndAccruals);
     const cutoffAt = cutoffInstant(input.valuationDate, navPolicy.cutOffTime);
 
@@ -396,8 +498,45 @@ export class NavService {
       policy: navPolicy,
     };
     const inputsHash = createHash('sha256').update(navCanonicalJson(fingerprint)).digest('hex');
+    // The frozen evidence behind the figures (NavInputsSnapshot of the shared contract: the parts the engine records today).
+    const money2 = (v: Prisma.Decimal) => v.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2);
+    const snapshot: Pick<NavInputsSnapshot, 'calcVersion' | 'valuationDate' | 'currency' | 'cutoffAt' | 'capturedAt' | 'policy' | 'accrual' | 'previous' | 'flows' | 'fingerprint'> = {
+      calcVersion: NAV_CALC_VERSION,
+      valuationDate: input.valuationDate,
+      currency: portfolio.baseCurrency,
+      cutoffAt: cutoffAt.toISOString(),
+      capturedAt: new Date().toISOString(),
+      policy: navPolicy,
+      accrual: {
+        feePolicyId: feePolicy?.id ?? null,
+        policyVersion: feePolicy?.version ?? null,
+        ratePct: accrual.ratePct ? accrual.ratePct.toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP).toFixed(4) : null,
+        previousNav: previousNav ? money2(previousNav) : null,
+        previousDate: priorReleased ? toISODate(priorReleased.valuationDate) : null,
+        days: accrual.days,
+        openingAccruedFees: money2(accrual.openingAccruedFees),
+        periodAccrual: money2(accrual.periodAccrual),
+        feesPaid: money2(accrual.feesPaid),
+        feesSettled: money2(accrual.feesSettled),
+      },
+      previous: priorReleased ? { runId: priorReleased.id, nav: money2(D(priorReleased.nav)), date: toISODate(priorReleased.valuationDate), source: 'OFFICIAL' } : null,
+      flows: { cashIn: money2(flows.cashIn), cashOut: money2(flows.cashOut), fees: money2(flows.fees), transactions: flows.transactions },
+      fingerprint,
+    };
 
     const created = await this.prisma.$transaction(async (tx) => {
+      // Recalculate: the database allows one open (DRAFT or IN_REVIEW) run per fund and date (NavRun_one_open_per_date), so the open
+      // version this calculation replaces is invalidated first, in the same transaction. A released run is never touched here.
+      const replaced = await tx.navRun.findMany({ where: { portfolioId: portfolio.id, valuationDate, status: { in: ['DRAFT', 'IN_REVIEW'] } }, select: { id: true, ref: true, status: true } });
+      if (replaced.length) {
+        await tx.navRun.updateMany({
+          where: { id: { in: replaced.map((r) => r.id) } },
+          data: { status: 'INVALIDATED', invalidatedAt: new Date(), invalidatedReason: `Replaced by a recalculation (${ref})` },
+        });
+        for (const old of replaced) {
+          await this.audit.record({ ctx, entityType: 'NavRun', entityId: old.id, action: 'NAV_RUN_INVALIDATED', before: { status: old.status }, after: { status: 'INVALIDATED' }, metadata: { replacedBy: ref } }, tx);
+        }
+      }
       const run = await tx.navRun.create({
         data: {
           ref,
@@ -422,10 +561,11 @@ export class NavService {
           previousNavPerUnit: priorReleased?.navPerUnit ?? null,
           priceCoveragePct,
           positionCount: nonCash.length,
-          openingAccruedFees: D(0),
-          periodAccrual: D(0),
-          feesPaid: D(0),
-          feesSettled: D(0),
+          feePolicyId: feePolicy?.id ?? null,
+          openingAccruedFees: accrual.openingAccruedFees,
+          periodAccrual: accrual.periodAccrual,
+          feesPaid: accrual.feesPaid,
+          feesSettled: accrual.feesSettled,
           previousNav,
           previousNavDate: priorReleased?.valuationDate ?? null,
           previousNavSource: priorReleased ? 'OFFICIAL' : null,
@@ -433,18 +573,53 @@ export class NavService {
           marketMovement: marketMovement.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
           netFlows: netFlows.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
           feesAndAccruals: feesAndAccruals.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP),
-          inputs: fingerprint as unknown as Prisma.InputJsonValue,
+          inputs: snapshot as unknown as Prisma.InputJsonValue,
           inputsHash,
           preparedById: ctx.userId,
         },
       });
+      // The daily accrual rows replace any rows of this run and sum to periodAccrual exactly (nav-fees.ts).
+      await tx.navFeeAccrual.deleteMany({ where: { runId: run.id } });
+      if (accrual.daily.length && previousNav && accrual.ratePct) {
+        await tx.navFeeAccrual.createMany({
+          data: accrual.daily.map((row) => ({ runId: run.id, accrualDate: row.date, basisNav: previousNav, ratePct: accrual.ratePct!, amount: row.amount })),
+        });
+      }
+      // No approved policy in force on the valuation date: a material exception that blocks submit and release. It is cleared by approving a
+      // policy (a different user from the maker) and recalculating, never by a note (NAV_EXCEPTION_RULES).
+      if (!feePolicy) {
+        const rules = NAV_EXCEPTION_RULES.FEE_POLICY_NOT_APPROVED;
+        await tx.navException.create({
+          data: {
+            runId: run.id,
+            type: 'FEE_POLICY_NOT_APPROVED',
+            severity: rules.severity,
+            subjectId: portfolio.id,
+            title: `${portfolio.name} · fee policy not approved`,
+            detail: `No approved management fee policy is in force for ${portfolio.ref} on ${input.valuationDate}, so no management fee was accrued. ${rules.clears}`,
+            fingerprint: `FEE_POLICY_NOT_APPROVED|${portfolio.id}|${input.valuationDate}`,
+          },
+        });
+      }
       await this.audit.record(
         {
           ctx,
           entityType: 'NavRun',
           entityId: run.id,
           action: 'NAV_RUN_CALCULATED',
-          after: { ref: run.ref, portfolioId: run.portfolioId, valuationDate: input.valuationDate, version: run.version, nav: run.nav.toString() },
+          after: {
+            ref: run.ref,
+            portfolioId: run.portfolioId,
+            valuationDate: input.valuationDate,
+            version: run.version,
+            nav: run.nav.toString(),
+            feePolicyId: feePolicy?.id ?? null,
+            days: accrual.days,
+            periodAccrual: accrual.periodAccrual.toFixed(2),
+            feesPaid: accrual.feesPaid.toFixed(2),
+            feesSettled: accrual.feesSettled.toFixed(2),
+            accruedFees: accrual.accruedFees.toFixed(2),
+          },
           metadata: { note: input.note ?? null },
         },
         tx,
@@ -692,6 +867,14 @@ export class NavService {
     const policy = await this.requireFeePolicy(id);
     if (policy.status !== 'DRAFT') throw new ConflictException(`Only draft fee policies can be approved (current status: ${policy.status}).`);
     if (policy.createdById === ctx.userId) throw new ForbiddenException('Independent approval required: the approver must differ from the creator.');
+    const lastReleased = await this.prisma.navRun.findFirst({
+      where: { portfolioId: policy.portfolioId, status: 'RELEASED' },
+      orderBy: [{ valuationDate: 'desc' }, { version: 'desc' }],
+      select: { valuationDate: true },
+    });
+    if (lastReleased && policy.effectiveFrom <= lastReleased.valuationDate) {
+      throw new ConflictException(`A NAV was released for ${toISODate(lastReleased.valuationDate)} after this policy was drafted; its effective date (${toISODate(policy.effectiveFrom)}) must be after it. Reject it and draft a new policy.`);
+    }
     const updated = await this.prisma.$transaction(async (tx) => {
       const now = new Date();
       await tx.navFeePolicy.updateMany({
@@ -743,7 +926,7 @@ export class NavService {
     });
     if (!portfolio) throw new NotFoundException('Portfolio not found');
     const effectiveFrom = dateOnly(input.effectiveFrom);
-    const [lastVersion, lastReleased] = await Promise.all([
+    const [lastVersion, lastReleased, setup, navPolicy] = await Promise.all([
       this.prisma.navFeePolicy.findFirst({
         where: { portfolioId: input.portfolioId },
         orderBy: { version: 'desc' },
@@ -754,20 +937,26 @@ export class NavService {
         orderBy: [{ valuationDate: 'desc' }, { version: 'desc' }],
         select: { valuationDate: true },
       }),
+      this.prisma.portfolioSetup.findUnique({ where: { portfolioId: input.portfolioId }, select: { operations: true } }),
+      this.settings.get('nav.policy'),
     ]);
     if (lastReleased?.valuationDate && effectiveFrom <= lastReleased.valuationDate) {
       throw new ConflictException(`Effective date must be after the last released NAV date (${toISODate(lastReleased.valuationDate)}).`);
     }
+    // Where the percentage came from: the portfolio setup (operations step), the NAV policy default, else typed by the maker.
+    const pct = D(input.managementFeePct).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP);
+    const setupPct = setupManagementFeePct(setup?.operations);
+    const source: NavFeePolicyView['source'] = setupPct && pct.eq(setupPct) ? 'SETUP' : pct.eq(D(navPolicy.defaultManagementFeePct).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP)) ? 'SETTING_DEFAULT' : 'MANUAL';
     const created = await this.prisma.$transaction(async (tx) => {
       const row = await tx.navFeePolicy.create({
         data: {
           portfolioId: input.portfolioId,
           version: (lastVersion?.version ?? 0) + 1,
           status: 'DRAFT',
-          managementFeePct: D(input.managementFeePct).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP),
+          managementFeePct: pct,
           performanceFeePct: D(input.performanceFeePct ?? 0).toDecimalPlaces(4, Prisma.Decimal.ROUND_HALF_UP),
           effectiveFrom,
-          source: 'MANUAL',
+          source,
           note: input.note ?? null,
           createdById: ctx.userId,
         },
@@ -785,6 +974,7 @@ export class NavService {
             managementFeePct: row.managementFeePct.toString(),
             performanceFeePct: row.performanceFeePct.toString(),
             effectiveFrom: toISODate(row.effectiveFrom),
+            source,
           },
           metadata: { note: input.note ?? null },
         },
@@ -1093,7 +1283,8 @@ export class NavService {
         orderBy: [{ portfolioId: 'asc' }, { effectiveFrom: 'desc' }, { version: 'desc' }],
       }),
     ]);
-    const userMap = new Map(users.map((u) => [u.id, u.name]));
+    const userMap = new Map<string, string | null>(users.map((u) => [u.id, u.name]));
+    for (const id of userIds) if (id.startsWith('system:') && !userMap.has(id)) userMap.set(id, 'System');
     const inForceByPortfolio = new Map<string, string>();
     for (const row of inForceRows) {
       if (!inForceByPortfolio.has(row.portfolioId)) inForceByPortfolio.set(row.portfolioId, row.id);
@@ -1250,7 +1441,20 @@ export class NavService {
     return this.prisma.navException.count({ where: { runId, status: 'OPEN', severity: 'MATERIAL' } });
   }
 
-  private async flowSummary(portfolioId: string, fromDate: Date | null, toDate: Date): Promise<{ count: number; cashIn: Prisma.Decimal; cashOut: Prisma.Decimal; fees: Prisma.Decimal; lastUpdatedAt: string | null }> {
+  /** COMPLETED CASH_IN, CASH_OUT and FEE transactions with trade date in (fromDate, toDate] (no lower bound on the first official NAV). */
+  private async flowSummary(
+    portfolioId: string,
+    fromDate: Date | null,
+    toDate: Date,
+  ): Promise<{
+    count: number;
+    cashIn: Prisma.Decimal;
+    cashOut: Prisma.Decimal;
+    fees: Prisma.Decimal;
+    lastUpdatedAt: string | null;
+    feeRows: Array<{ amount: Prisma.Decimal; notes: string | null }>;
+    transactions: NavInputsSnapshot['flows']['transactions'];
+  }> {
     const txs = await this.prisma.investmentTransaction.findMany({
       where: {
         portfolioId,
@@ -1258,19 +1462,32 @@ export class NavService {
         type: { in: ['CASH_IN', 'CASH_OUT', 'FEE'] },
         tradeDate: { ...(fromDate ? { gt: fromDate } : {}), lte: toDate },
       },
-      select: { type: true, amount: true, updatedAt: true },
+      select: { id: true, ref: true, type: true, amount: true, notes: true, tradeDate: true, updatedAt: true },
+      orderBy: [{ tradeDate: 'asc' }, { ref: 'asc' }],
     });
     let cashIn = D(0);
     let cashOut = D(0);
     let fees = D(0);
     let lastUpdatedAt: Date | null = null;
+    const feeRows: Array<{ amount: Prisma.Decimal; notes: string | null }> = [];
     for (const tx of txs) {
       if (tx.type === 'CASH_IN') cashIn = cashIn.add(tx.amount);
       if (tx.type === 'CASH_OUT') cashOut = cashOut.add(tx.amount);
-      if (tx.type === 'FEE') fees = fees.add(tx.amount);
+      if (tx.type === 'FEE') {
+        fees = fees.add(tx.amount);
+        feeRows.push({ amount: D(tx.amount), notes: tx.notes });
+      }
       if (!lastUpdatedAt || tx.updatedAt > lastUpdatedAt) lastUpdatedAt = tx.updatedAt;
     }
-    return { count: txs.length, cashIn, cashOut, fees, lastUpdatedAt: lastUpdatedAt?.toISOString() ?? null };
+    return {
+      count: txs.length,
+      cashIn,
+      cashOut,
+      fees,
+      lastUpdatedAt: lastUpdatedAt?.toISOString() ?? null,
+      feeRows,
+      transactions: txs.map((t) => ({ id: t.id, ref: t.ref, type: t.type, tradeDate: toISODate(t.tradeDate), amount: D(t.amount).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP).toFixed(2) })),
+    };
   }
 }
 

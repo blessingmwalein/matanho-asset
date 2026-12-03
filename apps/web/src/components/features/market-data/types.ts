@@ -26,7 +26,19 @@ export interface MarketSecurityRow {
 
 export interface MarketSecuritiesResponse {
   data: MarketSecurityRow[];
-  summary: { securities: number; withHistory: number; withoutHistory: number; latestBar: string | null };
+  summary: {
+    securities: number;
+    withHistory: number;
+    withoutHistory: number;
+    latestBar: string | null;
+    /** newest master price date over the active securities */
+    newestPrice: string | null;
+    /** weekdays between that date and today (Harare) */
+    priceAgeBusinessDays: number | null;
+    /** the NAV policy limit (`nav.policy.maxPriceAgeBusinessDays`) */
+    maxPriceAgeBusinessDays: number;
+    priceStale: boolean;
+  };
 }
 
 /** POST /market-data/revalue */
@@ -45,53 +57,162 @@ export interface RevalueResult {
   changes: Array<{ portfolioRef: string; ticker: string; quantity: string; oldPrice: string; newPrice: string; priceDate: string; oldValue: string; newValue: string; delta: string }>;
 }
 
-/** POST /market-data/sources/africanfinancials/sync */
-export interface AfricanFinancialsSyncResult {
-  dryRun: boolean;
-  rowsRead: number;
-  asOf: string | null;
-  securitiesCreated: number;
-  securitiesUpdated: number;
-  pricesInserted: number;
-  pricesUpdated: number;
-  rejected: Array<{ source: string; reason: string }>;
+export type SourceChipStatus = 'HEALTHY' | 'PARTIAL' | 'UNAVAILABLE' | 'BLOCKED' | 'FAILED' | 'PAUSED' | 'NEVER_RUN';
+export type ExchangeCode = 'ZSE' | 'VFEX';
+
+export interface SourcePageReport {
+  page: string;
+  url: string;
+  host: string;
+  status: number | null;
+  outcome: 'OK' | 'UNAVAILABLE' | 'BLOCKED' | 'FAILED' | 'SKIPPED';
+  rows: number;
+  ms: number;
+  message: string | null;
 }
 
-/** GET /market-data/sources/africanfinancials/job */
-export interface AfricanFinancialsJobResponse {
-  jobId: string;
+export interface SourceConflict {
+  ticker: string;
+  name: string;
+  existingCurrency: string;
+  sourceCurrency: string;
+  sourcePrice: string;
+  source: string;
+}
+
+export interface SourceDiscrepancy {
+  ticker: string;
+  date: string;
+  kept: { source: string; price: string };
+  other: { source: string; price: string };
+  diffPct: number;
+  note: string;
+}
+
+/** GET /market-data/sources/status */
+export interface SourcesStatus {
+  now: string;
+  timezone: string;
+  running: boolean;
+  runningSince: string | null;
   schedule: {
     enabled: boolean;
+    paused: boolean;
+    pausedAt: string | null;
+    pausedBy: string | null;
     hourUtc: number;
     minuteUtc: number;
+    weekdaysOnly: boolean;
+    /** the run time in Harare, HH:MM */
+    harareTime: string;
     nextRunAt: string | null;
-    dueNow: boolean;
+    isDefault: boolean;
+    lastScheduledStartedAt: string | null;
   };
-  status: {
-    running: boolean;
-    currentRunStartedAt: string | null;
-    lastRunStartedAt: string | null;
-    lastRunCompletedAt: string | null;
-    lastRunStatus: 'SUCCEEDED' | 'FAILED' | null;
-    lastResult: AfricanFinancialsSyncResult | null;
-    lastError: string | null;
-  };
-  runs: Array<{
-    id: string;
-    createdAt: string;
-    action: 'AFRICAN_FINANCIALS_SYNC_COMPLETED' | 'AFRICAN_FINANCIALS_SYNC_FAILED';
-    trigger: 'MANUAL' | 'SCHEDULED';
-    startedAt: string | null;
-    completedAt: string | null;
-    durationMs: number | null;
-    rowsRead: number | null;
-    pricesUpserted: number | null;
-    asOf: string | null;
-    message: string | null;
+  settings: { enabled: string[]; discrepancyPct: number; missedSyncLimit: number; requestDelayMs: number };
+  sources: Array<{
+    key: string;
+    label: string;
+    homepage: string;
+    exchanges: ExchangeCode[];
+    precedence: number;
+    enabled: boolean;
+    status: SourceChipStatus;
+    lastRun: {
+      id: string;
+      trigger: string;
+      startedAt: string;
+      finishedAt: string | null;
+      durationMs: number | null;
+      rowsRead: number;
+      rowsWritten: number;
+      securitiesCreated: number;
+      securitiesDeactivated: number;
+      message: string | null;
+      outcome: string | null;
+      perExchange: Record<string, { read: number; written: number; created: number }>;
+      pages: SourcePageReport[];
+    } | null;
+    lastSuccess: { startedAt: string; rowsRead: number; rowsWritten: number } | null;
+    nextScheduledRun: string | null;
+    runBlockedUntil: string | null;
+    runBlockedReason: string | null;
+    capabilities: { history: boolean };
+    terms: string;
   }>;
+  exchanges: Array<{ exchange: string; active: number; priced7: number; latest: string | null; feed: 'OK' | 'BLOCKED' | 'UNAVAILABLE' | 'NONE'; message: string | null; sources: string[] }>;
+  discrepancies: SourceDiscrepancy[];
+  conflicts: SourceConflict[];
+  index: { name: string; date: string | null; value: string | null; change: string | null; ytdChange: string | null; ytdPct: string | null; marketCap: { currency: string; text: string; value: number } | null } | null;
+  history: { supported: boolean; message: string };
 }
 
-export const MARKET_KEYS = { securities: ['market-data', 'securities'] as const };
+/** GET /market-data/sources/runs */
+export interface SourceRunRow {
+  id: string;
+  runGroup: string | null;
+  sourceKey: string;
+  label: string;
+  trigger: string;
+  status: 'SUCCESS' | 'PARTIAL' | 'FAILED';
+  outcome: string | null;
+  startedAt: string;
+  finishedAt: string | null;
+  durationMs: number | null;
+  rowsRead: number;
+  rowsWritten: number;
+  securitiesCreated: number;
+  securitiesDeactivated: number;
+  message: string | null;
+  triggeredBy: string | null;
+  perExchange: Record<string, { read: number; written: number; created: number }>;
+  discrepancyCount: number;
+  conflictCount: number;
+  warnings: string[];
+}
+
+/** POST /market-data/sources/run and /market-data/sources/:key/run */
+export interface SourcesRunResult {
+  runGroup: string | null;
+  trigger: string;
+  status: 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'SKIPPED';
+  durationMs: number;
+  error: string | null;
+  sources: Array<{ key: string; label: string; status: string; outcome: string; message: string | null; rowsRead: number; rowsWritten: number; securitiesCreated: number; securitiesDeactivated: number; durationMs: number }>;
+  discrepancies: SourceDiscrepancy[];
+  conflicts: SourceConflict[];
+  warnings: string[];
+  deactivated: Array<{ ticker: string; missedSyncs: number }>;
+}
+
+/** POST /market-data/prices/paste (`dryRun: true` is the preview and writes nothing) */
+export interface PasteResult {
+  dryRun: boolean;
+  exchange: ExchangeCode;
+  limits: { maxRows: number; maxKb: number };
+  columns: string[];
+  headerFound: boolean;
+  rowsRead: number;
+  recognised: number;
+  newSecurities: number;
+  existingSecurities: number;
+  pricesToInsert: number;
+  pricesToUpdate: number;
+  unchanged: number;
+  conflicts: SourceConflict[];
+  rejected: Array<{ line: number; reason: string; raw: string }>;
+  rejectedCount: number;
+  warnings: string[];
+  rows: Array<{ line: number | null; ticker: string; name: string; currency: string; price: string; volume: string; quoteDate: string; status: 'NEW' | 'UPDATE' | 'UNCHANGED' | 'CONFLICT' | 'KEPT_HIGHER'; existingCurrency: string | null; existingPrice: string | null }>;
+  runId: string | null;
+  written: { securitiesCreated: number; pricesInserted: number; pricesUpdated: number };
+}
+
+export const MARKET_KEYS = {
+  securities: ['market-data', 'securities'] as const,
+  sourcesStatus: ['market-data', 'sources', 'status'] as const,
+  sourceRuns: ['market-data', 'sources', 'runs'] as const,
+};
 
 /** The same days-old rule the API uses for its "stale price" early-warning signal. */
 export const STALE_DAYS = 5;

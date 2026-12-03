@@ -101,7 +101,7 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
             ) : app.status === 'REJECTED' ? (
               <span>Rejected{app.decisionReason ? `: ${app.decisionReason}` : ''}. Reopen to continue the review.</span>
             ) : app.status === 'INFORMATION_REQUESTED' ? (
-              <span>Waiting for the applicant to respond. The application returns to the queue when they resubmit.</span>
+              <span>Waiting for the applicant to respond; the application returns to the queue when they resubmit. If the file is already complete an approver can still approve now: the open information request is withdrawn and recorded in the audit trail.</span>
             ) : app.status === 'DRAFT' ? (
               <span>The applicant has not submitted this application yet.</span>
             ) : null}

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Dialog as D } from 'radix-ui';
 import { toast } from 'sonner';
-import { CircleAlert, X } from 'lucide-react';
+import { Check, CircleAlert, X } from 'lucide-react';
 import {
   ASSET_CLASS_LABELS,
   ORDER_TIFS,
@@ -152,6 +152,9 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
   const [draft, setDraft] = React.useState<OrderRow | null>(order);
   const [range, setRange] = React.useState<TicketRange>('3M');
   const [checked, setChecked] = React.useState<{ key: string; result: PreTradeAssessment } | null>(null);
+  // submit flow (as in the V1 reference): final-review dialog, then an order-submitted confirmation
+  const [confirmOpen, setConfirmOpen] = React.useState(false);
+  const [submitted, setSubmitted] = React.useState<OrderRow | null>(null);
   const priceTouched = React.useRef(!!order?.limitPrice);
 
   const set = <K extends keyof Values>(k: K, val: Values[K]) => {
@@ -224,7 +227,7 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
           ? { tone: 'amber', text: 'Checked · needs approval' }
           : checked.result.outcome === 'WARN'
             ? { tone: 'amber', text: 'Checked · warnings' }
-            : { tone: 'green', text: 'Checked' };
+            : { tone: 'green', text: 'Ready for approval' };
 
   const missing = (): Errors => {
     const e: Errors = {};
@@ -299,12 +302,12 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
       submitKey.reset();
       void qc.invalidateQueries({ queryKey: ORDER_KEYS.root });
       if (mode === 'submit') {
-        toast.success(o.status === 'APPROVED' ? `${o.ref} approved automatically` : `${o.ref} submitted for approval`, {
-          description: o.status === 'APPROVED' ? (o.decisionNote ?? 'Within limits.') : 'An independent approver can now approve or reject it.',
-        });
-      } else {
-        toast.success(`Draft ${o.ref} saved`, { description: 'Run the pre-trade check and submit it when it is ready.' });
+        // the Order submitted dialog replaces the toast; its Done button closes the ticket and reports the order
+        setConfirmOpen(false);
+        setSubmitted(o);
+        return;
       }
+      toast.success(`Draft ${o.ref} saved`, { description: 'Run the pre-trade check and submit it when it is ready.' });
       onClose();
       onSaved?.(o);
     },
@@ -326,6 +329,17 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
     if (p) save.mutate({ mode, ...p });
   };
 
+  /** Submit for approval opens the final review; nothing is sent until Confirm & submit. */
+  const openConfirm = () => {
+    setServerError(null);
+    if (build(true)) setConfirmOpen(true);
+  };
+  const finishSubmitted = () => {
+    const o = submitted;
+    setSubmitted(null);
+    onClose();
+    if (o) onSaved?.(o);
+  };
   const busy = save.isPending || run.isPending;
   const canSubmit = fresh && !!checked && !checked.result.blocked && !busy;
   const isBuy = v.side === 'BUY';
@@ -470,9 +484,13 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
                 <div className="os-eyebrow">Execution</div>
                 <h3 className="mt-[7px] text-[16px] font-extrabold leading-tight">Trade instruction</h3>
               </div>
-              <StatusChip tone="grey" className="h-[28px] rounded-full bg-[#eef1f6] px-3">
-                Draft
-              </StatusChip>
+              {fresh && checked && !checked.result.blocked ? (
+                <span className="inline-flex h-[28px] items-center rounded-full border border-[#96d3c4] bg-[#f0faf7] px-3 text-[12.5px] font-bold text-[#087a61]">Pre-trade checked</span>
+              ) : (
+                <StatusChip tone="grey" className="h-[28px] rounded-full bg-[#eef1f6] px-3">
+                  Draft
+                </StatusChip>
+              )}
             </div>
 
             <div className="space-y-[11px] p-[17px]">
@@ -664,7 +682,7 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] text-[#5a677c]">
             <span>Order status</span>
             <span className={cn('inline-flex h-[30px] items-center rounded-full border px-3 text-[12.5px] font-bold', CHIP_CLS[status.tone])}>{status.text}</span>
-            <span>Any change to the instruction requires a fresh check.</span>
+            <span>{fresh && checked && !checked.result.blocked ? 'Current instruction has not changed since validation.' : 'Any change to the instruction requires a fresh check.'}</span>
           </div>
           <div className="flex w-full flex-wrap gap-[11px] xl:w-auto">
             <Button variant="osSecondary" disabled={busy} loading={save.isPending && save.variables?.mode === 'draft'} onClick={() => doSave('draft')} className="h-[54px] min-w-[150px] flex-1 rounded-[12px] text-[14.5px] font-extrabold xl:w-[292px] xl:flex-none">
@@ -678,7 +696,7 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
               disabled={!canSubmit}
               loading={save.isPending && save.variables?.mode === 'submit'}
               title={canSubmit ? undefined : !checked ? 'Run the pre-trade check first' : !fresh ? 'The instruction changed: run the pre-trade check again' : checked.result.blocked ? 'A pre-trade control blocks this order' : undefined}
-              onClick={() => doSave('submit')}
+              onClick={openConfirm}
               className={cn('h-[54px] min-w-[150px] flex-1 rounded-[12px] text-[14.5px] font-extrabold xl:w-[292px] xl:flex-none', !canSubmit && 'border-[#e1e7f0] bg-none bg-[#eef1f7] text-[#aab4c4] shadow-none disabled:opacity-100')}
             >
               Submit for approval
@@ -686,6 +704,135 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
           </div>
         </div>
       </footer>
+
+      {/* ── final review (Submit for approval) ── */}
+      {checked && (
+        <D.Root open={confirmOpen} onOpenChange={(o) => { if (!save.isPending) setConfirmOpen(o); }}>
+          <D.Portal>
+            <D.Overlay className="fixed inset-0 z-[60] bg-[#0b1420]/45 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
+            <D.Content
+              aria-describedby="confirm-order-sub"
+              className="fixed left-1/2 top-1/2 z-[60] max-h-[calc(100dvh-24px)] w-[min(775px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[18px] border border-[#dde4ed] bg-white shadow-[var(--shadow-pop)] outline-none data-[state=open]:animate-rise"
+            >
+              <div className="flex items-start justify-between gap-4 border-b border-[#e8edf4] px-6 py-5">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-extrabold uppercase tracking-[0.14em] text-[#5a677c]">Final review</div>
+                  <D.Title className="mt-1 text-[26px] font-extrabold leading-tight tracking-[-0.01em]">Confirm {isBuy ? 'buy' : 'sell'} order</D.Title>
+                  <D.Description id="confirm-order-sub" className="mt-1 text-[13.5px] text-[#5a677c]">
+                    {ticker} · {secName} · {checked.result.dealingAccount.portfolioName}
+                  </D.Description>
+                </div>
+                <D.Close aria-label="Close" className="grid size-[42px] shrink-0 place-items-center rounded-[12px] bg-[#f1f4f9] text-[#111827] outline-none hover:bg-[#e8edf4] focus-visible:ring-2 focus-visible:ring-primary/40">
+                  <X className="size-[18px]" />
+                </D.Close>
+              </div>
+              <div className="grid gap-4 p-6">
+                <div className="grid overflow-hidden rounded-[12px] border border-[#e1e7f0] sm:grid-cols-2 sm:divide-x sm:divide-[#e1e7f0]">
+                  <div className="px-4 py-3.5">
+                    <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">{isBuy ? 'Buy' : 'Sell'}</div>
+                    <div className="num mt-1.5 text-[22px] font-extrabold leading-tight">
+                      {formatQuantity(qty)} {ticker}
+                    </div>
+                    <div className="mt-1 text-[12.5px] text-[#6d7a8f]">
+                      @ {currency} {formatPrice(price)} · {ORDER_TYPE_LABELS[v.orderType]}
+                    </div>
+                  </div>
+                  <div className="border-t border-[#e1e7f0] px-4 py-3.5 sm:border-t-0">
+                    <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Consideration</div>
+                    <div className="num mt-1.5 text-[22px] font-extrabold leading-tight">{fm(checked.result.consideration.amount)}</div>
+                    <div className="mt-1 text-[12.5px] text-[#6d7a8f]">Estimated costs {fm(checked.result.fee.amount)}</div>
+                  </div>
+                </div>
+                <div className="grid items-center gap-3 sm:grid-cols-[1fr_auto_1fr]">
+                  <div className="rounded-[12px] border border-[#e1e7f0] px-4 py-3">
+                    <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Cash before</div>
+                    <div className="num mt-1.5 text-[20px] font-extrabold leading-tight">{fm(checked.result.cash.available)}</div>
+                  </div>
+                  <span aria-hidden className="hidden text-[18px] text-[#6d7a8f] sm:block">→</span>
+                  <div className="rounded-[12px] border border-[#e1e7f0] px-4 py-3">
+                    <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Cash after</div>
+                    <div className={cn('num mt-1.5 text-[20px] font-extrabold leading-tight', Number(checked.result.cash.after) < 0 && 'text-[#b32b43]')}>{fm(checked.result.cash.after)}</div>
+                  </div>
+                </div>
+                <dl className="divide-y divide-[#e8edf4] border-y border-[#e8edf4] text-[13.5px]">
+                  {[
+                    ['Broker', broker || '—'],
+                    ['Route', route || '—'],
+                    ['Settlement', cycle || '—'],
+                    ['Dealing account', checked.result.dealingAccount.label],
+                  ].map(([k, val]) => (
+                    <div key={k} className="grid grid-cols-[170px_1fr] gap-3 py-[11px]">
+                      <dt className="text-[#5a677c]">{k}</dt>
+                      <dd className="font-semibold [overflow-wrap:anywhere]">{val}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="rounded-[12px] border border-[#e1e7f0] bg-[#fafbfd] px-4 py-3.5">
+                  <div className="text-[13.5px] font-extrabold">Approval routing</div>
+                  <p className="mt-1 text-[12.5px] leading-snug text-[#5a677c]">
+                    {checked.result.requiresApproval
+                      ? 'Submitting freezes this instruction version and sends it to an independent approver. It does not transmit to a broker until the configured approval and routing gates are satisfied.'
+                      : 'Submitting freezes this instruction version and sends it for approval under the order approval policy. It does not transmit to a broker until the configured approval and routing gates are satisfied.'}
+                  </p>
+                </div>
+                {serverError && (
+                  <div role="alert" className="flex items-start gap-2 rounded-[10px] border border-[#e6c3c9] bg-[#fff6f7] px-3 py-2.5 text-[12.5px] leading-snug text-[#b32b43]">
+                    <CircleAlert className="mt-px size-4 shrink-0" />
+                    <span>{serverError}</span>
+                  </div>
+                )}
+                <div className="grid gap-3 sm:grid-cols-[1fr_1.5fr]">
+                  <D.Close asChild>
+                    <Button variant="osSecondary" disabled={save.isPending} className="h-[52px] rounded-[12px] text-[14.5px] font-bold">
+                      Back to order
+                    </Button>
+                  </D.Close>
+                  <Button variant="osPrimary" loading={save.isPending} disabled={save.isPending} onClick={() => doSave('submit')} className="h-[52px] rounded-[12px] text-[14.5px] font-extrabold">
+                    Confirm &amp; submit
+                  </Button>
+                </div>
+              </div>
+            </D.Content>
+          </D.Portal>
+        </D.Root>
+      )}
+
+      {/* ── order submitted ── */}
+      <D.Root open={!!submitted} onOpenChange={(o) => { if (!o) finishSubmitted(); }}>
+        <D.Portal>
+          <D.Overlay className="fixed inset-0 z-[60] bg-[#0b1420]/45 backdrop-blur-[2px] data-[state=open]:animate-fade-in" />
+          <D.Content
+            aria-describedby="order-submitted-sub"
+            className="fixed left-1/2 top-1/2 z-[60] max-h-[calc(100dvh-24px)] w-[min(775px,calc(100vw-24px))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-[22px] border border-[#dde4ed] bg-white px-6 py-8 text-center shadow-[var(--shadow-pop)] outline-none data-[state=open]:animate-rise"
+          >
+            <div className="mx-auto grid size-[68px] place-items-center rounded-full bg-[linear-gradient(135deg,#245cff,#13a3b5)] text-white shadow-[0_10px_24px_-10px_rgba(36,92,255,0.7)]">
+              <Check className="size-[34px]" strokeWidth={3} aria-hidden />
+            </div>
+            <D.Title className="mt-6 text-[11.5px] font-extrabold uppercase tracking-[0.14em] text-[#5a677c]">Order submitted</D.Title>
+            <div className="num mt-1.5 text-[34px] font-extrabold leading-tight tracking-[-0.01em]">{submitted?.ref}</div>
+            <D.Description id="order-submitted-sub" className="mt-1 text-[14px] text-[#5a677c]">
+              {submitted ? `${submitted.side === 'BUY' ? 'Buy' : 'Sell'} ${formatQuantity(submitted.quantity)} ${ticker ?? ''} @ ${currency} ${formatPrice(price)}` : ''}
+            </D.Description>
+            <div className="mt-6 grid gap-3 text-center sm:grid-cols-3">
+              <div className="rounded-[12px] border border-[#e1e7f0] px-3 py-3">
+                <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Status</div>
+                <div className="mt-1.5 text-[15px] font-extrabold">{submitted?.status === 'APPROVED' ? 'Approved automatically' : 'Awaiting approval'}</div>
+              </div>
+              <div className="rounded-[12px] border border-[#e1e7f0] px-3 py-3">
+                <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Portfolio</div>
+                <div className="mt-1.5 text-[15px] font-extrabold">{checked?.result.dealingAccount.portfolioName ?? '—'}</div>
+              </div>
+              <div className="rounded-[12px] border border-[#e1e7f0] px-3 py-3">
+                <div className="text-[11.5px] font-medium uppercase tracking-[0.04em] text-[#5a677c]">Estimated cash after</div>
+                <div className="num mt-1.5 text-[15px] font-extrabold">{checked ? fm(checked.result.cash.after) : '—'}</div>
+              </div>
+            </div>
+            <Button variant="osPrimary" onClick={finishSubmitted} className="mx-auto mt-6 h-[52px] w-full max-w-[292px] rounded-[12px] text-[14.5px] font-extrabold">
+              Done
+            </Button>
+          </D.Content>
+        </D.Portal>
+      </D.Root>
     </>
   );
 }

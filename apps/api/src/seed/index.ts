@@ -28,6 +28,7 @@ import { seedOperations } from './operations';
 import { seedCases } from './cases';
 import { seedCash } from './cash';
 import { seedResearch } from './research';
+import { seedNav } from './nav';
 import { seedDemoStaff } from './demo-staff';
 import type { SeedContext } from './seed-context';
 
@@ -49,6 +50,7 @@ const MODULE_SEEDS: Record<string, (ctx: SeedContext) => Promise<void>> = {
   cases: seedCases,
   cash: seedCash,
   research: seedResearch,
+  nav: seedNav,
   'demo-staff': seedDemoStaff,
 };
 

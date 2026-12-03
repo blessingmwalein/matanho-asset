@@ -72,7 +72,7 @@ export class NavController {
   @Get('runs/:id')
   @Perms(P.NAV_READ)
   run(@Param('id') id: string) {
-    return this.nav.run(id);
+    return this.nav.runDetail(id);
   }
 
   @Get('summary')

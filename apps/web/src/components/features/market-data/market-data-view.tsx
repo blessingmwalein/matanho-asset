@@ -2,75 +2,34 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { toast } from 'sonner';
-import { Download, FileUp, RefreshCw } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
+import { Download, FileUp, RefreshCw, TriangleAlert } from 'lucide-react';
 import { ASSET_CLASS_LABELS, P, formatDate, formatDateTime, formatPrice } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
 import { OsButton, OsCard, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip } from '@/components/os/os-ui';
-import { Input, Label } from '@/components/ui/input';
 import { ImportPricesDialog } from './import-dialog';
 import { RevalueDialog } from './revalue-dialog';
-import { CSV_TEMPLATE, MARKET_KEYS, STALE_DAYS, daysOld, downloadText, type AfricanFinancialsJobResponse, type AfricanFinancialsSyncResult, type MarketSecuritiesResponse } from './types';
+import { SourceStatusChip, useRunSources, useSourcesStatus } from './sources';
+import { CSV_TEMPLATE, MARKET_KEYS, STALE_DAYS, daysOld, downloadText, type MarketSecuritiesResponse } from './types';
 
 const signedPct = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n).toFixed(2)}%`;
 
 export function MarketDataView() {
   const can = useCan();
   const canImport = can(P.MARKET_IMPORT);
-  const qc = useQueryClient();
   const q = useQuery({ queryKey: MARKET_KEYS.securities, queryFn: () => api<MarketSecuritiesResponse>('/market-data/securities'), staleTime: 30_000 });
-  const afJob = useQuery({
-    queryKey: ['market-data', 'af-sync-job'],
-    queryFn: () => api<AfricanFinancialsJobResponse>('/market-data/sources/africanfinancials/job'),
-    enabled: canImport,
-    staleTime: 15_000,
-    refetchInterval: canImport ? 15_000 : false,
-  });
+  const sources = useSourcesStatus(canImport);
+  const run = useRunSources();
   const [dialog, setDialog] = React.useState<'import' | 'revalue' | null>(null);
-  const [scheduleDraft, setScheduleDraft] = React.useState({ enabled: false, hourUtc: 16, minuteUtc: 0 });
-  React.useEffect(() => {
-    if (!afJob.data) return;
-    setScheduleDraft({
-      enabled: afJob.data.schedule.enabled,
-      hourUtc: afJob.data.schedule.hourUtc,
-      minuteUtc: afJob.data.schedule.minuteUtc,
-    });
-  }, [afJob.data]);
-
-  const runSync = useMutation({
-    mutationFn: () => api<AfricanFinancialsSyncResult>('/market-data/sources/africanfinancials/job/run-now', { method: 'POST', body: {} }),
-    onSuccess: async (r) => {
-      await Promise.all([qc.invalidateQueries({ queryKey: MARKET_KEYS.securities }), qc.invalidateQueries({ queryKey: ['market-data', 'af-sync-job'] })]);
-      toast.success(`Source sync finished: ${r.rowsRead} rows`, {
-        description:
-          r.rejected.length > 0
-            ? `${r.rejected.length} source warning${r.rejected.length === 1 ? '' : 's'}: ${r.rejected.map((x) => `${x.source} (${x.reason})`).join('; ')}`
-            : `${r.securitiesCreated} created · ${r.securitiesUpdated} updated · ${r.pricesInserted + r.pricesUpdated} closes upserted`,
-      });
-    },
-    onError: (e) => toast.error('AfricanFinancials sync failed', { description: e instanceof Error ? e.message : 'Please try again.' }),
-  });
-  const saveSchedule = useMutation({
-    mutationFn: () =>
-      api('/market-data/sources/africanfinancials/job', {
-        method: 'PATCH',
-        body: { enabled: scheduleDraft.enabled, hourUtc: scheduleDraft.hourUtc, minuteUtc: scheduleDraft.minuteUtc },
-      }),
-    onSuccess: async () => {
-      await qc.invalidateQueries({ queryKey: ['market-data', 'af-sync-job'] });
-      toast.success('Source sync schedule updated');
-    },
-    onError: (e) => toast.error('Could not update schedule', { description: e instanceof Error ? e.message : 'Please try again.' }),
-  });
+  const busy = run.isPending || !!sources.data?.running;
 
   const rows = q.data?.data ?? [];
   const s = q.data?.summary;
   const stale = rows.filter((r) => daysOld(r.priceDate) > STALE_DAYS).length;
-  const sources = Array.from(new Set(rows.map((r) => r.barSource).filter((x): x is string => !!x))).sort();
+  const bars = Array.from(new Set(rows.map((r) => r.barSource).filter((x): x is string => !!x))).sort();
 
   return (
     <>
@@ -94,13 +53,23 @@ export function MarketDataView() {
               </OsButton>
             )}
             {canImport && (
-              <OsButton onClick={() => runSync.mutate()} disabled={runSync.isPending || afJob.data?.status.running}>
-                <RefreshCw className={cn((runSync.isPending || afJob.data?.status.running) && 'animate-spin')} /> Run source sync now
+              <OsButton onClick={() => run.mutate(null)} disabled={busy} loading={run.isPending}>
+                <RefreshCw className={cn(sources.data?.running && 'animate-spin')} /> Run all sources now
               </OsButton>
             )}
           </>
         }
       />
+
+      {s?.priceStale && (
+        <div role="alert" data-testid="stale-banner" className="mb-4 flex items-start gap-2.5 rounded-[12px] border border-[#ecd49a] bg-[#fff8e6] px-4 py-3 text-[13px] leading-relaxed text-[#6f4a0a]">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+          <div>
+            <span className="font-bold">Prices are out of date.</span> The newest price is from {s.newestPrice ? formatDate(s.newestPrice) : 'an unknown date'}, {s.priceAgeBusinessDays} business day{s.priceAgeBusinessDays === 1 ? '' : 's'} ago; the valuation policy allows {s.maxPriceAgeBusinessDays}. Valuations, risk and NAV use these prices.{' '}
+            {canImport ? 'Run the sources now, or import a price file.' : 'Ask someone with market data permission to refresh them.'}
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <OsKpiCard label="Securities" value={s ? s.securities : '—'} sub="Active, excluding cash" loading={q.isLoading} />
@@ -112,126 +81,31 @@ export function MarketDataView() {
       {canImport && (
         <OsCard className="mt-4">
           <OsCardHeader
-            eyebrow="AfricanFinancials source sync"
-            title="Schedule, run state and history"
-            description="This job pulls ZSE and VFEX closes from AfricanFinancials and upserts market data."
+            eyebrow="Price sources"
+            title="Where the prices come from"
+            description={
+              sources.data
+                ? `${sources.data.schedule.paused ? 'Automatic collection is paused by an administrator.' : `Collected automatically ${sources.data.schedule.weekdaysOnly ? 'on weekdays' : 'every day'} at ${sources.data.schedule.harareTime} CAT.`} Run each source, change the schedule and see the history in Settings.`
+                : 'Loading the state of each source...'
+            }
+            actions={
+              <OsButton asChild>
+                <Link href="/internal/admin/settings">Manage sources</Link>
+              </OsButton>
+            }
           />
-          <div className="mt-4 grid gap-4 lg:grid-cols-[1.2fr_1fr]">
-            <div className="rounded-[14px] border border-[#e7ebf3] bg-[#fbfcfe] p-4">
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusChip tone={afJob.data?.status.running ? 'blue' : afJob.data?.status.lastRunStatus === 'FAILED' ? 'red' : 'green'}>
-                  {afJob.data?.status.running ? 'Running now' : afJob.data?.status.lastRunStatus === 'FAILED' ? 'Last run failed' : 'Ready'}
-                </StatusChip>
-                {afJob.data?.schedule.enabled ? <StatusChip tone="green">Schedule enabled</StatusChip> : <StatusChip tone="grey">Schedule paused</StatusChip>}
-              </div>
-              <div className="mt-3 space-y-1 text-[12.5px] text-[#44516b]">
-                <p>
-                  Next run:{' '}
-                  <span className="num font-semibold">
-                    {afJob.data?.schedule.nextRunAt ? formatDateTime(afJob.data.schedule.nextRunAt) : '—'}
-                  </span>
-                </p>
-                <p>
-                  Last started:{' '}
-                  <span className="num font-semibold">
-                    {afJob.data?.status.lastRunStartedAt ? formatDateTime(afJob.data.status.lastRunStartedAt) : '—'}
-                  </span>
-                </p>
-                <p>
-                  Last completed:{' '}
-                  <span className="num font-semibold">
-                    {afJob.data?.status.lastRunCompletedAt ? formatDateTime(afJob.data.status.lastRunCompletedAt) : '—'}
-                  </span>
-                </p>
-              </div>
-              {afJob.data?.status.lastError && <p className="mt-2 text-[12px] text-danger">{afJob.data.status.lastError}</p>}
-              <div className="mt-4 flex flex-wrap gap-2">
-                <OsButton onClick={() => runSync.mutate()} disabled={runSync.isPending || afJob.data?.status.running}>
-                  <RefreshCw className={cn((runSync.isPending || afJob.data?.status.running) && 'animate-spin')} /> Re-run now
-                </OsButton>
-                <OsButton onClick={() => void afJob.refetch()} disabled={afJob.isFetching}>
-                  Refresh status
-                </OsButton>
-              </div>
-            </div>
-
-            <div className="rounded-[14px] border border-[#e7ebf3] bg-[#fbfcfe] p-4">
-              <div className="mb-3 text-[12px] font-bold uppercase tracking-[0.08em] text-[#54627b]">Daily schedule (UTC)</div>
-              <label className="mb-3 flex items-center gap-2 text-[13px]">
-                <input
-                  type="checkbox"
-                  checked={scheduleDraft.enabled}
-                  onChange={(e) => setScheduleDraft((s0) => ({ ...s0, enabled: e.target.checked }))}
-                />
-                Enable automatic run
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                <div className="grid gap-1">
-                  <Label htmlFor="af-hour">Hour</Label>
-                  <Input
-                    id="af-hour"
-                    type="number"
-                    min={0}
-                    max={23}
-                    value={scheduleDraft.hourUtc}
-                    onChange={(e) => setScheduleDraft((s0) => ({ ...s0, hourUtc: Math.min(23, Math.max(0, Number(e.target.value || 0))) }))}
-                  />
+          <div className="mt-4 grid gap-3 px-[22px] pb-5 md:grid-cols-2 xl:grid-cols-4" data-testid="source-strip">
+            {(sources.data?.sources ?? []).map((src) => (
+              <div key={src.key} className="rounded-[12px] border border-[#e1e7f0] bg-[#fbfcfe] px-4 py-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-[13px] font-extrabold">{src.label}</div>
+                  <SourceStatusChip status={src.status} className="h-[22px] px-2 text-[11.5px]" />
                 </div>
-                <div className="grid gap-1">
-                  <Label htmlFor="af-minute">Minute</Label>
-                  <Input
-                    id="af-minute"
-                    type="number"
-                    min={0}
-                    max={59}
-                    value={scheduleDraft.minuteUtc}
-                    onChange={(e) => setScheduleDraft((s0) => ({ ...s0, minuteUtc: Math.min(59, Math.max(0, Number(e.target.value || 0))) }))}
-                  />
-                </div>
+                <div className="num mt-1 text-[12px] text-[#5a677c]">{src.lastRun ? `${formatDateTime(src.lastRun.startedAt)} · ${src.lastRun.rowsRead} rows` : 'Not run yet'}</div>
+                {src.lastRun?.message && <div className="mt-1 line-clamp-2 text-[11.5px] text-[#6d7a8f]">{src.lastRun.message}</div>}
               </div>
-              <p className="mt-2 text-[12px] text-[#6f7c92]">Harare is UTC+2 most of the year (for example 16:00 UTC = 18:00 Harare).</p>
-              <div className="mt-3">
-                <OsButton onClick={() => saveSchedule.mutate()} disabled={saveSchedule.isPending}>
-                  Save schedule
-                </OsButton>
-              </div>
-            </div>
-          </div>
-
-          <div className="mt-4 overflow-x-auto rounded-[12px] border border-[#eceff2]">
-            <table className="w-full min-w-[760px] border-collapse text-[12.5px]">
-              <thead>
-                <tr className="bg-[#fbfcfe] text-left">
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568]">Run time</th>
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568]">Trigger</th>
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568]">Status</th>
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568] text-right">Rows</th>
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568] text-right">Upserts</th>
-                  <th className="h-[40px] px-3 text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568]">Message</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(afJob.data?.runs ?? []).slice(0, 8).map((run) => (
-                  <tr key={run.id} className="border-t border-[#eceff2]">
-                    <td className="px-3 py-2.5 num">{formatDateTime(run.createdAt)}</td>
-                    <td className="px-3 py-2.5">{run.trigger}</td>
-                    <td className="px-3 py-2.5">
-                      <StatusChip tone={run.action === 'AFRICAN_FINANCIALS_SYNC_COMPLETED' ? 'green' : 'red'}>{run.action === 'AFRICAN_FINANCIALS_SYNC_COMPLETED' ? 'Completed' : 'Failed'}</StatusChip>
-                    </td>
-                    <td className="px-3 py-2.5 text-right num">{run.rowsRead ?? '—'}</td>
-                    <td className="px-3 py-2.5 text-right num">{run.pricesUpserted ?? '—'}</td>
-                    <td className="px-3 py-2.5 text-[#5d6980]">{run.message ?? '—'}</td>
-                  </tr>
-                ))}
-                {!afJob.data?.runs?.length && (
-                  <tr>
-                    <td colSpan={6} className="px-3 py-3 text-[#6f7c92]">
-                      No source-sync runs yet.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+            ))}
+            {sources.isError && <p className="col-span-full text-[12.5px] text-danger">The source status could not be loaded.</p>}
           </div>
         </OsCard>
       )}
@@ -290,7 +164,8 @@ export function MarketDataView() {
                           {age > STALE_DAYS && <StatusChip tone="amber" className="ml-2 h-[22px] px-2 text-[11.5px]">{age} d old</StatusChip>}
                         </td>
                         <td className="px-4 py-3.5">
-                          <div className="max-w-[210px] truncate" title={r.source}>
+                          <div className="max-w-[210px] truncate" title={`Source: ${r.source}, price dated ${r.priceDate}`}>
+                            <span className="text-[12px] text-[#8b97a9]">Source: </span>
                             {r.source}
                           </div>
                           {r.barSource && r.barSource !== r.source && <div className="text-[12px] text-[#8b97a9]">Bars: {r.barSource}</div>}
@@ -318,8 +193,8 @@ export function MarketDataView() {
           )}
         </div>
         <p className="border-t border-[#eceff4] px-[22px] py-3 text-[12.5px] leading-relaxed text-[#6d7a8f]">
-          Prices come from imported files and the manual AfricanFinancials source sync.
-          {sources.includes('Synthetic seed') && ' Bars marked Synthetic seed are generated demonstration data: import real closes to replace them, then revalue.'}{' '}
+          Prices come from the automatic sources (ZSE website, African Markets, African Financials, afx.kwayisi.org), pasted tables and imported files; the source and date of each price are shown in its row.
+          {bars.includes('Synthetic seed') && ' Bars marked Synthetic seed are generated demonstration data: import real closes to replace them, then revalue.'}{' '}
           {!canImport && 'Importing and revaluing need the market data permission. '}
           After a revaluation, <Link href="/internal/risk" className="font-bold text-[#245cff] hover:underline">risk</Link>, limits and portfolio values use the new marks.
         </p>

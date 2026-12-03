@@ -154,7 +154,9 @@ export default function SettingsPage() {
               <MarketHoursCard row={find<MarketHours>('market.hours')} />
               <FxCard row={find<Record<string, number>>('fx.presentation')} />
               <DisplayCurrencyCard row={find<DisplaySettings>('app.display')} fx={find<Record<string, number>>('fx.presentation')?.value} />
-              <MarketSourceSyncCard />
+              <div className="min-w-0 xl:col-span-2">
+                <MarketSourceSyncCard />
+              </div>
             </div>
           )}
           {tab === 'risk' && (

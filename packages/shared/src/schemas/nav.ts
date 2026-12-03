@@ -707,6 +707,20 @@ export interface NavRunView extends NavRunSummary {
   actions: NavRunActions;
 }
 
+/**
+ * What `GET runs/:id` returns until the full NavRunView is served: the run summary plus the parts the engine fills from the stored run
+ * (the bridge and the management fee accrual with its daily rows) and the exceptions of the run. Additive: a NavRunView is a superset of
+ * these members (`bridge`, `accrual`, `exceptions`), so a client written against this reads a NavRunView unchanged.
+ */
+export interface NavRunDetail extends NavRunSummary {
+  /** null on the first official NAV of a portfolio (no previous NAV to bridge from). Recomputed from the stored figures. */
+  bridge: NavBridge | null;
+  accrual: NavAccrualView;
+  exceptions: Array<Pick<NavExceptionView, 'id' | 'type' | 'severity' | 'status' | 'title' | 'detail' | 'rules'>>;
+  calcVersion: string;
+  inputsHash: string;
+}
+
 /** Fund selector row. */
 export interface NavPortfolioOption {
   portfolio: NavPortfolioRef;

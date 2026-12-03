@@ -4,8 +4,18 @@ import { V1_DEMO_STAFF } from './identity';
 import type { SeedContext } from './seed-context';
 
 /**
+ * NAV & Valuation maker and checker logins: a Fund Accountant Maker (nav.manage: calculates runs, drafts fee policies) and a NAV Checker
+ * (nav.approve: releases runs, decides fee policies and overrides). Different people, so maker-checker can be walked through end to end.
+ */
+export const NAV_DEMO_STAFF: Array<{ key: string; name: string; email: string; role: string }> = [
+  { key: 'fundaccountant', name: 'Tapiwa Gumede', email: 'fundaccountant@matanho.example', role: 'FUND_ACCOUNTANT_MAKER' },
+  { key: 'navchecker', name: 'Nokuthula Dlamini', email: 'navchecker@matanho.example', role: 'NAV_CHECKER' },
+];
+const DEMO_STAFF = [...V1_DEMO_STAFF, ...NAV_DEMO_STAFF];
+
+/**
  * Module seed `demo-staff`: the maker-checker demo logins (Portfolio Manager, Dealer, Order Checker, Operations Maker,
- * Operations Checker, Compliance Checker, Investment Director) for a database that is already seeded.
+ * Operations Checker, Compliance Checker, Investment Director, Fund Accountant Maker, NAV Checker) for a database that is already seeded.
  *   node dist/seed/index.js --only=demo-staff        (after `npm run roles:apply-defaults`, which creates their roles)
  * Idempotent: users that exist are skipped, nothing is updated or deleted. Needs SEED_DEMO_USERS=true like the core demo
  * seed. The password is the shared demo password (DEMO_PASSWORD or the documented default); it is never printed.
@@ -22,12 +32,12 @@ export async function seedDemoStaff(ctx: SeedContext) {
     return;
   }
   const [roles, existing] = await Promise.all([
-    prisma.role.findMany({ where: { key: { in: V1_DEMO_STAFF.map((u) => u.role) } }, select: { id: true, key: true } }),
-    prisma.user.findMany({ where: { email: { in: V1_DEMO_STAFF.map((u) => u.email) } }, select: { email: true } }),
+    prisma.role.findMany({ where: { key: { in: DEMO_STAFF.map((u) => u.role) } }, select: { id: true, key: true } }),
+    prisma.user.findMany({ where: { email: { in: DEMO_STAFF.map((u) => u.email) } }, select: { email: true } }),
   ]);
   const roleId = new Map(roles.map((r) => [r.key, r.id]));
   const have = new Set(existing.map((u) => u.email));
-  const todo = V1_DEMO_STAFF.filter((u) => !have.has(u.email));
+  const todo = DEMO_STAFF.filter((u) => !have.has(u.email));
   if (!todo.length) {
     ctx.log('demo-staff: all demo staff already exist');
     return;

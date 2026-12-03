@@ -88,7 +88,8 @@ function allowedActions(status: ApplicationStatus) {
     startReview: status === 'SUBMITTED' || status === 'RESUBMITTED',
     note: true,
     requestInfo: status === 'SUBMITTED' || status === 'RESUBMITTED' || status === 'UNDER_REVIEW',
-    approve: status === 'UNDER_REVIEW',
+    // client ruling 3 Dec 2026: an approver may approve straight from INFORMATION_REQUESTED (the open request is withdrawn and audited)
+    approve: status === 'UNDER_REVIEW' || status === 'INFORMATION_REQUESTED',
     reject: status === 'UNDER_REVIEW' || status === 'INFORMATION_REQUESTED',
     reopen: status === 'REJECTED',
   };
@@ -114,6 +115,8 @@ function computeBlockers(a: {
   permissions: string[];
   userId: string;
   assignedReviewerId: string | null;
+  /** staff member who created the application on the applicant's behalf (null for self-service) */
+  createdById: string | null;
   makerChecker: boolean;
   readiness: ReadinessResult;
   uploadedSlots: string[];
@@ -141,7 +144,7 @@ function computeBlockers(a: {
   const approve: string[] = [];
   if (status === 'SUBMITTED' || status === 'RESUBMITTED') approve.push(`Start the review first (status is ${status === 'RESUBMITTED' ? 'Resubmitted' : 'Submitted'}).`);
   else if (status === 'APPROVED') approve.push('This application is already approved.');
-  else if (status !== 'UNDER_REVIEW') approve.push(`Status must be Under review (it is ${statusWords(status)}).${status === 'REJECTED' ? ' Reopen it first.' : status === 'INFORMATION_REQUESTED' ? ' It returns to the queue when the applicant resubmits.' : ''}`);
+  else if (status !== 'UNDER_REVIEW' && status !== 'INFORMATION_REQUESTED') approve.push(`Status must be Under review (it is ${statusWords(status)}).${status === 'REJECTED' ? ' Reopen it first.' : ''}`);
   if (!canDecide) approve.push(noApprove);
   if (status !== 'APPROVED') {
     const missingDocs = DOCUMENT_SLOTS.filter((d) => d.required && !a.uploadedSlots.includes(d.id));
@@ -149,7 +152,10 @@ function computeBlockers(a: {
     const otherOpen = a.readiness.missing.filter((m) => m.key !== 'documents');
     if (otherOpen.length) approve.push(`${otherOpen.length} readiness item${otherOpen.length === 1 ? ' is' : 's are'} open: ${otherOpen.map((m) => m.label).join('; ')}.`);
   }
-  if (status === 'UNDER_REVIEW' && a.assignedReviewerId === a.userId && a.makerChecker) approve.push('You started this review; an independent approver is required.');
+  if ((status === 'UNDER_REVIEW' || status === 'INFORMATION_REQUESTED') && a.makerChecker) {
+    if (a.assignedReviewerId === a.userId) approve.push('You started this review; an independent approver is required.');
+    else if (a.createdById === a.userId) approve.push('You created this application for the applicant; an independent approver is required.');
+  }
 
   const reject: string[] = [];
   if (status === 'SUBMITTED' || status === 'RESUBMITTED') reject.push(`Start the review first (status is ${status === 'RESUBMITTED' ? 'Resubmitted' : 'Submitted'}): an application is rejected while it is under review or waiting for information.`);
@@ -172,6 +178,7 @@ function nextStepFor(a: { status: ApplicationStatus; blockers: ActionBlockers; f
     case 'DRAFT':
       return 'The applicant has not submitted yet: there is nothing to review.';
     case 'INFORMATION_REQUESTED':
+      if (b.approve.length === 0) return 'Waiting for the applicant to answer the information request. If the file is already complete you can approve now (the request is withdrawn and recorded), or reject with a reason.';
       return b.reject.length === 0 ? 'Waiting for the applicant to answer the information request. You can still reject the application with a reason.' : 'Waiting for the applicant to answer the information request.';
     case 'SUBMITTED':
     case 'RESUBMITTED':
@@ -183,7 +190,7 @@ function nextStepFor(a: { status: ApplicationStatus; blockers: ActionBlockers; f
       const missingDocs = DOCUMENT_SLOTS.filter((d) => d.required && !a.uploadedSlots.includes(d.id));
       if (missingDocs.length) return `Request the missing document${missingDocs.length === 1 ? '' : 's'} from the applicant (${missingDocs.slice(0, 3).map((d) => d.title).join(', ')}${missingDocs.length > 3 ? `, and ${missingDocs.length - 3} more` : ''}), then approve.`;
       if (a.readiness.missing.length) return 'Resolve the open readiness items (request them from the applicant), then approve.';
-      if (b.approve.some((r) => r.startsWith('You started'))) return 'Ask a different approver to decide this case. You can still add notes, request information or reject.';
+      if (b.approve.some((r) => r.startsWith('You started') || r.startsWith('You created'))) return 'Ask a different approver to decide this case. You can still add notes, request information or reject.';
       return 'Ask a compliance officer who holds the approve permission to decide this case.';
     }
     case 'APPROVED':
@@ -315,7 +322,7 @@ export class ApplicationsService {
     const slotTitle = new Map(DOCUMENT_SLOTS.map((s) => [s.id, s]));
     const status = app.status as ApplicationStatus;
     const makerChecker = await this.settings.makerChecker('onboarding');
-    const blockers = computeBlockers({ status, permissions: ctx.permissions, userId: ctx.userId, assignedReviewerId: app.assignedReviewerId, makerChecker, readiness, uploadedSlots: uploaded });
+    const blockers = computeBlockers({ status, permissions: ctx.permissions, userId: ctx.userId, assignedReviewerId: app.assignedReviewerId, createdById: app.createdById ?? null, makerChecker, readiness, uploadedSlots: uploaded });
 
     return {
       id: app.id,
@@ -584,17 +591,22 @@ export class ApplicationsService {
       include: { owners: true, signatories: true, declaration: true, documents: { select: { requirementKey: true, status: true } } },
     });
     if (!app) throw new NotFoundException('Application not found');
-    if (app.status !== 'UNDER_REVIEW') {
+    if (app.status !== 'UNDER_REVIEW' && app.status !== 'INFORMATION_REQUESTED') {
       throw new ConflictException(
         app.status === 'APPROVED'
           ? 'This application is already approved.'
-          : `Only applications under review can be approved (current status: ${app.status.toLowerCase().replace(/_/g, ' ')}).`,
+          : `Only applications under review or waiting for information can be approved (current status: ${app.status.toLowerCase().replace(/_/g, ' ')}).`,
       );
     }
+    const withdrawsInformationRequest = app.status === 'INFORMATION_REQUESTED';
 
     // Maker-checker (policy.makerChecker.onboarding, on by default): whoever started the review cannot also approve it.
-    if (app.assignedReviewerId === ctx.userId && (await this.settings.makerChecker('onboarding'))) {
-      throw new ForbiddenException('Independent approval required: you started this review, so a different compliance officer must approve it.');
+    if ((app.assignedReviewerId === ctx.userId || app.createdById === ctx.userId) && (await this.settings.makerChecker('onboarding'))) {
+      throw new ForbiddenException(
+        app.assignedReviewerId === ctx.userId
+          ? 'Independent approval required: you started this review, so a different compliance officer must approve it.'
+          : 'Independent approval required: you created this application for the applicant, so a different compliance officer must approve it.',
+      );
     }
 
     // KYC becomes VERIFIED here only if the file is complete: no readiness blocker (every required evidence document uploaded, ownership,
@@ -640,7 +652,7 @@ export class ApplicationsService {
       const result = await this.prisma.$transaction(
         async (tx) => {
           const claimed = await tx.investorApplication.updateMany({
-            where: { id, status: 'UNDER_REVIEW' },
+            where: { id, status: { in: ['UNDER_REVIEW', 'INFORMATION_REQUESTED'] } },
             data: { status: 'APPROVED', decidedById: ctx.userId, decidedAt: now, decisionReason: body.note ?? 'Approved after document and declaration review.' },
           });
           if (claimed.count === 0) throw new ConflictException('The application was already decided by someone else.');
@@ -756,7 +768,7 @@ export class ApplicationsService {
               authorId: ctx.userId,
               authorName: ctx.name,
               kind: 'DECISION',
-              body: `Approved. Investor ${investor.ref} created (risk rating ${body.riskRating.toLowerCase()}). KYC verified on ${evidence.length} evidence document${evidence.length === 1 ? '' : 's'} (${evidence.map((e) => `${e.ref} v${e.versionNo}`).join(', ')})${flags.length ? `; ${flags.length} declaration flag${flags.length === 1 ? '' : 's'} acknowledged` : ''}.${body.note ? ` ${body.note}` : ''}`,
+              body: `${withdrawsInformationRequest ? 'Open information request withdrawn by the approver. ' : ''}Approved. Investor ${investor.ref} created (risk rating ${body.riskRating.toLowerCase()}). KYC verified on ${evidence.length} evidence document${evidence.length === 1 ? '' : 's'} (${evidence.map((e) => `${e.ref} v${e.versionNo}`).join(', ')})${flags.length ? `; ${flags.length} declaration flag${flags.length === 1 ? '' : 's'} acknowledged` : ''}.${body.note ? ` ${body.note}` : ''}`,
             },
           });
 
@@ -769,7 +781,7 @@ export class ApplicationsService {
               action: 'APPLICATION_APPROVED',
               before: snapshot(app),
               after: { ...snapshot(after), investorId: investor.id, investorRef: investor.ref, accountId: account.id, riskRating: body.riskRating },
-              metadata: { reference: app.reference, evidence, acknowledgedFlags: flags, readinessScore: readiness.score },
+              metadata: { reference: app.reference, evidence, acknowledgedFlags: flags, readinessScore: readiness.score, ...(withdrawsInformationRequest ? { informationRequestWithdrawn: true, statusBefore: 'INFORMATION_REQUESTED' } : {}) },
             },
             tx,
           );

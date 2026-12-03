@@ -3,7 +3,7 @@
 import * as React from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { NAV_TABS, NAV_TAB_LABELS, P, type NavFeePolicyView, type NavOverrideView, type NavPortfolioOption, type NavRestatementView, type NavRunSummary, type NavSummary, type NavTab, type NavUnitEventView, type NavUnitsOverview, type NavWorkbench, formatDate, formatDateTime, formatMoney, formatPercent } from '@nexus/shared';
+import { NAV_TABS, NAV_TAB_LABELS, P, type NavFeePolicyView, type NavOverrideView, type NavPortfolioOption, type NavRestatementView, type NavRunDetail, type NavRunSummary, type NavSummary, type NavTab, type NavUnitEventView, type NavUnitsOverview, type NavWorkbench, NAV_FEE_POLICY_SOURCE_LABELS, NAV_FEE_POLICY_STATUS_LABELS, formatDate, formatDateTime, formatPercent } from '@nexus/shared';
 import { toast } from 'sonner';
 import { ApiError, api } from '@/lib/api';
 import { useCan } from '@/lib/session';
@@ -13,6 +13,7 @@ import { OsCard, OsPageHeader, UnderlineTabs } from '@/components/os/os-ui';
 import { Skeleton } from '@/components/ui/controls';
 import { Button } from '@/components/ui/button';
 import { Input, Label, Textarea } from '@/components/ui/input';
+import { NavBridgePanel, NavExceptionPanel, NavFeeEvidencePanel, navMoney } from './nav-fee-accrual';
 
 type RunsQuery = { portfolioId?: string; page: number; pageSize: number };
 type Paged<T> = { data: T[]; meta: { page: number; pageSize: number; total: number; totalPages: number } };
@@ -79,7 +80,7 @@ export function NavWorkspace() {
 
   const selectedRun = useQuery({
     queryKey: ['nav', 'runs', selectedRunId],
-    queryFn: () => api<NavRunSummary>(`/nav/runs/${selectedRunId}`),
+    queryFn: () => api<NavRunDetail>(`/nav/runs/${selectedRunId}`),
     enabled: !!selectedRunId,
   });
   const overrides = useQuery({
@@ -364,6 +365,9 @@ export function NavWorkspace() {
             <SummaryChip label="Last NAV per unit" valueText={unitsOverview.data?.lastNavPerUnit ?? '—'} />
             <SummaryChip label="Last run" valueText={unitsOverview.data?.lastRun?.ref ?? '—'} />
           </div>
+          <p className="mb-3 text-xs text-muted-foreground">
+            The management fee accrues daily on the previous official NAV (act/365) from the policy in force on each valuation date. A drafted policy needs a different approver; approving it supersedes the previous one. The performance fee is recorded, not accrued.
+          </p>
           <div className="mb-3 space-y-2">
             <Label htmlFor="nav-fee-policy-decision-note">Decision note (optional for approve, required for reject)</Label>
             <Textarea id="nav-fee-policy-decision-note" rows={2} value={feePolicyDecisionNote} onChange={(e) => setFeePolicyDecisionNote(e.target.value)} placeholder="Reason or context for policy decision" />
@@ -385,7 +389,10 @@ export function NavWorkspace() {
                     <th className="px-2 py-2">Version</th>
                     <th className="px-2 py-2">Effective from</th>
                     <th className="px-2 py-2 text-right">Mgmt fee %</th>
+                    <th className="px-2 py-2 text-right">Perf. fee % (recorded)</th>
+                    <th className="px-2 py-2">Source</th>
                     <th className="px-2 py-2">Status</th>
+                    <th className="px-2 py-2">Prepared / decided by</th>
                     <th className="px-2 py-2">In force</th>
                     <th className="px-2 py-2 text-right">Actions</th>
                   </tr>
@@ -395,8 +402,15 @@ export function NavWorkspace() {
                     <tr key={item.id} className="border-b">
                       <td className="px-2 py-2">v{item.version}</td>
                       <td className="px-2 py-2">{formatDate(item.effectiveFrom)}</td>
-                      <td className="px-2 py-2 text-right">{item.managementFeePct}</td>
-                      <td className="px-2 py-2">{item.status}</td>
+                      <td className="px-2 py-2 text-right">{formatPercent(Number(item.managementFeePct), 4)}</td>
+                      <td className="px-2 py-2 text-right">{formatPercent(Number(item.performanceFeePct), 4)}</td>
+                      <td className="px-2 py-2">{NAV_FEE_POLICY_SOURCE_LABELS[item.source]}</td>
+                      <td className="px-2 py-2">{NAV_FEE_POLICY_STATUS_LABELS[item.status]}</td>
+                      <td className="px-2 py-2">
+                        <div>{item.createdBy.name ?? '—'}</div>
+                        <div className="text-xs text-muted-foreground">{item.decidedBy ? `${item.decidedBy.name ?? '—'} · ${formatDate(item.decidedAt)}` : 'Awaiting a different approver'}</div>
+                        {item.note ? <div className="text-xs text-muted-foreground">{item.note}</div> : null}
+                      </td>
                       <td className="px-2 py-2">{item.inForce ? 'Yes' : 'No'}</td>
                       <td className="px-2 py-2 text-right">
                         <div className="inline-flex gap-2">
@@ -451,7 +465,7 @@ export function NavWorkspace() {
                         <td className="px-2 py-2">{item.kind}</td>
                         <td className="px-2 py-2">{item.run.ref}</td>
                         <td className="px-2 py-2 text-right">{item.units}</td>
-                        <td className="px-2 py-2 text-right">{formatMoney(item.amount, item.portfolio.baseCurrency)}</td>
+                        <td className="px-2 py-2 text-right">{navMoney(item.amount, item.portfolio.baseCurrency)}</td>
                         <td className="px-2 py-2">{item.status}</td>
                       </tr>
                     ))}
@@ -496,9 +510,9 @@ export function NavWorkspace() {
                         <div className="text-xs text-muted-foreground">{item.reason}</div>
                       </td>
                       <td className="px-2 py-2">{formatDate(item.valuationDate)}</td>
-                      <td className="px-2 py-2 text-right">{formatMoney(item.oldNav, item.portfolio.baseCurrency)}</td>
-                      <td className="px-2 py-2 text-right">{formatMoney(item.newNav, item.portfolio.baseCurrency)}</td>
-                      <td className="px-2 py-2 text-right">{formatMoney(item.delta, item.portfolio.baseCurrency)}</td>
+                      <td className="px-2 py-2 text-right">{navMoney(item.oldNav, item.portfolio.baseCurrency)}</td>
+                      <td className="px-2 py-2 text-right">{navMoney(item.newNav, item.portfolio.baseCurrency)}</td>
+                      <td className="px-2 py-2 text-right">{navMoney(item.delta, item.portfolio.baseCurrency)}</td>
                       <td className="px-2 py-2">{formatDateTime(item.createdAt)}</td>
                     </tr>
                   ))}
@@ -575,7 +589,7 @@ export function NavWorkspace() {
                         </td>
                         <td className="px-2 py-2">{formatDate(run.valuationDate)}</td>
                         <td className={`px-2 py-2 font-medium ${STATUS_TONE[run.status]}`}>{run.status.replace('_', ' ')}</td>
-                        <td className="px-2 py-2 text-right">{formatMoney(run.nav, run.currency)}</td>
+                        <td className="px-2 py-2 text-right">{navMoney(run.nav, run.currency)}</td>
                         <td className="px-2 py-2 text-right">{formatPercent(Number(run.priceCoveragePct), 2)}</td>
                       </tr>
                     ))}
@@ -626,13 +640,16 @@ export function NavWorkspace() {
               <Detail label="Prepared by" value={`${selected.preparedBy.name} · ${formatDateTime(selected.preparedAt)}`} />
               <Detail label="Status" value={selected.status} />
               <Detail label="Mode" value={selected.mode} />
-              <Detail label="NAV" value={formatMoney(selected.nav, selected.currency)} />
-              <Detail label="Gross assets" value={formatMoney(selected.grossAssets, selected.currency)} />
-              <Detail label="Accrued fees" value={formatMoney(selected.accruedFees, selected.currency)} />
+              <Detail label="NAV" value={navMoney(selected.nav, selected.currency)} />
+              <Detail label="Gross assets" value={navMoney(selected.grossAssets, selected.currency)} />
+              <Detail label="Accrued fees" value={navMoney(selected.accruedFees, selected.currency)} />
               <Detail label="Units outstanding" value={selected.unitsOutstanding} />
               <Detail label="NAV per unit" value={selected.navPerUnit ?? '—'} />
               <Detail label="Open material exceptions" value={String(selected.openMaterialExceptions)} />
               <Detail label="Open warning exceptions" value={String(selected.openWarnExceptions)} />
+              <NavBridgePanel run={selected} />
+              <NavFeeEvidencePanel run={selected} />
+              <NavExceptionPanel run={selected} />
               <div className="mt-2 space-y-2 rounded border p-2">
                 {canManage && selected.storedStatus === 'DRAFT' && (
                   <>

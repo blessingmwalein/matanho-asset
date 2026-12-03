@@ -139,7 +139,30 @@ export const navPolicySchema = z.object({
   privateValuationTolerancePct: z.number().min(0).max(100).default(2),
 });
 
+/**
+ * Market data source adapters (apps/api/src/modules/market-data/sources). `enabled` lists the adapters that take part in the scheduled run and in
+ * "Run now (all)"; a disabled adapter can still be run by hand from its own row. Precedence when two sources quote the same ticker and date is
+ * fixed in code (ZSE_PUBLIC, AFRICAN_MARKETS, AFRICAN_FINANCIALS, AFX_KWAYISI).
+ */
+export const MARKET_SOURCE_KEYS = ['ZSE_PUBLIC', 'AFRICAN_MARKETS', 'AFRICAN_FINANCIALS', 'AFX_KWAYISI'] as const;
+export type MarketSourceKey = (typeof MARKET_SOURCE_KEYS)[number];
+export const marketSourcesSchema = z.object({
+  enabled: z.array(z.enum(MARKET_SOURCE_KEYS)).default([...MARKET_SOURCE_KEYS]),
+  /** Two sources that differ by more than this percent for the same ticker and date are recorded as a discrepancy (the higher-precedence price is kept). */
+  discrepancyPct: z.number().min(0).max(100).default(3),
+  /** Consecutive weekday runs that no longer list a previously synced security before it is deactivated (only when it is not held, ordered or subject to a pending corporate action). */
+  missedSyncLimit: z.number().int().min(1).max(30).default(3),
+  /** Pause between two page requests to the same site within one run, in milliseconds. */
+  requestDelayMs: z.number().int().min(0).max(30_000).default(2000),
+});
+
 export const SETTING_DEFINITIONS = {
+  'marketdata.sources': {
+    label: 'Market data sources',
+    description: 'Which source adapters run on the schedule, the percentage at which two sources are reported as disagreeing, how many missed weekday runs deactivate an unheld security, and the pause between page requests.',
+    schema: marketSourcesSchema,
+    defaults: marketSourcesSchema.parse({}),
+  },
   'nav.policy': {
     label: 'NAV & valuation policy',
     description: 'Price age and coverage limits that block an official NAV, the default management fee, the valuation cut-off (HH:MM Africa/Harare) and the opening unit price.',
@@ -227,6 +250,7 @@ export type LiquidityScenarios = z.infer<typeof liquidityScenariosSchema>;
 export type SlaHours = z.infer<typeof slaHoursSchema>;
 export type SettlementLag = z.infer<typeof settlementLagSchema>;
 export type NavPolicy = z.infer<typeof navPolicySchema>;
+export type MarketSourcesSettings = z.infer<typeof marketSourcesSchema>;
 
 /** Settings every signed-in user may read (the shell needs them). */
 export const PUBLIC_SETTING_KEYS: SettingKey[] = ['fx.presentation', 'market.hours', 'app.display', 'trading.defaults'];
