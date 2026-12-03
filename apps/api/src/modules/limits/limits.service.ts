@@ -52,6 +52,7 @@ export class LimitsService {
       note: r.note,
       createdById: r.createdById,
       createdBy: r.createdById ? (name.get(r.createdById) ?? null) : null,
+      submittedById: r.submittedById,
       submittedBy: r.submittedById ? (name.get(r.submittedById) ?? null) : null,
       submittedAt: r.submittedAt,
       approvedBy: r.approvedById ? (name.get(r.approvedById) ?? null) : null,

@@ -242,6 +242,7 @@ const NOTE_TITLE = { NOTE: 'Internal note', INFO_REQUEST: 'Information requested
 const NOTE_TONE = { NOTE: 'neutral', INFO_REQUEST: 'warning', DECISION: 'info', APPLICANT_RESPONSE: 'success' } as const;
 const ACTION_TITLE: Record<string, string> = {
   APPLICATION_DRAFT_CREATED: 'Draft created',
+  APPLICATION_STAFF_DRAFT_CREATED: 'Draft created by staff',
   APPLICATION_SUBMITTED: 'Application submitted',
   APPLICATION_RESUBMITTED: 'Application resubmitted by the applicant',
   APPLICATION_REVIEW_STARTED: 'Review started',

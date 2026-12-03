@@ -173,6 +173,8 @@ export function ApproveDialog({
   const [note, setNote] = React.useState('');
   const [acknowledged, setAcknowledged] = React.useState(false);
   const hasFlags = riskFlags.length > 0;
+  // why the confirm button is disabled, written next to it
+  const confirmReason = !readiness.canSubmit ? `${readiness.missing.length} readiness item${readiness.missing.length === 1 ? ' is' : 's are'} open: ${readiness.missing.map((m) => m.label).join('; ')}.` : hasFlags && !acknowledged ? 'Tick the acknowledgement of the declaration flags above to enable approval.' : null;
   React.useEffect(() => {
     if (open) {
       setRisk('MEDIUM');
@@ -267,11 +269,16 @@ export function ApproveDialog({
             <Textarea id="approve-note" rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Basis for approval, conditions or monitoring requirements." />
           </div>
         </div>
-        <DialogFooter>
+        {confirmReason && (
+          <p role="status" data-testid="approve-confirm-reason" className="mt-3 text-[12.5px] leading-snug text-[#8c5a0b]">
+            {confirmReason}
+          </p>
+        )}
+        <DialogFooter className={confirmReason ? 'mt-3' : undefined}>
           <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>
-          <Button type="button" variant="primary" loading={mutation.isPending} disabled={!readiness.canSubmit || (hasFlags && !acknowledged)} onClick={() => mutation.mutate()}>
+          <Button type="button" variant="primary" loading={mutation.isPending} disabled={!!confirmReason} onClick={() => mutation.mutate()}>
             Approve and create investor
           </Button>
         </DialogFooter>

@@ -13,6 +13,7 @@ import { api, type Paged } from '@/lib/api';
 import { useSession } from '@/lib/session';
 import { useListState } from '@/lib/use-list-state';
 import { Button } from '@/components/ui/button';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
 import { CreateUserDialog } from '@/components/features/admin/create-user-dialog';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
@@ -117,7 +118,7 @@ export default function UsersPage() {
 
   return (
     <>
-      <OsPageHeader eyebrow="User accounts · organisations · access status" title="Users" description="Create and manage user accounts across Matanho staff, investors, custodians and portfolio companies. Every change is audited." actions={<OsButton tone="primary" onClick={() => setCreateOpen(true)}><Plus /> Create user</OsButton>} />
+      <OsPageHeader eyebrow="User accounts · organisations · access status" title="Users" description="Create and manage user accounts across Matanho staff, investors, custodians and portfolio companies. Every change is audited." actions={<><ExportMenu dataset="users" params={list.params} /><OsButton tone="primary" onClick={() => setCreateOpen(true)}><Plus /> Create user</OsButton></>} />
       <OsCard className="overflow-hidden">
         <FilterBar>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search name, email, organisation…" />

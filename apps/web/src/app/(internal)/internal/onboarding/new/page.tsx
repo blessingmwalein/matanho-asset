@@ -1,18 +1,17 @@
 import { Suspense } from 'react';
-import { ApplyWizard } from '@/components/features/apply/apply-wizard';
+import { StaffNewApplication } from '@/components/features/apply/staff-new-application';
 
 export const metadata = { title: 'New application' };
 
 /**
- * Admin-side "create a new onboarding application": the exact same investor apply wizard used on the public
- * /apply link, mounted inside the internal app so staff can capture an application on behalf of an investor
- * (same steps, same data captured, same readiness rules). Always starts blank: it never resumes a draft left
- * behind by a previous admin or applicant on this device.
+ * Staff "create a new onboarding application". Opening the page creates ONE blank draft attributed to the signed-in staff member
+ * (`POST /applications/staff`) and keeps its reference and private resume token in the URL, so a refresh resumes the same draft and never
+ * anyone else's. It mounts the same six-step wizard as the public /apply link (same steps, same readiness rules).
  */
 export default function NewOnboardingApplicationPage() {
   return (
     <Suspense fallback={null}>
-      <ApplyWizard forceNew />
+      <StaffNewApplication />
     </Suspense>
   );
 }

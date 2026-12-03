@@ -15,6 +15,7 @@ import { StatusChip } from '@/components/os/os-ui';
 import { DecisionDialog, ErrorBanner, FillDialog, useOrderAction } from './order-actions';
 import { OrderTicket } from './order-ticket';
 import { AUDIT_LABEL, ORDER_KEYS, ORDER_STATUS_CHIP, OUTCOME_CHIP, isOwnOrder, type OrderDetail } from './order-types';
+import { PostTradeCard } from './post-trade-card';
 import { PreTradeChecks, assessKey, useAssessment, usePreTrade } from './pre-trade-panel';
 import { CheckRow } from './ticket-parts';
 
@@ -95,11 +96,6 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                   {(o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED') && canExecute && (
                     <Button variant="primary" onClick={() => setDialog({ kind: 'fill' })}>
                       Record fill
-                    </Button>
-                  )}
-                  {(o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED' || o.status === 'FILLED') && (
-                    <Button asChild variant="secondary">
-                      <Link href={`/internal/operations/reconciliation?tradeReference=${encodeURIComponent(o.ref)}&kind=EXECUTION`}>Post-trade reconciliation</Link>
                     </Button>
                   )}
                   {(o.status === 'DRAFT' ? canExecute || (mine && canCreate) : o.status === 'PENDING_APPROVAL' || o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED' ? canExecute : false) && (
@@ -255,6 +251,8 @@ export function OrderSheet({ id, onClose }: { id: string | null; onClose: () => 
                   </div>
                 )}
               </DetailSection>
+
+              {(o.status === 'APPROVED' || o.status === 'PARTIALLY_FILLED' || o.status === 'FILLED' || o.fills.length > 0) && <PostTradeCard order={o} />}
 
               <DetailSection title="Timeline" description="Every change to this order, from the audit trail.">
                 <ActivityTimeline

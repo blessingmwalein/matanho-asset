@@ -37,8 +37,9 @@ export function buildQuery(query?: Query): string {
   return s ? `?${s}` : '';
 }
 
-export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> {
-  const headers: Record<string, string> = { Accept: 'application/json' };
+/** One request to the same-origin proxy. Network failures become an ApiError (status 0); an abort is passed through. */
+async function send(path: string, opts: ApiOptions, accept: string): Promise<Response> {
+  const headers: Record<string, string> = { Accept: accept };
   let body: BodyInit | undefined;
   if (opts.form) {
     body = opts.form; // browser sets multipart boundary
@@ -48,9 +49,8 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
   }
   if (opts.idempotencyKey) headers['Idempotency-Key'] = opts.idempotencyKey;
 
-  let res: Response;
   try {
-    res = await fetch(`/api${path.startsWith('/') ? path : `/${path}`}${buildQuery(opts.query)}`, {
+    return await fetch(`/api${path.startsWith('/') ? path : `/${path}`}${buildQuery(opts.query)}`, {
       method: opts.method ?? (body ? 'POST' : 'GET'),
       headers,
       body,
@@ -61,8 +61,29 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
     if ((e as Error).name === 'AbortError') throw e;
     throw new ApiError('Network error. Check your connection and try again. Your data has not been lost.', 0);
   }
+}
 
+/** The ApiError for a non-2xx response (the API's `{ message, errors }` body), signing the user out on an expired session. */
+async function failure(res: Response): Promise<ApiError> {
+  const text = await res.text();
+  let data: unknown = null;
+  try {
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    data = text;
+  }
+  const d = (data ?? {}) as { message?: string | string[]; errors?: Record<string, string> };
+  const message = Array.isArray(d.message) ? d.message.join(', ') : (d.message ?? `Request failed (${res.status})`);
+  if (res.status === 401 && typeof window !== 'undefined' && !window.location.pathname.startsWith('/login') && !window.location.pathname.startsWith('/apply')) {
+    window.location.assign(`/login?expired=1&next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+  }
+  return new ApiError(message, res.status, d.errors);
+}
+
+export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Promise<T> {
+  const res = await send(path, opts, 'application/json');
   if (res.status === 204) return undefined as T;
+  if (!res.ok) throw await failure(res);
 
   const text = await res.text();
   let data: unknown = null;
@@ -71,16 +92,45 @@ export async function api<T = unknown>(path: string, opts: ApiOptions = {}): Pro
   } catch {
     data = text;
   }
-
-  if (!res.ok) {
-    const d = (data ?? {}) as { message?: string | string[]; errors?: Record<string, string> };
-    const message = Array.isArray(d.message) ? d.message.join(', ') : (d.message ?? `Request failed (${res.status})`);
-    if (res.status === 401 && typeof window !== 'undefined' && !window.location.pathname.startsWith('/login') && !window.location.pathname.startsWith('/apply')) {
-      window.location.assign(`/login?expired=1&next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
-    }
-    throw new ApiError(message, res.status, d.errors);
-  }
   return data as T;
+}
+
+export interface BlobResult {
+  /** null when the API answered 204 (nothing matches). */
+  blob: Blob | null;
+  /** The file name the API chose (`Content-Disposition`), when it sent one. */
+  filename: string | null;
+}
+
+/**
+ * A file from the API (exports): same cookie auth, errors and sign-out handling as `api()`. The body is read as it arrives, so
+ * `onProgress` reports the bytes received (a streamed file has no length to show a percentage against).
+ */
+export async function apiBlob(path: string, opts: ApiOptions & { onProgress?: (bytes: number) => void } = {}): Promise<BlobResult> {
+  const res = await send(path, opts, '*/*');
+  if (res.status === 204) return { blob: null, filename: null };
+  if (!res.ok) throw await failure(res);
+
+  const filename = /filename="?([^";]+)"?/i.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? null;
+  const type = res.headers.get('content-type') ?? 'application/octet-stream';
+  if (!res.body) return { blob: await res.blob(), filename };
+  const reader = res.body.getReader();
+  const chunks: BlobPart[] = [];
+  let received = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value as BlobPart);
+      received += value.byteLength;
+      opts.onProgress?.(received);
+    }
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    // the connection was cut part-way (the API stops a stream it cannot finish): the bytes so far are not a whole file
+    throw new ApiError('The download was interrupted before it finished, so no file was saved. Try again.', 0);
+  }
+  return { blob: new Blob(chunks, { type }), filename };
 }
 
 /** Same-origin URL for a document's bytes (cookie auth is attached by the proxy). */

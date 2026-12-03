@@ -7,6 +7,7 @@ import { RESERVATION_STATUSES, type CashAccountView, type ReservationStatus, typ
 import { api } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, PillTabs, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import { CASH_KEYS, catDateTime, money, rowsOf } from './cash-model';
 import { DotTitle, Hint, SimpleTable, TableBox, Td } from './cash-ui';
@@ -45,7 +46,8 @@ export function ReservationsTab({ account, canManage }: { account: CashAccountVi
           <DotTitle>Cash reservations</DotTitle>
           <p className="mt-1.5 max-w-[760px] text-[13.5px] leading-snug text-[#5a677c]">A submitted BUY order reserves its consideration plus the estimated fee. The reservation is released when the order is cancelled or rejected, and consumed as fills are booked.</p>
         </div>
-        <div className="min-w-0 max-w-full">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2.5">
+          <ExportMenu dataset="cash-reservations" compact params={{ accountId: account.id, status: filter }} />
           <PillTabs tabs={FILTERS} value={status} onChange={setStatus} />
         </div>
       </div>

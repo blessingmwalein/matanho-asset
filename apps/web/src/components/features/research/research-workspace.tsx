@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { Search } from 'lucide-react';
-import { formatPercent, initials, P } from '@nexus/shared';
+import { daysUntil, formatDate, formatPercent, initials, P } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -17,7 +17,7 @@ import { ValuationTab } from './valuation-tab';
 import { NotesTab } from './notes-tab';
 import { ImportFilingDialog } from './import-filing-dialog';
 import { IcPackWorkspace } from './ic-pack-workspace';
-import { RECOMMENDATION_LABELS, type CoverageRow, type IssuerWorkspace, type ResearchSummary } from './types';
+import { RECOMMENDATION_LABELS, priceDecimals, type CoverageRow, type IssuerWorkspace, type ResearchSummary } from './types';
 
 const TILES = ['#e8efff', '#efeaff', '#e2f6f8', '#fff1dc', '#e6f5ee', '#fde9ed'];
 const TILE_TEXT = ['#2052dc', '#5b3fd6', '#08758a', '#8c5a0b', '#087a61', '#b32b43'];
@@ -82,15 +82,9 @@ export function ResearchWorkspace() {
       />
 
       <OsCard className="mb-4 flex flex-wrap items-center gap-x-8 gap-y-3 px-[22px] py-4">
-        <div className="flex items-center gap-2.5">
-          <i className="size-2.5 rounded-full bg-success" aria-hidden />
-          <div>
-            <div className="text-[14px] font-extrabold">Issuer & market intelligence loaded</div>
-            <div className="text-[12.5px] text-[#6d7a8f]">Issuer IR · exchange notices · public filings · internal analyst models</div>
-          </div>
-        </div>
+        <CoverageStatus summary={summary.data} loading={summary.isLoading} failed={!!summary.error} />
         <div className="ml-auto flex flex-wrap items-center gap-6">
-          <Stat label="Coverage" value={summary.data ? `${summary.data.issuerWorkspaces} issuer workspaces` : '—'} />
+          <Stat label="Coverage" value={summary.data?.coverage ? `${summary.data.coverage.coveredIssuers} of ${summary.data.issuerWorkspaces} issuers` : '—'} />
           <Stat label="Current research packs" value={summary.data ? `${summary.data.researchPacksLoaded} loaded` : '—'} />
           <Stat label="Models requiring review" value={summary.data ? String(summary.data.modelsRequiringReview) : '—'} alert={!!summary.data?.modelsRequiringReview} />
           <Stat label="IC queue" value={summary.data ? String(summary.data.icQueue) : '—'} />
@@ -190,7 +184,7 @@ export function ResearchWorkspace() {
                 </div>
                 <div className="text-right">
                   <div className="num text-[26px] font-extrabold leading-none tracking-[-0.02em]">
-                    {issuer.data.currency} {issuer.data.price.last.toFixed(2)}
+                    {issuer.data.currency} {issuer.data.price.last.toFixed(priceDecimals(issuer.data.price.last))}
                   </div>
                   {issuer.data.price.changePct !== null && (
                     <div className={cn('num mt-1.5 text-[13.5px] font-semibold', issuer.data.price.changePct >= 0 ? 'text-success' : 'text-danger')}>{formatPercent(issuer.data.price.changePct, 2, { signed: true })}</div>
@@ -204,7 +198,7 @@ export function ResearchWorkspace() {
               </div>
 
               <div className="px-5 pb-5 pt-4">
-                {tab === 'overview' && <OverviewTab issuer={issuer.data} onOpenTab={setTab} />}
+                {tab === 'overview' && <OverviewTab issuer={issuer.data} onOpenTab={setTab} canManage={canManage} />}
                 {tab === 'financials' && <FinancialsTab issuer={issuer.data} />}
                 {tab === 'filings' && <FilingsTab issuer={issuer.data} canManage={canManage} />}
                 {tab === 'valuation' && <ValuationTab issuer={issuer.data} canManage={canManage} />}
@@ -229,6 +223,46 @@ export function ResearchWorkspace() {
         />
       )}
     </>
+  );
+}
+
+/** The banner status is computed from what is stored (counts, newest price date), never a fixed string. */
+function CoverageStatus({ summary, loading, failed }: { summary: ResearchSummary | undefined; loading: boolean; failed: boolean }) {
+  if (!summary || !summary.coverage) {
+    return (
+      <div className="flex items-center gap-2.5">
+        <i className={cn('size-2.5 rounded-full', failed ? 'bg-danger' : 'bg-[#c4cddb]')} aria-hidden />
+        <div className="text-[14px] font-extrabold">{failed ? 'Coverage status unavailable' : loading ? 'Checking coverage…' : 'Coverage status unavailable'}</div>
+      </div>
+    );
+  }
+  const c = summary.coverage;
+  const age = c.latestPriceDate ? daysUntil(c.latestPriceDate) : null;
+  const stale = age !== null && age < -7;
+  const prices = c.latestPriceDate ? `prices to ${formatDate(c.latestPriceDate)}${stale ? ` (${Math.abs(age!)} days old)` : ''}` : 'no stored prices';
+  if (c.status === 'EMPTY') {
+    return (
+      <div className="flex items-center gap-2.5">
+        <i className="size-2.5 rounded-full bg-[#e0a526]" aria-hidden />
+        <div>
+          <div className="text-[14px] font-extrabold">No coverage yet</div>
+          <div className="text-[12.5px] text-[#6d7a8f]">
+            No investment case, filing or analyst note has been captured · {c.universe} equities in the universe · {prices}
+          </div>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-2.5">
+      <i className={cn('size-2.5 rounded-full', stale ? 'bg-[#e0a526]' : 'bg-success')} aria-hidden />
+      <div>
+        <div className="text-[14px] font-extrabold">Research coverage loaded</div>
+        <div className="text-[12.5px] text-[#6d7a8f]">
+          {c.coveredIssuers} covered issuer{c.coveredIssuers === 1 ? '' : 's'} · {c.filings} filing{c.filings === 1 ? '' : 's'} · {c.notes} analyst note{c.notes === 1 ? '' : 's'} · <span className={stale ? 'font-semibold text-[#8a5a0b]' : undefined}>{prices}</span>
+        </div>
+      </div>
+    </div>
   );
 }
 

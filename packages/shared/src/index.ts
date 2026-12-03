@@ -15,3 +15,4 @@ export * from './schemas/operations-service';
 export * from './schemas/portfolio-setup';
 export * from './schemas/cash';
 export * from './schemas/nav';
+export * from './schemas/exports';

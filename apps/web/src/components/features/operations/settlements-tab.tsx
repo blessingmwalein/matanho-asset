@@ -12,6 +12,7 @@ import { ConfirmDialog, Dialog, DialogContent, DialogFooter } from '@/components
 import { Input, Textarea } from '@/components/ui/input';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
 import { FilterBar, SearchInput } from '@/components/nx/filters';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, OsKpiCard, PillTabs, StatusChip } from '@/components/os/os-ui';
 import { ErrorBanner, OPS_KEYS, TONE_CHIP, Th, invalidateOps } from './ops-shared';
 import type { SettlementList, SettlementRow } from './types';
@@ -178,6 +179,7 @@ export function SettlementsTab() {
               Every completed trade creates a settlement with its settlement date taken from the settlement lag setting (business days, weekends skipped). Settling here records that cash and securities moved at the custodian; holdings and cash were already booked on the trade date, so no balance changes.
             </p>
           </div>
+          <ExportMenu dataset="operations-settlements" compact params={{ status: VIEW_STATUS[view], q: q || undefined }} />
         </div>
         <div className="mt-4 px-[22px]">
           <PillTabs tabs={tabs} value={view} onChange={setView} />

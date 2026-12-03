@@ -27,6 +27,7 @@ export interface Limit {
   note: string | null;
   createdById: string | null;
   createdBy: string | null;
+  submittedById: string | null;
   submittedBy: string | null;
   submittedAt: string | null;
   approvedBy: string | null;

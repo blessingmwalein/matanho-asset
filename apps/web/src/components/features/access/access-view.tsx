@@ -4,21 +4,21 @@ import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
-import { P, ROLE_DEFINITIONS } from '@nexus/shared';
-import { api, type Paged } from '@/lib/api';
-import { useCan, useSession } from '@/lib/session';
+import { ROLE_DEFINITIONS } from '@nexus/shared';
+import { api } from '@/lib/api';
+import { useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/controls';
 import { ErrorState } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
-import { downloadCsv } from '@/components/features/operations/csv';
 import { PolicyCard } from './policy-card';
 import { RolesWorkspace } from './role-workspace';
 import { SodPanel } from './sod-panel';
-import { STAFF_USERS_QUERY, UserAssignments, accessChip, lastSeen } from './user-assignments';
-import { roleShort, type AccessInsight, type RoleRow, type StaffUser } from './types';
+import { UserAssignments } from './user-assignments';
+import type { AccessInsight, RoleRow } from './types';
 
 /** Internal roles in their canonical order (Administrator first). Custom roles follow, A to Z. */
 const INTERNAL_ORDER = ROLE_DEFINITIONS.filter((d) => d.orgType === 'ASSET_MANAGER').map((d) => d.key as string);
@@ -35,7 +35,6 @@ function Kpi({ label, value, sub, tone }: { label: string; value: React.ReactNod
 }
 
 export function AccessView() {
-  const can = useCan();
   const { data: me } = useSession();
   const insight = useQuery({ queryKey: ['insights', 'access'], queryFn: () => api<AccessInsight>('/insights/access') });
   const rolesQ = useQuery({ queryKey: ['admin-roles'], queryFn: () => api<RoleRow[]>('/admin/roles') });
@@ -64,35 +63,6 @@ export function AccessView() {
     }
   };
 
-  const [exporting, setExporting] = React.useState(false);
-  const exportReview = async () => {
-    if (!d || roles.length === 0) return;
-    setExporting(true);
-    try {
-      let users: StaffUser[] = [];
-      if (can(P.ADMIN_USERS)) users = (await api<Paged<StaffUser>>('/admin/users', { query: STAFF_USERS_QUERY })).data;
-      const today = new Date().toISOString().slice(0, 10);
-      downloadCsv(`access-review-${today}.csv`, [
-        ['Role permission matrix'],
-        ['Capability', 'Module', 'Action', 'Code', ...roles.map((r) => roleShort(r.key, r.name))],
-        ...d.capabilities.map((c) => [c.label, c.module, c.action, c.code, ...roles.map((r) => (r.permissions.includes(c.code) ? 'Yes' : 'No'))]),
-        [],
-        ['User role assignments'],
-        ['User', 'Email', 'Role', 'Access', 'Status', 'Last sign-in (UTC)'],
-        ...users.map((u) => [u.name, u.email, u.role ? roleShort(u.role.key, u.role.name) : '', accessChip(u).label, u.status, u.lastLoginAt ?? 'Never']),
-        [],
-        ['Segregation of duties'],
-        ['Finding', 'Role', 'Severity', 'Permissions', 'Mitigation'],
-        ...d.sod.findings.map((f) => [f.title, roleShort(f.roleKey, f.roleName), f.severity, f.permissions.join(' + '), f.mitigation ?? '']),
-      ]);
-      toast.success('Access review exported', { description: users.length ? undefined : 'User assignments were skipped because you do not have the user administration permission.' });
-    } catch (e) {
-      toast.error((e as Error).message || 'Could not export the access review');
-    } finally {
-      setExporting(false);
-    }
-  };
-
   const myPerms = new Set(me?.permissions ?? []);
   const groups = new Map<string, Array<{ code: string; label: string }>>();
   for (const c of d?.capabilities ?? []) if (myPerms.has(c.code)) groups.set(c.module, [...(groups.get(c.module) ?? []), { code: c.code, label: c.label }]);
@@ -107,9 +77,7 @@ export function AccessView() {
         actions={
           <>
             <OsButton onClick={() => setPreview(true)}>Preview current role</OsButton>
-            <OsButton onClick={() => void exportReview()} loading={exporting} disabled={!d || roles.length === 0}>
-              Export access review
-            </OsButton>
+            <ExportMenu dataset="roles-access" label="Export access review" disabled={!d || roles.length === 0} />
             <OsButton tone="primary" onClick={() => setNewRole(true)}>
               <Plus /> New role
             </OsButton>

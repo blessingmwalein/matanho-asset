@@ -33,6 +33,15 @@ export function clearPointer(): void {
   }
 }
 
+/**
+ * Forget the pointer only when it points at THIS application, so finishing or abandoning one application (or opening someone's resume link)
+ * never deletes the convenience pointer of a different draft kept on the same browser.
+ */
+export function clearPointerFor(reference: string | null | undefined): void {
+  if (!reference) return;
+  if (readPointer()?.reference === reference) clearPointer();
+}
+
 export function resumeUrl(p: DraftIdentity): string {
   const origin = typeof window === 'undefined' ? '' : window.location.origin;
   return `${origin}/apply?ref=${encodeURIComponent(p.reference)}&token=${encodeURIComponent(p.token)}`;

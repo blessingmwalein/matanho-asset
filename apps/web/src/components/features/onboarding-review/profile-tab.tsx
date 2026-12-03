@@ -17,7 +17,7 @@ export function ProfileTab({ app, onOpenDecision }: { app: ApplicationDetail; on
   const screening = screeningModel(app);
   const missing = app.readiness.missing.map((m) => m.label);
   const owner = app.assignedReviewer?.name ? shortName(app.assignedReviewer.name) : null;
-  const next = nextAction(facts, { missing, investorRef: app.investor?.ref });
+  const next = app.nextStep || nextAction(facts, { missing, investorRef: app.investor?.ref });
   const timeline = buildTimeline(app).slice(0, 6);
   const currency = p.baseCurrency ?? 'USD';
 

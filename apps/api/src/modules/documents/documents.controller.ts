@@ -27,7 +27,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { SettingsService } from '../settings/settings.service';
 import { DocumentsService } from './documents.service';
 
-const listSchema = listQuerySchema.extend({
+export const listSchema = listQuerySchema.extend({
   category: z.enum(DOCUMENT_CATEGORIES).optional(),
   status: z.enum(DOCUMENT_STATUSES).optional(),
   investorId: z.string().optional(),

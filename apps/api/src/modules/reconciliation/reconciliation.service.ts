@@ -27,6 +27,9 @@ export interface ItemListQuery extends ListQuery {
   portfolioId?: string;
   date?: string;
   includeSuperseded?: 'true' | 'false';
+  /** Only the items linked to a fill of this order (by id or by ORD- reference): matched items, breaks, custodian-only records and internal-only orphans. */
+  orderId?: string;
+  orderRef?: string;
 }
 
 /** Items whose custodian record is still the current version (superseded history is hidden by default). */
@@ -207,12 +210,147 @@ export class ReconciliationService {
     };
   }
 
+  // ── order scope (post-trade reconciliation of one order) ─────────────────────
+  /**
+   * The order and its fill transactions, found through OrderFill → InvestmentTransaction. The reconciliation `tradeReference` is the broker's
+   * own reference typed in the fill dialog, never the order reference, so an order is tied to its items through the transactions its fills
+   * posted (ReconciliationItem.transactionId), which also covers internal-only orphans.
+   */
+  private async orderWithFills(q: { orderId?: string; orderRef?: string }) {
+    const id = q.orderId?.trim();
+    const ref = q.orderRef?.trim();
+    if (!id && !ref) return null;
+    return this.prisma.order.findFirst({
+      where: id ? { id } : { ref: { equals: ref, mode: 'insensitive' } },
+      select: {
+        id: true,
+        ref: true,
+        status: true,
+        portfolioId: true,
+        security: { select: { ticker: true } },
+        fills: {
+          orderBy: { createdAt: 'asc' },
+          select: { id: true, quantity: true, price: true, executedAt: true, transactionId: true, transaction: { select: { id: true, ref: true, tradeReference: true } } },
+        },
+      },
+    });
+  }
+
+  /** Where-clause for "linked to this order": a fill's transaction, or a custodian record that carries one of the fills' broker references in the same portfolio. */
+  private orderItemWhere(order: NonNullable<Awaited<ReturnType<ReconciliationService['orderWithFills']>>>): Prisma.ReconciliationItemWhereInput {
+    const txIds = order.fills.map((f) => f.transactionId).filter((x): x is string => !!x);
+    const refs = [...new Set(order.fills.map((f) => f.transaction?.tradeReference).filter((x): x is string => !!x))];
+    const or: Prisma.ReconciliationItemWhereInput[] = [];
+    if (txIds.length) or.push({ transactionId: { in: txIds } });
+    if (refs.length) or.push({ portfolioId: order.portfolioId, tradeReference: { in: refs } });
+    return or.length ? { OR: or } : { id: '__order_has_no_fills__' };
+  }
+
+  /**
+   * Post-trade reconciliation of one order: for each fill the broker reference and the custodian match state, read from the same
+   * reconciliation items (and the custodian records received) that the work queue shows.
+   * States: MATCHED, RESOLVED, BREAK (the custodian record differs or needs review), MISSING_AT_CUSTODIAN (a run found no custodian record),
+   * RECEIVED (the custodian record has arrived but no run has compared it yet) and NOT_YET_RECEIVED (no custodian record and no run yet).
+   */
+  async orderPostTrade(idOrRef: string) {
+    const key = idOrRef.trim();
+    const order = await this.orderWithFills(/^ORD-/i.test(key) ? { orderRef: key } : { orderId: key });
+    if (!order) throw new NotFoundException('Order not found');
+    const txIds = order.fills.map((f) => f.transactionId).filter((x): x is string => !!x);
+    const refs = [...new Set(order.fills.map((f) => f.transaction?.tradeReference).filter((x): x is string => !!x))];
+    const [items, received] = await Promise.all([
+      txIds.length
+        ? this.prisma.reconciliationItem.findMany({
+            where: { AND: [LIVE_ITEM, { transactionId: { in: txIds } }] },
+            include: {
+              exceptions: { select: { type: true, status: true, description: true } },
+              execution: { select: { ref: true, custodianAccount: { select: { accountNumber: true, custodianOrg: { select: { name: true } } } } } },
+            },
+          })
+        : Promise.resolve([]),
+      refs.length
+        ? this.prisma.custodianExecution.findMany({
+            where: { isCurrent: true, tradeReference: { in: refs }, custodianAccount: { portfolioId: order.portfolioId } },
+            select: { ref: true, tradeReference: true, custodianAccount: { select: { accountNumber: true, custodianOrg: { select: { name: true } } } } },
+          })
+        : Promise.resolve([]),
+    ]);
+    type FillState = 'MATCHED' | 'RESOLVED' | 'BREAK' | 'MISSING_AT_CUSTODIAN' | 'RECEIVED' | 'NOT_YET_RECEIVED';
+    const fills = order.fills.map((f, i) => {
+      const item = f.transactionId ? items.find((it) => it.transactionId === f.transactionId) : undefined;
+      const tradeReference = f.transaction?.tradeReference ?? null;
+      const rec = tradeReference ? received.find((r) => r.tradeReference === tradeReference) : undefined;
+      const open = item ? item.exceptions.filter((e) => e.status === 'OPEN') : [];
+      let state: FillState;
+      let detail: string;
+      if (item?.status === 'MATCHED') {
+        state = 'MATCHED';
+        detail = 'The custodian record agrees with the internal trade.';
+      } else if (item?.status === 'RESOLVED') {
+        state = 'RESOLVED';
+        detail = 'A break was found and has been resolved.';
+      } else if (item && item.kind === 'INTERNAL_ORPHAN') {
+        state = 'MISSING_AT_CUSTODIAN';
+        detail = 'A reconciliation run found no custodian record for this trade.';
+      } else if (item) {
+        state = 'BREAK';
+        detail = open[0]?.description ?? 'The custodian record differs from the internal trade.';
+      } else if (rec) {
+        state = 'RECEIVED';
+        detail = `The custodian submitted ${rec.ref}; run matching to compare it with the internal trade.`;
+      } else {
+        state = 'NOT_YET_RECEIVED';
+        detail = 'No custodian record has been received for this broker reference yet.';
+      }
+      const src = item?.execution ?? rec ?? null;
+      return {
+        fillId: f.id,
+        seq: i + 1,
+        quantity: f.quantity.toString(),
+        price: f.price.toString(),
+        executedAt: f.executedAt.toISOString(),
+        transactionId: f.transaction?.id ?? null,
+        transactionRef: f.transaction?.ref ?? null,
+        tradeReference,
+        state,
+        detail,
+        itemId: item?.id ?? null,
+        itemStatus: item?.status ?? null,
+        openExceptions: open.length,
+        custodian: src?.custodianAccount.custodianOrg.name ?? null,
+        custodianRef: item?.execution?.ref ?? rec?.ref ?? null,
+        accountNumber: src?.custodianAccount.accountNumber ?? null,
+      };
+    });
+    const count = (s: FillState) => fills.filter((f) => f.state === s).length;
+    const counts = { matched: count('MATCHED'), resolved: count('RESOLVED'), breaks: count('BREAK'), missing: count('MISSING_AT_CUSTODIAN'), received: count('RECEIVED'), notReceived: count('NOT_YET_RECEIVED') };
+    const state: 'NO_FILLS' | 'BREAK' | 'MISSING' | 'WAITING' | 'MATCHED' = fills.length === 0 ? 'NO_FILLS' : counts.breaks ? 'BREAK' : counts.missing ? 'MISSING' : counts.received + counts.notReceived ? 'WAITING' : 'MATCHED';
+    const plural = (c: number, w: string) => `${c} ${w}${c === 1 ? '' : 's'}`;
+    const settled = counts.matched + counts.resolved;
+    const label =
+      state === 'NO_FILLS'
+        ? 'No fills yet'
+        : state === 'MATCHED'
+          ? fills.length === 1
+            ? 'Matched with the custodian'
+            : `All ${fills.length} fills matched`
+          : state === 'BREAK'
+            ? `${plural(counts.breaks, 'break')} to resolve`
+            : state === 'MISSING'
+              ? `${plural(counts.missing, 'fill')} missing at the custodian`
+              : `${settled} of ${fills.length} matched, waiting for the custodian`;
+    return { order: { id: order.id, ref: order.ref, status: order.status, ticker: order.security.ticker }, fills, summary: { total: fills.length, ...counts, state, label } };
+  }
+
   // ── list ────────────────────────────────────────────────────────────────────
   async list(q: ItemListQuery) {
     const search = q.q?.trim();
+    const scoped = !!(q.orderId?.trim() || q.orderRef?.trim());
+    const order = scoped ? await this.orderWithFills(q) : null;
     const where: Prisma.ReconciliationItemWhereInput = {
       AND: [
         q.includeSuperseded === 'true' ? {} : LIVE_ITEM,
+        ...(scoped ? [order ? this.orderItemWhere(order) : { id: '__no_such_order__' }] : []),
         ...(q.bucket ? [bucketWhere(q.bucket)] : []),
         ...(q.status ? [{ status: q.status }] : []),
         ...(q.kind ? [{ kind: q.kind }] : []),

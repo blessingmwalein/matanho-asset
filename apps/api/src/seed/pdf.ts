@@ -1,4 +1,5 @@
-import { PDFDocument, PDFFont, PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { PDFDocument, PDFPage, rgb, StandardFonts } from 'pdf-lib';
+import { pdfSafeText as safe, pdfWrapText as wrap } from '../common/pdf-text';
 
 /**
  * Seed helper: builds REAL, simple, multi-page PDFs (pdf-lib) with synthetic content so
@@ -35,35 +36,6 @@ const INK = rgb(0.09, 0.1, 0.12);
 const MUTED = rgb(0.4, 0.43, 0.48);
 const LINE = rgb(0.85, 0.87, 0.9);
 const HEAD_BG = rgb(0.96, 0.965, 0.975);
-
-function safe(font: PDFFont, text: string): string {
-  const set = font.getCharacterSet();
-  const map: Record<string, string> = { '≈': '~', '−': '-', '→': '->', '≥': '>=', '≤': '<=', '‘': "'", '’': "'", '“': '"', '”': '"', '…': '...', ' ': ' ' };
-  let out = '';
-  for (const ch of text.replace(/\r/g, '')) {
-    const c = map[ch] ?? ch;
-    for (const cc of c) out += set.includes(cc.codePointAt(0)!) || cc === '\n' ? cc : '?';
-  }
-  return out;
-}
-
-function wrap(font: PDFFont, text: string, size: number, maxWidth: number): string[] {
-  const lines: string[] = [];
-  for (const para of safe(font, text).split('\n')) {
-    const words = para.split(/\s+/).filter(Boolean);
-    let line = '';
-    for (const w of words) {
-      const trial = line ? `${line} ${w}` : w;
-      if (font.widthOfTextAtSize(trial, size) <= maxWidth) line = trial;
-      else {
-        if (line) lines.push(line);
-        line = w;
-      }
-    }
-    lines.push(line);
-  }
-  return lines;
-}
 
 export async function buildPdf(spec: PdfSpec): Promise<Buffer> {
   const pdf = await PDFDocument.create();

@@ -8,7 +8,7 @@ import { ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
 import { LimitEngine } from './limit-engine.service';
 import { LimitsService } from './limits.service';
 
-const listQuery = z.object({ status: z.enum(LIMIT_STATUSES).optional(), scope: z.enum(LIMIT_SCOPES).optional(), portfolioId: z.string().optional() });
+export const listQuery = z.object({ status: z.enum(LIMIT_STATUSES).optional(), scope: z.enum(LIMIT_SCOPES).optional(), portfolioId: z.string().optional() });
 const evalQuery = z.object({ portfolioId: z.string().optional() });
 const preTradeSchema = z.object({
   portfolioId: z.string().min(1),

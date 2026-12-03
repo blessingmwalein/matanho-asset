@@ -11,6 +11,35 @@ export interface ScenarioInputs {
 
 export type DecisionState = 'Within' | 'Review' | 'Breach';
 
+/**
+ * A request to load (and optionally run) a focused stress in the scenario lab, parsed from the risk page's query string
+ * (`?tab=scenarios&eq=-20&zwg=0&rates=0&red=0&from=Growth × Listed equity&run=1`, written by the cell drill-through).
+ */
+export interface StressFocus {
+  /** changes on every request, so asking for the same shocks twice still fires */
+  nonce: number;
+  label: string | null;
+  inputs: ScenarioInputs | null;
+  run: boolean;
+}
+
+/** Read a StressFocus from the page's search params; null when the URL does not ask for the scenarios view. */
+export function parseStressFocus(get: (key: string) => string | null): StressFocus | null {
+  if (get('tab') !== 'scenarios') return null;
+  const read = (k: string): number | null => {
+    const raw = get(k);
+    if (raw === null || raw.trim() === '') return null;
+    const v = Number(raw);
+    return Number.isFinite(v) ? v : null;
+  };
+  const eq = read('eq');
+  const zwg = read('zwg');
+  const rates = read('rates');
+  const red = read('red');
+  const inputs = eq === null && zwg === null && rates === null && red === null ? null : { equityShockPct: eq ?? 0, zwgShockPct: zwg ?? 0, ratesBps: rates ?? 0, redemptionPct: red ?? 0 };
+  return { nonce: Date.now(), label: get('from'), inputs, run: get('run') === '1' };
+}
+
 export interface ScenarioResult {
   /** signed contribution to portfolio return, in % of NAV */
   drivers: { equity: number; fx: number; rates: number; redemptions: number };

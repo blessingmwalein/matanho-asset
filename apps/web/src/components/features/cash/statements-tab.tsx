@@ -10,6 +10,7 @@ import { useIdempotencyKey } from '@/lib/idempotency';
 import { Button } from '@/components/ui/button';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import { CASH_KEYS, catDateTime, codeAmount, fromCents, invalidateCash, money, rowsOf, signedMoney, toCents } from './cash-model';
 import { DotTitle, Hint, Notice, SimpleTable, TableBox, Td } from './cash-ui';
@@ -43,11 +44,14 @@ export function StatementsTab({ account, canManage, onImport, openId, onOpen }: 
           <DotTitle>Statement imports</DotTitle>
           <p className="mt-1.5 max-w-[760px] text-[13.5px] leading-snug text-[#5a677c]">External evidence: each imported statement is compared with the ledger. Lines are matched to posted journals by amount to the cent and value date within three days; you confirm or ignore each suggestion.</p>
         </div>
-        <Hint text={canManage ? undefined : 'Needs the cash.manage permission'}>
-          <OsButton disabled={!canManage} onClick={onImport}>
-            <FileUp /> Import statement
-          </OsButton>
-        </Hint>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <ExportMenu dataset="cash-statements" compact params={{ accountId: account.id }} />
+          <Hint text={canManage ? undefined : 'Needs the cash.manage permission'}>
+            <OsButton disabled={!canManage} onClick={onImport}>
+              <FileUp /> Import statement
+            </OsButton>
+          </Hint>
+        </div>
       </div>
       <TableBox>
         {res.isLoading ? (

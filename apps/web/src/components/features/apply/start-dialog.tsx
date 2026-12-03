@@ -18,7 +18,7 @@ const TYPE_OPTIONS = INVESTOR_TYPES.map((v) => ({ value: v, label: INVESTOR_TYPE
 /**
  * First save creates the draft: we need only a legal name and an email, and hand back a private resume link.
  */
-export function StartDialog({ open, onCreated, notice }: { open: boolean; onCreated: (identity: DraftIdentity, values: Values) => void; notice?: string | null }) {
+export function StartDialog({ open, onCreated, notice, extra }: { open: boolean; onCreated: (identity: DraftIdentity, values: Values) => void; notice?: string | null; /** shown under the form (the dialog is modal, so anything that must stay reachable goes here) */ extra?: React.ReactNode }) {
   const form = useForm<Values, unknown, z.output<typeof createDraftSchema>>({ resolver: zodResolver(createDraftSchema) as never, defaultValues: { legalName: '', email: '' } });
   const [error, setError] = React.useState<string | null>(null);
 
@@ -53,6 +53,7 @@ export function StartDialog({ open, onCreated, notice }: { open: boolean; onCrea
             <SelectField name="investorType" label="Investor type" optional options={TYPE_OPTIONS} />
             {error && <p role="alert" className="text-[12px] font-medium text-danger">{error}</p>}
           </form>
+          {extra && <div className="mt-3 text-[12.5px] text-muted-foreground">{extra}</div>}
         </FormProvider>
         <DialogFooter>
           <Button type="submit" form="start-form" variant="primary" loading={create.isPending}>

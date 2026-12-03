@@ -14,9 +14,9 @@ import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Input, Label, Textarea, inputBase } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/controls';
 import { EmptyState, ErrorState } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
 import { csvCell, downloadText } from '@/components/features/market-data/types';
-import { downloadCsv } from '@/components/features/operations/csv';
 import type { BenchmarkRow, IndexImportResult, PerfData } from './types';
 
 const INDEX_TEMPLATE = 'benchmark,assetClass,date,level\nBALANCED,EQUITY,2026-10-31,1204.5300\nBALANCED,FIXED_INCOME,2026-10-31,1081.2200\n';
@@ -367,28 +367,6 @@ export function BenchmarksPanel({ portfolio }: { portfolio: PerfData['portfolio'
   const [assignError, setAssignError] = React.useState<string | null>(null);
   const q = useQuery({ queryKey: ['performance', 'benchmarks'], queryFn: () => api<{ data: BenchmarkRow[] }>('/performance/benchmarks') });
   const rows = q.data?.data ?? [];
-  const exportRegister = () => {
-    if (!rows.length) {
-      toast.info('No benchmarks to export yet.');
-      return;
-    }
-    const header = ['Benchmark key', 'Name', 'Description', 'Active', 'Currency', 'Weights effective from', 'Asset-class weights', 'Coverage', 'Assigned portfolios'];
-    const body = rows.map((b) => [
-      b.key,
-      b.name,
-      b.description ?? '',
-      b.isActive ? 'Yes' : 'No',
-      b.currency,
-      b.weightsEffectiveFrom ? formatDate(b.weightsEffectiveFrom) : '',
-      b.weights.map((w) => `${w.label} ${w.weightPct.toFixed(2)}%`).join(' | '),
-      b.coverage.length ? b.coverage.map((c) => `${c.label}: ${c.levels}${c.from && c.to ? ` (${formatDate(c.from)} to ${formatDate(c.to)})` : ''}`).join(' | ') : 'None',
-      b.portfolios.length ? b.portfolios.map((p) => p.ref).join(', ') : 'Not assigned',
-    ]);
-    const ymd = new Date().toISOString().slice(0, 10);
-    downloadCsv(`benchmark-register-${ymd}.csv`, [header, ...body]);
-    toast.success(`Exported ${rows.length} benchmark${rows.length === 1 ? '' : 's'}.`);
-  };
-
   React.useEffect(() => {
     setPick(portfolio?.benchmarkId ?? '');
     setAssignError(null);
@@ -415,19 +393,20 @@ export function BenchmarksPanel({ portfolio }: { portfolio: PerfData['portfolio'
         title="Benchmark definitions and assignment"
         description="A benchmark is a set of strategic asset-class weights; its return comes from the index levels stored for each class."
         actions={
-          canManage ? (
-            <div className="flex flex-wrap items-center gap-2.5">
-              <OsButton onClick={exportRegister}>
-                <Download /> Export register
-              </OsButton>
-              <OsButton onClick={() => setImportOpen(true)}>
-                <FileUp /> Import index levels
-              </OsButton>
-              <OsButton tone="primary" onClick={() => setNewOpen(true)}>
-                <FilePlus2 /> New benchmark
-              </OsButton>
-            </div>
-          ) : undefined
+          <div className="flex flex-wrap items-center gap-2.5">
+            {/* anyone who can see the register can export it; only maintaining benchmarks needs performance.lock (NX-011) */}
+            <ExportMenu dataset="benchmark-register" label="Export register" />
+            {canManage && (
+              <>
+                <OsButton onClick={() => setImportOpen(true)}>
+                  <FileUp /> Import index levels
+                </OsButton>
+                <OsButton tone="primary" onClick={() => setNewOpen(true)}>
+                  <FilePlus2 /> New benchmark
+                </OsButton>
+              </>
+            )}
+          </div>
         }
       />
       {portfolio && (

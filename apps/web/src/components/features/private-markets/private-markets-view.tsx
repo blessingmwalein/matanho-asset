@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { ChevronDown, Plus } from 'lucide-react';
+import { toast } from 'sonner';
 import { P, formatCompactMoney } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan } from '@/lib/session';
@@ -28,7 +29,7 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'cash', label: 'Cash planning' },
 ];
 
-export function PrivateMarketsView() {
+export function PrivateMarketsView({ focusInvestment }: { focusInvestment?: string }) {
   const [scenario, setScenario] = React.useState<Scenario>('base');
   const [horizon, setHorizon] = React.useState<Horizon>('6M');
   const [tab, setTab] = React.useState<Tab>('overview');
@@ -46,6 +47,30 @@ export function PrivateMarketsView() {
   const data = q.data;
   const loading = q.isLoading;
   const vehicle = React.useMemo(() => inventoryRows(data).find((r) => r.key === vehicleKey) ?? null, [data, vehicleKey]);
+
+  // ?investment=<ref|key>: show the Investments tab, highlight that vehicle's row in the inventory, scroll to it and open its detail
+  const [highlightKey, setHighlightKey] = React.useState<string | null>(null);
+  const handled = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!focusInvestment || !data || handled.current === focusInvestment) return;
+    handled.current = focusInvestment;
+    const want = focusInvestment.trim().toLowerCase();
+    const row = inventoryRows(data).find((r) => r.ref.toLowerCase() === want || r.key.toLowerCase() === want);
+    if (!row) {
+      toast.info(`No private vehicle "${focusInvestment}" in the private book`, { description: 'It may be a portfolio holding rather than a fund vehicle: look for it in Holdings.' });
+      return;
+    }
+    setTab('investments');
+    setHighlightKey(row.key);
+    setVehicleKey(row.key);
+    // let the Investments tab paint, then bring the row into view
+    const t = window.setTimeout(() => document.querySelector('#pm-inventory tr[data-active]')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 250);
+    const off = window.setTimeout(() => setHighlightKey(null), 12_000);
+    return () => {
+      window.clearTimeout(t);
+      window.clearTimeout(off);
+    };
+  }, [focusInvestment, data]);
 
   const act = (e: PmException) => {
     if (e.target.kind === 'vehicle' && e.target.ref) {
@@ -107,7 +132,7 @@ export function PrivateMarketsView() {
             )}
             {(tab === 'overview' || tab === 'investments') && (
               <div className={cn(tab === 'overview' && 'mt-4')}>
-                <InventoryCard data={data} loading={loading} onOpen={setVehicleKey} />
+                <InventoryCard data={data} loading={loading} onOpen={setVehicleKey} highlightKey={highlightKey} />
               </div>
             )}
           </div>

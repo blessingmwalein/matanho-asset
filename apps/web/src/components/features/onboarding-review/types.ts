@@ -13,6 +13,8 @@ export interface ApplicationRow {
   submittedAt: string | null;
   lastSavedAt: string;
   assignedReviewer: string | null;
+  /** staff user who entered the application on the applicant's behalf; null = applicant self-service */
+  createdBy: string | null;
   readinessScore: number;
   missingCount: number;
 }
@@ -65,6 +67,8 @@ export interface ApplicationDetail {
   decidedAt: string | null;
   decidedBy: string | null;
   assignedReviewer: { id: string; name: string | null } | null;
+  /** staff user who entered the application on the applicant's behalf; null = the applicant started it on /apply */
+  createdBy: { id: string; name: string | null } | null;
   investor: { id: string; ref: string; legalName: string } | null;
   payload: Partial<ApplicationPayload>;
   owners: Array<{ id: string; fullName: string; ownershipPercent: string; nationality: string; idReference: string; email: string | null; phone: string | null; isController: boolean }>;
@@ -98,4 +102,18 @@ export interface ApplicationDetail {
   history: Array<{ id: string; action: string; actor: string | null; at: string; before: unknown; after: unknown; metadata: unknown }>;
   readiness: ReadinessResult;
   actions: { startReview: boolean; note: boolean; requestInfo: boolean; approve: boolean; reject: boolean; reopen: boolean };
+  /** Why each action is unavailable to the signed-in user right now (empty = available), computed by the API with the rules the endpoints enforce. */
+  blockers: ActionBlockers;
+  /** Things the approver confirms inside the approval dialog (not reasons to disable the Approve button). */
+  approvalConfirmations: string[];
+  /** One line for the signed-in user: what to do next on this case. */
+  nextStep: string;
+}
+
+export interface ActionBlockers {
+  startReview: string[];
+  requestInfo: string[];
+  approve: string[];
+  reject: string[];
+  reopen: string[];
 }

@@ -1,9 +1,11 @@
 import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnprocessableEntityException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { z } from 'zod';
 import {
   APPLICATION_STATUSES,
   DOCUMENT_SLOTS,
+  P,
   computeReadiness,
   deriveRiskFlags,
   type ApplicationPayload,
@@ -22,6 +24,7 @@ import type { RequestContext } from '../../common/auth/request-context';
 import { buildOrderBy, pageArgs, paged } from '../../common/pagination';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { ReferenceService } from '../../common/references/reference.service';
+import { hashToken } from '../public-onboarding/public-onboarding.service';
 import { SettingsService } from '../settings/settings.service';
 
 export const applicationListSchema = z.object({
@@ -91,6 +94,107 @@ function allowedActions(status: ApplicationStatus) {
   };
 }
 
+/**
+ * Plain-language reasons an action is unavailable to the person looking at the case, computed with the SAME rules the endpoints enforce
+ * (status machine, permission, readiness, maker-checker) so the screen can say why a button is disabled instead of just disabling it.
+ * An empty list means the action can be taken now.
+ */
+export interface ActionBlockers {
+  startReview: string[];
+  requestInfo: string[];
+  approve: string[];
+  reject: string[];
+  reopen: string[];
+}
+
+const statusWords = (s: string) => s.toLowerCase().replace(/_/g, ' ');
+
+function computeBlockers(a: {
+  status: ApplicationStatus;
+  permissions: string[];
+  userId: string;
+  assignedReviewerId: string | null;
+  makerChecker: boolean;
+  readiness: ReadinessResult;
+  uploadedSlots: string[];
+}): ActionBlockers {
+  const { status } = a;
+  const canReview = a.permissions.includes(P.ONBOARDING_REVIEW);
+  const canDecide = a.permissions.includes(P.ONBOARDING_APPROVE);
+  const noReview = 'You do not hold the review permission (onboarding.review).';
+  const noApprove = 'You do not hold the approve permission (onboarding.approve).';
+  const decided = status === 'APPROVED' ? 'This application is already approved.' : status === 'REJECTED' ? 'This application was rejected. Reopen it first.' : null;
+
+  const startReview: string[] = [];
+  if (status === 'DRAFT') startReview.push('The applicant has not submitted this application yet.');
+  else if (status === 'UNDER_REVIEW') startReview.push('The review has already started.');
+  else if (status === 'INFORMATION_REQUESTED') startReview.push('Waiting for the applicant to answer the information request.');
+  else if (decided) startReview.push(decided);
+  if (!canReview) startReview.push(noReview);
+
+  const requestInfo: string[] = [];
+  if (status === 'DRAFT') requestInfo.push('The applicant has not submitted this application yet.');
+  else if (status === 'INFORMATION_REQUESTED') requestInfo.push('Information has already been requested: waiting for the applicant.');
+  else if (decided) requestInfo.push(decided);
+  if (!canReview) requestInfo.push(noReview);
+
+  const approve: string[] = [];
+  if (status === 'SUBMITTED' || status === 'RESUBMITTED') approve.push(`Start the review first (status is ${status === 'RESUBMITTED' ? 'Resubmitted' : 'Submitted'}).`);
+  else if (status === 'APPROVED') approve.push('This application is already approved.');
+  else if (status !== 'UNDER_REVIEW') approve.push(`Status must be Under review (it is ${statusWords(status)}).${status === 'REJECTED' ? ' Reopen it first.' : status === 'INFORMATION_REQUESTED' ? ' It returns to the queue when the applicant resubmits.' : ''}`);
+  if (!canDecide) approve.push(noApprove);
+  if (status !== 'APPROVED') {
+    const missingDocs = DOCUMENT_SLOTS.filter((d) => d.required && !a.uploadedSlots.includes(d.id));
+    if (missingDocs.length) approve.push(`${missingDocs.length} required document${missingDocs.length === 1 ? ' is' : 's are'} missing: ${missingDocs.map((d) => d.title).join(', ')}.`);
+    const otherOpen = a.readiness.missing.filter((m) => m.key !== 'documents');
+    if (otherOpen.length) approve.push(`${otherOpen.length} readiness item${otherOpen.length === 1 ? ' is' : 's are'} open: ${otherOpen.map((m) => m.label).join('; ')}.`);
+  }
+  if (status === 'UNDER_REVIEW' && a.assignedReviewerId === a.userId && a.makerChecker) approve.push('You started this review; an independent approver is required.');
+
+  const reject: string[] = [];
+  if (status === 'SUBMITTED' || status === 'RESUBMITTED') reject.push(`Start the review first (status is ${status === 'RESUBMITTED' ? 'Resubmitted' : 'Submitted'}): an application is rejected while it is under review or waiting for information.`);
+  else if (status === 'DRAFT') reject.push('The applicant has not submitted this application yet.');
+  else if (status === 'APPROVED') reject.push('This application is already approved and cannot be rejected.');
+  else if (status === 'REJECTED') reject.push('This application is already rejected.');
+  if (!canDecide) reject.push(noApprove);
+
+  const reopen: string[] = [];
+  if (status !== 'REJECTED') reopen.push(`Only a rejected application can be reopened (it is ${statusWords(status)}).`);
+  if (!canDecide) reopen.push(noApprove);
+
+  return { startReview, requestInfo, approve, reject, reopen };
+}
+
+/** One line telling the signed-in user what to do next, from the same facts as the blockers. */
+function nextStepFor(a: { status: ApplicationStatus; blockers: ActionBlockers; flags: string[]; readiness: ReadinessResult; uploadedSlots: string[]; makerChecker: boolean }): string {
+  const { status, blockers: b } = a;
+  switch (status) {
+    case 'DRAFT':
+      return 'The applicant has not submitted yet: there is nothing to review.';
+    case 'INFORMATION_REQUESTED':
+      return b.reject.length === 0 ? 'Waiting for the applicant to answer the information request. You can still reject the application with a reason.' : 'Waiting for the applicant to answer the information request.';
+    case 'SUBMITTED':
+    case 'RESUBMITTED':
+      return b.startReview.length === 0
+        ? `Start the review to assign yourself${a.makerChecker ? '. Whoever starts a review cannot also approve it: a different person holding the approve permission must' : ''}.`
+        : 'A reviewer holding the review permission must start the review.';
+    case 'UNDER_REVIEW': {
+      if (b.approve.length === 0) return a.flags.length ? `Review the ${a.flags.length} declaration flag${a.flags.length === 1 ? '' : 's'}, then approve (acknowledging them) or reject with a reason.` : 'Approve to create the investor record, or reject with a reason.';
+      const missingDocs = DOCUMENT_SLOTS.filter((d) => d.required && !a.uploadedSlots.includes(d.id));
+      if (missingDocs.length) return `Request the missing document${missingDocs.length === 1 ? '' : 's'} from the applicant (${missingDocs.slice(0, 3).map((d) => d.title).join(', ')}${missingDocs.length > 3 ? `, and ${missingDocs.length - 3} more` : ''}), then approve.`;
+      if (a.readiness.missing.length) return 'Resolve the open readiness items (request them from the applicant), then approve.';
+      if (b.approve.some((r) => r.startsWith('You started'))) return 'Ask a different approver to decide this case. You can still add notes, request information or reject.';
+      return 'Ask a compliance officer who holds the approve permission to decide this case.';
+    }
+    case 'APPROVED':
+      return 'Approved. Open the investor record to set up the portfolio mandate.';
+    case 'REJECTED':
+      return b.reopen.length === 0 ? 'Rejected. Reopen the case to continue the review.' : 'Rejected. Only an approver can reopen it.';
+    default:
+      return '';
+  }
+}
+
 const snapshot = (a: { status: string; assignedReviewerId: string | null; decidedById: string | null; decidedAt: Date | null; decisionReason: string | null }) => ({
   status: a.status,
   assignedReviewerId: a.assignedReviewerId,
@@ -145,7 +249,7 @@ export class ApplicationsService {
       }),
       this.prisma.investorApplication.count({ where }),
     ]);
-    const reviewers = await this.userNames(rows.map((r) => r.assignedReviewerId));
+    const reviewers = await this.userNames(rows.flatMap((r) => [r.assignedReviewerId, r.createdById]));
     const data = rows.map((r) => {
       const readiness = computeReadiness(effectivePayload(r), uploadedSlots(r.documents));
       return {
@@ -161,6 +265,8 @@ export class ApplicationsService {
         submittedAt: r.submittedAt,
         lastSavedAt: r.lastSavedAt,
         assignedReviewer: r.assignedReviewerId ? (reviewers.get(r.assignedReviewerId) ?? null) : null,
+        /** the staff user who entered this application on an applicant's behalf (null = applicant self-service) */
+        createdBy: r.createdById ? (reviewers.get(r.createdById) ?? null) : null,
         readinessScore: readiness.score,
         missingCount: readiness.missing.length,
       };
@@ -178,7 +284,7 @@ export class ApplicationsService {
     return { total, pending, byStatus };
   }
 
-  async detail(id: string) {
+  async detail(ctx: RequestContext, id: string) {
     const app = await this.prisma.investorApplication.findUnique({
       where: { id },
       include: {
@@ -200,12 +306,16 @@ export class ApplicationsService {
       orderBy: { createdAt: 'desc' },
       take: 60,
     });
-    const names = await this.userNames([app.assignedReviewerId, app.decidedById]);
+    const names = await this.userNames([app.assignedReviewerId, app.decidedById, app.createdById]);
 
     const payload = effectivePayload(app as unknown as FullApplication);
-    const readiness: ReadinessResult = computeReadiness(payload, uploadedSlots(app.documents));
+    const uploaded = uploadedSlots(app.documents);
+    const readiness: ReadinessResult = computeReadiness(payload, uploaded);
     const flags = Array.from(new Set([...(app.riskFlags ?? []), ...deriveRiskFlags(payload)]));
     const slotTitle = new Map(DOCUMENT_SLOTS.map((s) => [s.id, s]));
+    const status = app.status as ApplicationStatus;
+    const makerChecker = await this.settings.makerChecker('onboarding');
+    const blockers = computeBlockers({ status, permissions: ctx.permissions, userId: ctx.userId, assignedReviewerId: app.assignedReviewerId, makerChecker, readiness, uploadedSlots: uploaded });
 
     return {
       id: app.id,
@@ -222,6 +332,8 @@ export class ApplicationsService {
       decidedAt: app.decidedAt,
       decidedBy: app.decidedById ? (names.get(app.decidedById) ?? null) : null,
       assignedReviewer: app.assignedReviewerId ? { id: app.assignedReviewerId, name: names.get(app.assignedReviewerId) ?? null } : null,
+      /** the staff user who entered this application on the applicant's behalf; null = the applicant started it on /apply */
+      createdBy: app.createdById ? { id: app.createdById, name: names.get(app.createdById) ?? null } : null,
       investor: app.investor,
       payload,
       owners: app.owners.map((o) => ({
@@ -297,7 +409,13 @@ export class ApplicationsService {
         metadata: h.metadata,
       })),
       readiness,
-      actions: allowedActions(app.status as ApplicationStatus),
+      actions: allowedActions(status),
+      /** why each action is unavailable to the signed-in user right now (empty = available); the same rules the endpoints enforce */
+      blockers,
+      /** things the approver must still confirm inside the approval itself (the dialog), not reasons to disable the button */
+      approvalConfirmations: flags.length && status !== 'APPROVED' && status !== 'REJECTED' ? [`Declaration flags must be acknowledged: ${flags.join('; ')}.`] : [],
+      /** one line: what the signed-in user should do next on this case */
+      nextStep: nextStepFor({ status, blockers, flags, readiness, uploadedSlots: uploaded, makerChecker }),
     };
   }
 
@@ -306,6 +424,35 @@ export class ApplicationsService {
     if (!uniq.length) return new Map();
     const users = await this.prisma.user.findMany({ where: { id: { in: uniq } }, select: { id: true, name: true } });
     return new Map(users.map((u) => [u.id, u.name]));
+  }
+
+  // ── staff-created application ─────────────────────────────────────────────
+  /**
+   * A blank DRAFT created by a staff member on an applicant's behalf, attributed to them (`createdById`) and audited. It is the same record the
+   * public wizard edits, reached with the same private resume token (returned once here, only its hash is stored), so a refresh of the staff page
+   * resumes THIS draft and nobody else's. Staff never receive another person's token: it cannot be read back.
+   */
+  async createStaffDraft(ctx: RequestContext) {
+    const resumeToken = randomBytes(24).toString('base64url');
+    const app = await this.prisma.$transaction(async (tx) => {
+      const reference = await this.refs.application(tx);
+      const created = await tx.investorApplication.create({
+        data: { reference, status: 'DRAFT', step: 0, resumeTokenHash: hashToken(resumeToken), payload: {}, createdById: ctx.userId },
+      });
+      await this.audit.record(
+        {
+          ctx,
+          entityType: 'InvestorApplication',
+          entityId: created.id,
+          action: 'APPLICATION_STAFF_DRAFT_CREATED',
+          after: { reference, status: 'DRAFT', createdById: ctx.userId },
+          metadata: { reference, channel: 'STAFF', createdByName: ctx.name },
+        },
+        tx,
+      );
+      return created;
+    });
+    return { id: app.id, reference: app.reference, resumeToken, createdBy: { id: ctx.userId, name: ctx.name } };
   }
 
   // ── workflow ──────────────────────────────────────────────────────────────

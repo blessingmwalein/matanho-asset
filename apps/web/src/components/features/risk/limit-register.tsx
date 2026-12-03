@@ -8,7 +8,7 @@ import { CircleAlert, FilePlus2, X } from 'lucide-react';
 import { ASSET_CLASS_LABELS, LIMIT_ACTION_LABELS, LIMIT_METRIC_LABELS, LIMIT_STATUSES, LIMIT_STATUS_LABELS, P, formatDate, limitDecisionSchema, retireLimitSchema, type AssetClass, type LimitMetric, type LimitStatus } from '@nexus/shared';
 import { ApiError, api } from '@/lib/api';
 import { useIdempotencyKey } from '@/lib/idempotency';
-import { useCan } from '@/lib/session';
+import { useCan, useSession } from '@/lib/session';
 import { Button } from '@/components/ui/button';
 import { ConfirmDialog, Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
@@ -23,12 +23,15 @@ const STATUS_RANK: Record<LimitStatus, number> = { PENDING_APPROVAL: 0, DRAFT: 1
 const STATE_CHIP = { within: { tone: 'green', label: 'Within' }, amber: { tone: 'amber', label: 'Amber' }, breach: { tone: 'red', label: 'Breach' } } as const;
 
 export interface LimitFocus {
-  metric: LimitMetric;
+  /** show the limits of one metric (and asset class) */
+  metric?: LimitMetric;
   assetClass?: AssetClass | null;
+  /** show one limit by reference together with every version of it (its revisions, drafts and retired versions) */
+  ref?: string;
 }
 
 type DecisionKind = 'submit' | 'approve' | 'reject' | 'retire' | 'delete';
-interface Decision {
+export interface Decision {
   kind: DecisionKind;
   limit: Limit;
 }
@@ -36,13 +39,13 @@ interface Decision {
 const DONE: Record<DecisionKind, (l: Limit) => { title: string; description?: string }> = {
   submit: (l) => ({ title: `${l.ref} submitted for approval`, description: 'An independent approver can now approve or return it.' }),
   approve: (l) => ({ title: `${l.ref} approved and now in force`, description: l.supersedesId ? 'The version it replaces has been retired.' : undefined }),
-  reject: (l) => ({ title: `${l.ref} returned to draft`, description: 'The reason is kept on the limit for the author.' }),
+  reject: (l) => ({ title: `${l.ref} rejected and returned to its author`, description: 'The reason is kept on the limit for the author.' }),
   retire: (l) => ({ title: `${l.ref} retired`, description: 'It is no longer evaluated or enforced.' }),
   delete: (l) => ({ title: `Draft ${l.ref} deleted` }),
 };
 
 /** All limit lifecycle calls (submit / approve / return / retire / delete). The API's own message is shown verbatim, including the maker-checker 403. */
-function useLimitAction(onDone: () => void) {
+export function useLimitAction(onDone: () => void) {
   const qc = useQueryClient();
   const key = useIdempotencyKey();
   const [error, setError] = React.useState<string | null>(null);
@@ -74,7 +77,7 @@ function ErrorBanner({ message }: { message: string }) {
 }
 
 /** Approve (optional note), return to draft (reason) and retire (reason). */
-function NoteDialog({ decision, onClose, act }: { decision: Decision | null; onClose: () => void; act: ReturnType<typeof useLimitAction> }) {
+export function NoteDialog({ decision, onClose, act }: { decision: Decision | null; onClose: () => void; act: ReturnType<typeof useLimitAction> }) {
   const [text, setText] = React.useState('');
   const [fieldError, setFieldError] = React.useState<string | null>(null);
   const kind = decision?.kind;
@@ -89,7 +92,7 @@ function NoteDialog({ decision, onClose, act }: { decision: Decision | null; onC
 
   const copy = {
     approve: { title: `Approve ${l.ref}`, description: `${l.name} will become the version in force${l.supersedesId ? ' and the version it replaces will be retired' : ''}.`, label: 'Approval note', optional: true, cta: 'Approve limit', tone: 'primary' as const },
-    reject: { title: `Return ${l.ref} to draft`, description: 'The author sees your reason and can revise and resubmit.', label: 'Reason for returning', optional: false, cta: 'Return to draft', tone: 'primary' as const },
+    reject: { title: `Reject ${l.ref}`, description: `It goes back to its author as a draft with your reason; the author can change it and submit it again.${l.supersedesId ? ' The version in force keeps applying meanwhile.' : ''}`, label: 'Reason for rejecting', optional: false, cta: 'Reject and return to author', tone: 'primary' as const },
     retire: { title: `Retire ${l.ref}`, description: 'A retired limit is no longer evaluated or enforced. This cannot be undone; draft a new limit to bring it back.', label: 'Reason for retiring', optional: false, cta: 'Retire limit', tone: 'destructive' as const },
   }[kind];
 
@@ -142,6 +145,14 @@ function NoteDialog({ decision, onClose, act }: { decision: Decision | null; onC
   );
 }
 
+/** Why the current user cannot approve this limit (they authored or submitted it), or null when they can. The server enforces the same rule. */
+export function authoredBy(l: Pick<Limit, 'createdById' | 'submittedById'>, me: string | undefined): string | null {
+  if (!me) return null;
+  if (l.createdById === me) return 'You authored this limit: an independent approver must approve it.';
+  if (l.submittedById === me) return 'You submitted this limit: an independent approver must approve it.';
+  return null;
+}
+
 function CellLine({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="leading-snug">
@@ -160,6 +171,7 @@ export function LimitRegisterSheet({ open, onOpenChange, focus, onClearFocus }: 
   const canManage = can(P.LIMITS_MANAGE);
   const canApprove = can(P.LIMITS_APPROVE);
   const canSettings = can(P.ADMIN_SETTINGS);
+  const me = useSession().data?.id;
   const list = useLimits(open);
   const evalQ = useLimitEvaluation(open);
   const [tab, setTab] = React.useState<'all' | LimitStatus>('all');
@@ -168,7 +180,15 @@ export function LimitRegisterSheet({ open, onOpenChange, focus, onClearFocus }: 
   const act = useLimitAction(() => setDecision(null));
 
   const all = React.useMemo(() => list.data ?? [], [list.data]);
-  const scoped = React.useMemo(() => (focus ? all.filter((l) => l.metric === focus.metric && (!focus.assetClass || l.assetClass === focus.assetClass)) : all), [all, focus]);
+  const scoped = React.useMemo(() => {
+    if (!focus) return all;
+    if (focus.ref) {
+      // one limit and every version of it: same scope, portfolio, metric and asset class
+      const target = all.find((l) => l.ref === focus.ref);
+      return target ? all.filter((l) => l.scope === target.scope && l.portfolioId === target.portfolioId && l.metric === target.metric && l.assetClass === target.assetClass) : all.filter((l) => l.ref === focus.ref);
+    }
+    return all.filter((l) => l.metric === focus.metric && (!focus.assetClass || l.assetClass === focus.assetClass));
+  }, [all, focus]);
   const counts = React.useMemo(() => {
     const c: Record<string, number> = { all: scoped.length };
     for (const s of LIMIT_STATUSES) c[s] = scoped.filter((l) => l.status === s).length;
@@ -208,7 +228,7 @@ export function LimitRegisterSheet({ open, onOpenChange, focus, onClearFocus }: 
         >
           <div className="space-y-4 p-5">
             <div className="rounded-[10px] border border-[#d3e0ff] bg-[#f3f7ff] px-3.5 py-3 text-[13px] leading-relaxed text-[#2b3f6b]">
-              <b>Draft → Pending approval → Active.</b> When the limit maker-checker policy is on, the approver must be different from both the author and the person who submitted the limit; the server refuses a self-approval.
+              <b>Draft → Pending approval → Active.</b> A limit in force is never edited in place: <b>Propose change</b> saves a revision, an independent approver approves or rejects it, and only then does it replace the version in force. A draft can be edited directly until it is submitted. When the limit maker-checker policy is on, the approver must be different from both the author and the person who submitted the limit; the server refuses a self-approval.
               {canSettings && (
                 <>
                   {' '}
@@ -227,8 +247,7 @@ export function LimitRegisterSheet({ open, onOpenChange, focus, onClearFocus }: 
               <PillTabs tabs={tabs} value={tab} onChange={setTab} />
               {focus && (
                 <button type="button" onClick={onClearFocus} className="inline-flex items-center gap-1.5 rounded-[8px] bg-[#eef3ff] px-2.5 py-1.5 text-[12.5px] font-bold text-[#2052dc] hover:bg-[#e3ebff]">
-                  Showing {LIMIT_METRIC_LABELS[focus.metric]}
-                  {focus.assetClass ? ` · ${ASSET_CLASS_LABELS[focus.assetClass]}` : ''} <X className="size-3.5" /> Show all
+                  {focus.ref ? `Showing ${focus.ref} and its versions` : `Showing ${focus.metric ? LIMIT_METRIC_LABELS[focus.metric] : 'limits'}${focus.assetClass ? ` · ${ASSET_CLASS_LABELS[focus.assetClass]}` : ''}`} <X className="size-3.5" /> Show all
                 </button>
               )}
             </div>
@@ -326,23 +345,30 @@ export function LimitRegisterSheet({ open, onOpenChange, focus, onClearFocus }: 
                                     </Button>
                                   </>
                                 )}
-                                {l.status === 'PENDING_APPROVAL' && canApprove && (
-                                  <>
-                                    <Button variant="primary" size="sm" onClick={() => setDecision({ kind: 'approve', limit: l })}>
-                                      Approve
-                                    </Button>
-                                    <Button variant="secondary" size="sm" onClick={() => setDecision({ kind: 'reject', limit: l })}>
-                                      Return
-                                    </Button>
-                                  </>
-                                )}
+                                {l.status === 'PENDING_APPROVAL' &&
+                                  (canApprove ? (
+                                    <>
+                                      <Button variant="primary" size="sm" disabled={!!authoredBy(l, me)} title={authoredBy(l, me) ?? undefined} onClick={() => setDecision({ kind: 'approve', limit: l })}>
+                                        Approve
+                                      </Button>
+                                      <Button variant="secondary" size="sm" onClick={() => setDecision({ kind: 'reject', limit: l })}>
+                                        Reject
+                                      </Button>
+                                      {authoredBy(l, me) && <span className="basis-full text-right text-[11.5px] leading-snug text-[#8c5a0b]">{authoredBy(l, me)}</span>}
+                                    </>
+                                  ) : (
+                                    <span className="basis-full text-right text-[11.5px] leading-snug text-[#8c5a0b]">Waiting for an approver: approving needs the limits.approve permission.</span>
+                                  ))}
                                 {l.status === 'ACTIVE' && (
                                   <>
-                                    {canManage && (
-                                      <Button variant="secondary" size="sm" disabled={revisionOf.has(l.id)} title={revisionOf.has(l.id) ? `Revision ${revisionOf.get(l.id)?.ref} is already in progress` : undefined} onClick={() => setForm({ mode: 'revise', limit: l })}>
-                                        Revise
+                                    {canManage ? (
+                                      <Button variant="secondary" size="sm" disabled={revisionOf.has(l.id)} title={revisionOf.has(l.id) ? `Revision ${revisionOf.get(l.id)?.ref} is already open` : 'Propose a change: saved as a revision that an independent approver must approve'} onClick={() => setForm({ mode: 'revise', limit: l })}>
+                                        Propose change
                                       </Button>
+                                    ) : (
+                                      <span className="basis-full text-right text-[11.5px] leading-snug text-[#8c5a0b]">Proposing a change needs the limits.manage permission.</span>
                                     )}
+                                    {canManage && revisionOf.has(l.id) && <span className="basis-full text-right text-[11.5px] leading-snug text-[#8c5a0b]">Revision {revisionOf.get(l.id)?.ref} is already open.</span>}
                                     {canApprove && (
                                       <Button variant="destructive" size="sm" onClick={() => setDecision({ kind: 'retire', limit: l })}>
                                         Retire

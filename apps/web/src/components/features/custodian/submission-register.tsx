@@ -8,6 +8,7 @@ import { api, type Paged } from '@/lib/api';
 import { useListState } from '@/lib/use-list-state';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
+import { ExportMenu } from '@/components/os/export-menu';
 import { ReconStatusLabel, StatusIndicator, Tag } from '@/components/nx/status';
 import { cn } from '@/lib/utils';
 import { referenceOf, summaryOf, type AccountOption, type SubmissionRow } from './types';
@@ -128,7 +129,7 @@ export function SubmissionRegister({
 
   return (
     <div className={cn('min-w-0', className)}>
-      <FilterBar>
+      <FilterBar right={internal ? <ExportMenu dataset="custodian-submissions" compact params={list.params} /> : undefined}>
         <SearchInput value={list.state.q} onChange={list.setQ} placeholder={internal ? 'Search reference, ticker, account, custodian…' : 'Search reference, ticker, account…'} />
         {internal && (
           <FilterSelect

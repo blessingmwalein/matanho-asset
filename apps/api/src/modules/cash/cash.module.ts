@@ -16,5 +16,7 @@ import { WithdrawalsService } from './withdrawals.service';
   imports: [CashCoreModule, PortfoliosModule],
   controllers: [CashController],
   providers: [LedgerService, HoldsService, WithdrawalsService, StatementService],
+  // read by the exports module (the cash tabs' ledger, withdrawals and statement lists)
+  exports: [LedgerService, WithdrawalsService, StatementService],
 })
 export class CashModule {}

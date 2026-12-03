@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { Panel } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsPageHeader } from '@/components/os/os-ui';
 import { SimpleStatus, Tag } from '@/components/nx/status';
 import { portfolioOptionLabel, type HoldingRow, type PortfolioOption } from './types';
@@ -21,9 +22,24 @@ interface HoldingsPage extends Paged<Row> {
   summary: { totalMarketValue: string; count: number };
 }
 
-export function HoldingsRegister({ initialPortfolioId }: { initialPortfolioId?: string }) {
+/**
+ * `initialPortfolioId`, `initialAssetClass` and `initialQ` come from the page's query string (`?portfolioId=&assetClass=&q=`), so other
+ * pages can deep-link into a filtered register (the risk drill-through opens one portfolio and one security this way).
+ */
+export function HoldingsRegister({ initialPortfolioId, initialAssetClass, initialQ }: { initialPortfolioId?: string; initialAssetClass?: string; initialQ?: string }) {
   const router = useRouter();
-  const list = useListState({ sort: 'marketValue', filters: { portfolioId: initialPortfolioId } });
+  const list = useListState({ sort: 'marketValue', filters: { portfolioId: initialPortfolioId, assetClass: initialAssetClass } });
+  React.useEffect(() => {
+    if (initialQ) list.setQ(initialQ);
+    // once, on arrival
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // "Clear filters" must clear the filters the link set too (reset() alone returns to them)
+  const clearAll = () => {
+    list.reset();
+    list.setFilter('portfolioId', undefined);
+    list.setFilter('assetClass', undefined);
+  };
   const query = useQuery({
     queryKey: ['holdings', list.params],
     queryFn: () => api<HoldingsPage>('/holdings', { query: list.params }),
@@ -86,9 +102,9 @@ export function HoldingsRegister({ initialPortfolioId }: { initialPortfolioId?: 
 
   return (
     <>
-      <OsPageHeader eyebrow="Portfolios · Holdings" title="Holdings" description="All positions across portfolios. Open a portfolio to add, edit or confirm draft holdings." />
+      <OsPageHeader eyebrow="Portfolios · Holdings" title="Holdings" description="All positions across portfolios. Open a portfolio to add, edit or confirm draft holdings." actions={<ExportMenu dataset="holdings" params={list.params} />} />
       <Panel>
-        <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={list.reset}>Clear filters</Button> : undefined}>
+        <FilterBar right={hasFilters ? <Button variant="tertiary" size="sm" onClick={clearAll}>Clear filters</Button> : undefined}>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search security, portfolio, investor…" />
           <FilterSelect label="Portfolio" value={f.portfolioId} onChange={(v) => list.setFilter('portfolioId', v)} options={(portfolios.data ?? []).map((p) => ({ value: p.id, label: portfolioOptionLabel(p) }))} />
           <FilterSelect label="Asset class" value={f.assetClass} onChange={(v) => list.setFilter('assetClass', v)} options={ASSET_CLASSES.map((a) => ({ value: a, label: ASSET_CLASS_LABELS[a] }))} />

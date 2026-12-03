@@ -8,7 +8,9 @@ import { LimitEngine } from '../limits/limit-engine.service';
 import { LimitsService } from '../limits/limits.service';
 import { LiquidityService } from '../liquidity/liquidity.service';
 import { compareLimits, isoDate, issuerShortName, latestEffective, limitKey, limitLabel, liquidityFloor } from './limit-view';
-import { RiskCalcService, SLEEVES, bookExposure, sleeveOf, type Sleeve, type VarBook, type VarPosition } from './risk-calc';
+import { LOCAL_EXCHANGES, RiskCalcService, SLEEVES, bookExposure, sleeveOf, type Sleeve, type VarBook, type VarPosition } from './risk-calc';
+import { computeLoadings, type LoadingHolding, type LoadingMatrix } from './factor-loadings';
+import type { ReturnSeries } from '../market-data/price.service';
 import { indicative } from './sample-data';
 
 /**
@@ -43,7 +45,10 @@ const STALE_DAYS = 5;
 const DAY = 86400000;
 
 const FACTORS = ['Growth', 'Rates', 'FX', 'Credit', 'Liquidity'] as const;
-/** Indicative loading of each factor on each sleeve (0..1). */
+/**
+ * Indicative loading of each factor on each sleeve (0..1). These constants are only the FALLBACK: `computeLoadings` replaces them with values
+ * measured from holdings and stored prices wherever that data exists (see factor-loadings.ts); each heatmap cell says which it used.
+ */
 const LOADINGS: Record<(typeof FACTORS)[number], Record<Sleeve, number>> = {
   Growth: { listed: 1, fixed: 0.1, private: 0.8, real: 0.4, cash: 0 },
   Rates: { listed: 0.3, fixed: 1, private: 0.4, real: 0.5, cash: 0.05 },
@@ -151,6 +156,8 @@ const r1 = (n: number) => Math.round(n * 10) / 10;
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const ratio = (a: number, b: number) => (b > 0 ? a / b : 0);
+/** Heatmap score of one cell: factor loading x a weight scaler of the sleeve (0.35 + 1.8 x weight, capped at 1) x 100. One formula for the map and the cell drill-through. */
+const cellScore = (loading: number, sleeveWeightPct: number) => Math.round(clamp(loading * clamp(0.35 + 1.8 * (sleeveWeightPct / 100), 0, 1) * 100, 2, 98));
 
 /** Same formula as the browser Scenario Lab (apps/web components/features/risk/scenario.ts). */
 export function scenarioImpact(
@@ -462,20 +469,28 @@ export class RiskInsightsService {
 
     // ── indicative blocks ────────────────────────────────────────────────────
     // REAL: historical-simulation VaR / expected shortfall from stored price returns (null + reason when history is too short)
-    const riskMeasures = await this.riskMeasures(holdings, commitments);
+    const loaded = await this.riskCalc.loadReturns(holdings.map((h) => h.securityId));
+    const riskMeasures = await this.riskMeasures(holdings, commitments, loaded);
+    const loadings = this.loadingsFor(holdings, commitments, loaded.series);
     const severeStressPct = r2(
       riskMeasures.available && typeof riskMeasures.var1dPct === 'number'
         ? -Math.max(Math.abs(severe.total), riskMeasures.var1dPct * 2)
         : severe.total,
     );
 
-    const scores = FACTORS.map((f) =>
-      SLEEVES.map((s) => {
-        const base = LOADINGS[f][s.key] * clamp(0.35 + 1.8 * (w(s.key) / 100), 0, 1) * 100;
-        return Math.round(clamp(base, 2, 98));
-      }),
-    );
-    const heatmap = indicative({ rows: FACTORS.map((f) => f), cols: SLEEVES.map((s) => ({ key: s.key, label: s.short })), scores });
+    const scores = FACTORS.map((f) => SLEEVES.map((s) => cellScore(loadings[f][s.key].value, w(s.key))));
+    const basis = FACTORS.map((f) => SLEEVES.map((s) => loadings[f][s.key].basis));
+    const computedCells = basis.flat().filter((b) => b === 'computed').length;
+    const heatmap = indicative({
+      rows: FACTORS.map((f) => f),
+      cols: SLEEVES.map((s) => ({ key: s.key, label: s.short })),
+      scores,
+      // which cells use a loading measured from holdings and stored prices and which still use an indicative constant
+      basis,
+      computedCells,
+      totalCells: basis.flat().length,
+      note: 'Weights come from holdings. FX, Growth and Rates loadings are measured from holdings and stored prices where the data exists; Credit and Liquidity loadings and any cell without enough price history use indicative constants.',
+    });
 
     const sleeves = SLEEVES.map((s) => {
       const positions =
@@ -656,10 +671,11 @@ export class RiskInsightsService {
   }
 
   /**
-   * REAL: one heatmap cell (factor × sleeve) drill-through for the dashboard risk modal. Contributors come from current
-   * holdings (and fund NAV for the private sleeve); the risk contribution and severe-stress figures scale the whole-book
-   * VaR by the cell's indicative score; the matched limit (when one exists for this factor/sleeve) is the real active
-   * limit, not a sample. Lineage records cite the same holdings snapshot and risk-model version used above.
+   * One heatmap cell (factor × sleeve) drill-through for the risk page and dashboard modal. Contributors come from current holdings
+   * (and fund NAV for the private sleeve) with their own line-item detail (quantity, price and date, portfolio, weight, share of the cell
+   * score, headroom to the matched limit); the matched limit (when one exists for this factor/sleeve) is the real active limit. The
+   * cell's loading is computed from holdings and stored prices where that data exists (same function as the heatmap), and the response
+   * says which values are still indicative (`basis`). Lineage records cite the same holdings snapshot and risk-model version.
    */
   async cellDetail(factorParam: string, sleeveParam: string) {
     const factor = FACTORS.find((f) => f.toLowerCase() === factorParam.toLowerCase());
@@ -672,70 +688,173 @@ export class RiskInsightsService {
         select: {
           portfolioId: true,
           securityId: true,
+          quantity: true,
+          currentPrice: true,
           marketValue: true,
           currency: true,
+          valuationDate: true,
+          priceSource: true,
           updatedAt: true,
           portfolio: { select: { id: true, ref: true, name: true } },
           security: { select: { ticker: true, name: true, assetClass: true, exchange: true, currency: true } },
         },
       }),
-      this.prisma.commitment.findMany({ where: { status: 'ACTIVE' }, select: { id: true, nav: true, fund: { select: { ref: true, name: true } }, investor: { select: { legalName: true } } } }),
+      this.prisma.commitment.findMany({ where: { status: 'ACTIVE' }, select: { id: true, nav: true, asOf: true, fund: { select: { ref: true, name: true } }, investor: { select: { legalName: true } } } }),
       this.limitEngine.evaluate(),
       this.limitsService.list({}),
     ]);
 
     const book = bookExposure(holdings, commitments.reduce((a, c) => a.add(D(c.nav)), D(0)));
-    const { w } = book;
+    const { w, portfolioNav } = book;
     const sleeveWeightPct = r2(w(sleeve.key));
 
+    // one price query serves the loading and the book VaR
+    const loaded = await this.riskCalc.loadReturns(holdings.map((h) => h.securityId));
+    const loadings = this.loadingsFor(holdings, commitments, loaded.series);
+    const loading = loadings[factor][sleeve.key];
     // same formula as the heatmap in overview()
-    const score = Math.round(clamp(LOADINGS[factor][sleeve.key] * clamp(0.35 + 1.8 * (sleeveWeightPct / 100), 0, 1) * 100, 2, 98));
+    const score = cellScore(loading.value, sleeveWeightPct);
 
-    const positions =
+    type Position = {
+      kind: 'HOLDING' | 'FUND_NAV';
+      securityId: string | null;
+      ticker: string;
+      name: string;
+      marketValue: Prisma.Decimal;
+      currency: string;
+      exposureType: string;
+      portfolioId: string | null;
+      portfolio: { id: string; ref: string; name: string } | null;
+      assetClass: AssetClass | null;
+      quantity: string | null;
+      price: string | null;
+      priceDate: string | null;
+      priceSource: string | null;
+      /** fund NAV: the investor holding it */
+      investor: string | null;
+    };
+    const toHolding = (h: (typeof holdings)[number], exposureType: string): Position => ({
+      kind: 'HOLDING',
+      securityId: h.securityId,
+      ticker: h.security.ticker,
+      name: h.security.name,
+      marketValue: D(h.marketValue),
+      currency: h.currency,
+      exposureType,
+      portfolioId: h.portfolio.id,
+      portfolio: h.portfolio,
+      assetClass: h.security.assetClass,
+      quantity: h.quantity.toString(),
+      price: h.currentPrice.toString(),
+      priceDate: toISODate(h.valuationDate),
+      priceSource: h.priceSource,
+      investor: null,
+    });
+    const positions: Position[] =
       sleeve.key === 'private'
         ? [
-            ...holdings
-              .filter((h) => sleeveOf(h.security.assetClass) === 'private')
-              .map((h) => ({ ticker: h.security.ticker, name: h.security.name, marketValue: D(h.marketValue), exposureType: 'Private investment', portfolioId: h.portfolio.id as string | null })),
-            ...commitments.map((c) => ({ ticker: c.fund.ref, name: `${c.investor.legalName} · ${c.fund.name}`, marketValue: D(c.nav), exposureType: 'Fund NAV look-through', portfolioId: null as string | null })),
+            ...holdings.filter((h) => sleeveOf(h.security.assetClass) === 'private').map((h) => toHolding(h, 'Private investment')),
+            ...commitments.map(
+              (c): Position => ({
+                kind: 'FUND_NAV',
+                securityId: null,
+                ticker: c.fund.ref,
+                name: `${c.investor.legalName} · ${c.fund.name}`,
+                marketValue: D(c.nav),
+                currency: 'USD',
+                exposureType: 'Fund NAV look-through',
+                portfolioId: null,
+                portfolio: null,
+                assetClass: null,
+                quantity: null,
+                price: null,
+                priceDate: toISODate(c.asOf),
+                priceSource: 'Fund NAV statement',
+                investor: c.investor.legalName,
+              }),
+            ),
           ]
-        : holdings
-            .filter((h) => sleeveOf(h.security.assetClass) === sleeve.key)
-            .map((h) => ({ ticker: h.security.ticker, name: h.security.name, marketValue: D(h.marketValue), exposureType: exposureTypeFor(sleeve.key, h.security.exchange), portfolioId: h.portfolio.id as string | null }));
+        : holdings.filter((h) => sleeveOf(h.security.assetClass) === sleeve.key).map((h) => toHolding(h, exposureTypeFor(sleeve.key, h.security.exchange)));
     positions.sort((a, b) => b.marketValue.comparedTo(a.marketValue));
     const sleeveTotal = positions.reduce((a, p) => a.add(p.marketValue), D(0));
 
-    // real whole-book VaR (same engine as everywhere else); the cell's share of it is an indicative allocation
-    const riskMeasures = await this.riskMeasures(holdings, commitments);
+    // real whole-book VaR (same engine as everywhere else); the cell's share of it is an indicative allocation by score
+    const riskMeasures = await this.riskMeasures(holdings, commitments, loaded);
     const varPct = riskMeasures.available ? riskMeasures.var1dPct : null;
     const riskContribution = varPct !== null ? r2((score / 100) * varPct) : null;
     const severeStress = riskContribution !== null ? r2(-(riskContribution * CELL_SEVERE_MULTIPLIER)) : null;
-
-    const contributors = positions.slice(0, 8).map((p) => {
-      const cellSharePct = sleeveTotal.isZero() ? 0 : r1(D(p.marketValue).div(sleeveTotal).mul(100).toNumber());
-      return {
-        ticker: p.ticker,
-        name: p.name,
-        exposureType: p.exposureType,
-        marketValue: money(p.marketValue).toFixed(2),
-        cellContributionPct: cellSharePct,
-        severeStressPct: severeStress === null ? null : r2(severeStress * (cellSharePct / 100)),
-        source: CELL_SOURCE_TAG,
-        portfolioId: p.portfolioId,
-      };
-    });
 
     // match a real active limit to this cell, when one applies (ILLIQUID for private/real, USD_EXPOSURE for FX,
     // LIQUIDITY_COVER_MIN for the liquidity factor, else ASSET_CLASS_MAX for the sleeve's underlying asset class)
     const matched = matchLimitForCell(factor, sleeve.key, limitEval.byLimit);
     const matchedMeta = matched ? limitViews.data.find((l) => l.id === matched.limitId) : undefined;
+    const unitOf = (u: string): 'x' | '%' => (u === '×' ? 'x' : '%');
+    const fmtU = (n: number, u: string) => (u === '×' ? `${n.toFixed(2)}×` : `${n.toFixed(1)}%`);
+
+    /** Headroom of one contributor to the matched limit: position-level for the single-issuer limit, portfolio-level for the rest. */
+    const limitFor = (p: Position, weightInPortfolioPct: number | null) => {
+      if (!matched || !p.portfolioId) return null;
+      const row = limitEval.rows.find((r) => r.metric === matched.metric && r.assetClass === matched.assetClass && r.portfolioId === p.portfolioId);
+      if (!row) return null;
+      const base = { ref: row.ref, label: limitLabel(row), unit: unitOf(row.unit), threshold: row.threshold, action: row.action };
+      if (row.metric === 'SINGLE_ISSUER') {
+        if (p.assetClass === 'CASH' || p.assetClass === 'FIXED_INCOME' || /\bETF\b/i.test(p.name) || weightInPortfolioPct === null) return null;
+        const hr = r1(row.threshold - weightInPortfolioPct);
+        return {
+          ...base,
+          scope: 'position' as const,
+          current: r1(weightInPortfolioPct),
+          headroom: hr,
+          state: hr < 0 ? ('breach' as const) : weightInPortfolioPct >= row.threshold * row.warnFraction ? ('tight' as const) : ('within' as const),
+          basis: `This position is ${weightInPortfolioPct.toFixed(1)}% of ${p.portfolio?.ref ?? 'its portfolio'} against the ${row.threshold.toFixed(1)}% single-issuer ceiling.`,
+        };
+      }
+      return {
+        ...base,
+        scope: 'portfolio' as const,
+        current: r1(row.current),
+        headroom: r1(row.headroom),
+        state: row.state === 'amber' ? ('tight' as const) : row.state,
+        basis: `${limitLabel(row)} is measured for the whole portfolio (${p.portfolio?.ref ?? ''}): ${fmtU(row.current, row.unit)} against ${fmtU(row.threshold, row.unit)}.`,
+      };
+    };
+
+    const contributors = positions.slice(0, 8).map((p) => {
+      const cellSharePct = sleeveTotal.isZero() ? 0 : r1(D(p.marketValue).div(sleeveTotal).mul(100).toNumber());
+      const pn = p.portfolioId ? (portfolioNav.get(p.portfolioId) ?? D(0)) : D(0);
+      const weightInPortfolioPct = p.portfolioId && !pn.isZero() ? r2(D(p.marketValue).div(pn).mul(100).toNumber()) : null;
+      return {
+        kind: p.kind,
+        securityId: p.securityId,
+        ticker: p.ticker,
+        name: p.name,
+        exposureType: p.exposureType,
+        marketValue: money(p.marketValue).toFixed(2),
+        currency: p.currency,
+        cellContributionPct: cellSharePct,
+        /** points of the cell's 0..100 score this position accounts for */
+        scoreContribution: r1((score * cellSharePct) / 100),
+        severeStressPct: severeStress === null ? null : r2(severeStress * (cellSharePct / 100)),
+        source: CELL_SOURCE_TAG,
+        portfolioId: p.portfolioId,
+        portfolio: p.portfolio,
+        weightInPortfolioPct,
+        quantity: p.quantity,
+        price: p.price,
+        priceDate: p.priceDate,
+        priceSource: p.priceSource,
+        investor: p.investor,
+        limit: limitFor(p, weightInPortfolioPct),
+      };
+    });
+
     const limits = matched
       ? {
           matched: true as const,
           limitId: matched.limitId,
           ref: matched.ref,
           label: limitLabel(matched),
-          unit: matched.unit === '×' ? ('x' as const) : ('%' as const),
+          unit: unitOf(matched.unit),
           threshold: matched.threshold,
           currentUsage: r1(matched.current),
           headroom: r1(matched.headroom),
@@ -761,6 +880,20 @@ export class RiskInsightsService {
           note: 'No active limit maps directly to this factor/sleeve combination; values are an indicative illustration.',
         };
 
+    // the scenario-lab inputs that stress this factor on its own (the lab has no credit-spread input: credit is proxied)
+    const dflt = RISK_MODEL.defaults;
+    const focusedStress = {
+      equityShockPct: factor === 'Growth' ? dflt.equityShockPct : factor === 'Credit' ? -10 : 0,
+      zwgShockPct: factor === 'FX' ? dflt.zwgShockPct : 0,
+      ratesBps: factor === 'Rates' ? dflt.ratesBps : factor === 'Credit' ? 100 : 0,
+      redemptionPct: factor === 'Liquidity' ? dflt.redemptionPct : 0,
+      label: `${factor} × ${sleeve.label}`,
+      note:
+        factor === 'Credit'
+          ? 'The scenario lab has no credit-spread input, so credit is proxied by a 10% equity fall and a 100 bps rates rise.'
+          : `Applies only the ${factor.toLowerCase()} shock of the severe preset; the other shocks are set to zero.`,
+    };
+
     const asOfIso = holdings.reduce<Date | null>((a, h) => (!a || h.updatedAt > a ? h.updatedAt : a), null);
     const asOf = asOfIso ? toISODate(asOfIso) : toISODate(todayUtc());
     const lineage = [
@@ -778,14 +911,14 @@ export class RiskInsightsService {
       },
       {
         block: 'Risk model',
-        title: 'Risk model factor loadings + approved market prices',
-        note: `Model version ${RISK_MODEL.version} · ${riskMeasures.model}.`,
+        title: `${factor} loading ${loading.value.toFixed(2)} · ${loading.basis}`,
+        note: `${loading.note} Model version ${RISK_MODEL.version} · ${riskMeasures.model}.`,
         recordId: `MODEL.RISK/${RISK_MODEL.version}/${factor.toUpperCase()}`,
       },
       {
         block: 'Cell output',
         title: `${factor} × ${sleeve.label} · ${score}/100`,
-        note: 'Calculated from mapped positions, model sensitivities and current effective limits.',
+        note: 'Calculated from mapped positions, the factor loading above and current effective limits.',
         recordId: `RISK-CUBE/${factor.toUpperCase()}/${sleeve.key.toUpperCase()}/${asOf}`,
       },
     ];
@@ -799,10 +932,35 @@ export class RiskInsightsService {
       weightPct: sleeveWeightPct,
       riskContribution,
       severeStress,
+      // what each headline value rests on: 'computed' from holdings and stored prices, 'indicative' (a fixed constant or an allocation by score), 'limit-book' (a real active limit)
+      loading: { value: loading.value, basis: loading.basis, note: loading.note },
+      basis: {
+        score: loading.basis,
+        mappedExposure: 'computed' as const,
+        riskContribution: 'indicative' as const,
+        severeStress: 'indicative' as const,
+        limit: matched ? ('limit-book' as const) : ('indicative' as const),
+      },
+      focusedStress,
       contributors,
       limits,
       lineage,
     };
+  }
+
+  /** Factor loadings per sleeve: measured from holdings and stored prices where possible, indicative constants elsewhere. */
+  private loadingsFor(
+    holdings: Array<{ securityId: string; marketValue: Prisma.Decimal; currency: string; security: { assetClass: AssetClass; exchange: string | null } }>,
+    commitments: Array<{ nav: Prisma.Decimal }>,
+    series: Map<string, ReturnSeries>,
+  ): LoadingMatrix {
+    const lh: LoadingHolding[] = holdings.map((h) => ({
+      securityId: h.securityId,
+      sleeve: sleeveOf(h.security.assetClass),
+      value: h.marketValue.toNumber(),
+      fxLinked: h.currency !== 'USD' || (!!h.security.exchange && LOCAL_EXCHANGES.includes(h.security.exchange)),
+    }));
+    return computeLoadings({ holdings: lh, privateFundNav: commitments.reduce((a, c) => a.add(D(c.nav)), D(0)).toNumber(), series, fallback: LOADINGS });
   }
 
   /**
@@ -812,6 +970,7 @@ export class RiskInsightsService {
   private async riskMeasures(
     holdings: Array<{ securityId: string; marketValue: Prisma.Decimal; portfolioId: string; portfolio: { id: string; ref: string; name: string }; security: { ticker: string; assetClass: AssetClass } }>,
     commitments: Array<{ nav: Prisma.Decimal; fund: { ref: string } }>,
+    loaded?: Awaited<ReturnType<RiskCalcService['loadReturns']>>,
   ) {
     const pos = (h: (typeof holdings)[number]): VarPosition => ({ securityId: h.securityId, label: h.security.ticker, assetClass: h.security.assetClass, value: h.marketValue.toNumber() });
     const portfolios = new Map<string, { id: string; ref: string; name: string }>();
@@ -820,7 +979,7 @@ export class RiskInsightsService {
       { key: 'whole', positions: [...holdings.map(pos), ...commitments.map((c): VarPosition => ({ securityId: null, label: c.fund.ref, assetClass: 'FUND_NAV', value: c.nav.toNumber() }))] },
       ...Array.from(portfolios.keys()).map((id) => ({ key: id, positions: holdings.filter((h) => h.portfolioId === id).map(pos) })),
     ];
-    const out = await this.riskCalc.varFor(books);
+    const out = await this.riskCalc.varFor(books, loaded);
     const v = out.get('whole')!;
     return {
       var1dPct: v.var1dPct,

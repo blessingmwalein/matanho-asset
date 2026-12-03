@@ -178,7 +178,7 @@ function PackEditor({ id, onBack }: { id: string; onBack: () => void }) {
   const submit = useMutation({
     mutationFn: () => api(`/research/ic-packs/${id}/submit`, { method: 'POST' }),
     onSuccess: () => {
-      toast.success('Submitted for approval');
+      toast.success(pack.data && pack.data.status === 'REJECTED' ? `Resubmitted for approval as version ${pack.data.version + 1}` : 'Submitted for approval');
       invalidate();
     },
     onError: (e) => err(e, 'Could not submit the pack'),
@@ -205,7 +205,9 @@ function PackEditor({ id, onBack }: { id: string; onBack: () => void }) {
   if (pack.error || !pack.data) return <ErrorState message={pack.error ? (pack.error as Error).message : 'Pack not found'} onRetry={() => pack.refetch()} />;
   const data = pack.data;
   const meta = STATUS_META[data.status] ?? STATUS_META.DRAFT!;
-  const editable = data.status === 'DRAFT' && canManage;
+  // a rejected pack is revised in place and resubmitted as the next version (the API bumps the version on every re-submission)
+  const rejected = data.status === 'REJECTED';
+  const editable = (data.status === 'DRAFT' || rejected) && canManage;
   const dirty = Object.keys(sections).some((k) => sections[k] !== data.sections[k]);
   const routeIdx = ROUTE.findIndex((r) => r.key === data.status);
 
@@ -235,6 +237,12 @@ function PackEditor({ id, onBack }: { id: string; onBack: () => void }) {
           Classification <b className="text-foreground">{CLASSIFICATION_LABELS[data.classification] ?? data.classification}</b>
         </div>
       </div>
+
+      {rejected && (
+        <p className="mt-3 rounded-[10px] border border-[#f2cad0] bg-[#fff8f8] px-4 py-2.5 text-[12.5px] text-[#4a5568]">
+          This pack was rejected{data.decisionNote ? `: "${data.decisionNote}"` : '.'} {canManage ? `Revise the sections and resubmit: it goes back to the approver as version ${data.version + 1}.` : 'The pack owner revises it and resubmits it as the next version.'}
+        </p>
+      )}
 
       <div className="mt-4 grid gap-4 xl:grid-cols-[180px_minmax(0,1fr)_260px]">
         <nav className="space-y-1">
@@ -325,12 +333,12 @@ function PackEditor({ id, onBack }: { id: string; onBack: () => void }) {
         </Button>
         {editable && (
           <Button variant="secondary" disabled={!dirty} loading={saveDraft.isPending} onClick={() => saveDraft.mutate()}>
-            Save draft
+            {rejected ? 'Save revision' : 'Save draft'}
           </Button>
         )}
-        {data.status === 'DRAFT' && canManage && (
-          <Button variant="primary" loading={submit.isPending} onClick={() => submit.mutate()}>
-            Submit for approval
+        {(data.status === 'DRAFT' || rejected) && canManage && (
+          <Button variant="primary" disabled={dirty} loading={submit.isPending} onClick={() => submit.mutate()} title={dirty ? 'Save your changes first' : undefined}>
+            {rejected ? `Resubmit as version ${data.version + 1}` : 'Submit for approval'}
           </Button>
         )}
         {data.status === 'SUBMITTED' && canApprove && (

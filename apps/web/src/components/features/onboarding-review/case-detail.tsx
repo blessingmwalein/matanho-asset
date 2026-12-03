@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/controls';
 import { OsButton, OsCard, PillTabs } from '@/components/os/os-ui';
 import { CaseDialogs, type DialogState } from './case-dialogs';
 import { STATE_LABEL, buildEvidence, caseState, evidenceCounts, factsOfDetail, nextAction, plural, riskLevel, screeningModel, shortName, typeShort, type CaseState } from './case-model';
-import { Disclosure, Gauge, Pill, type PillTone, type RingTone } from './case-ui';
+import { BlockedReasons, Disclosure, Gauge, Pill, type PillTone, type RingTone } from './case-ui';
 import { DecisionTab } from './decision-tab';
 import { EVIDENCE_STEP, EvidenceTab } from './evidence-tab';
 import { PartiesTab } from './parties-tab';
@@ -79,7 +79,12 @@ export function CaseDetail({ id }: { id: string }) {
   const screening = screeningModel(app);
   const evidence = evidenceCounts(buildEvidence(app));
   const owner = app.assignedReviewer?.name ? shortName(app.assignedReviewer.name) : null;
-  const next = nextAction(facts, { missing: app.readiness.missing.map((m) => m.label), investorRef: app.investor?.ref });
+  // the API's line is written for the signed-in user (permissions, independent approver); the generic line is only a fallback
+  const next = app.nextStep || nextAction(facts, { missing: app.readiness.missing.map((m) => m.label), investorRef: app.investor?.ref });
+  const requestReasons = app.blockers?.requestInfo ?? [];
+  const approveReasons = app.blockers?.approve ?? [];
+  // the Approve button lives on Decision & audit: say here, in words, why it is unavailable for a case that is still open
+  const approveOpen = ['SUBMITTED', 'RESUBMITTED', 'UNDER_REVIEW', 'INFORMATION_REQUESTED'].includes(app.status);
   const evidencePct = evidence.requiredTotal ? Math.round((evidence.requiredReceived / evidence.requiredTotal) * 100) : 0;
   const evidenceTone: RingTone = evidence.requiredReceived === evidence.requiredTotal && evidence.requiredTotal > 0 ? 'green' : evidence.requiredReceived > 0 ? 'blue' : 'grey';
   const statusTone: PillTone = state === 'action' && risk === 'High' ? 'red' : STATE_TONE[state];
@@ -90,12 +95,29 @@ export function CaseDetail({ id }: { id: string }) {
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1 basis-[300px]">
           <div className="os-eyebrow">
-            {app.reference} · {typeShort(app.payload.investorType)} · Digital application
+            {app.reference} · {typeShort(app.payload.investorType)} · {app.createdBy ? 'Staff-entered application' : 'Digital application'}
           </div>
           <h2 className="mt-1.5 text-[24px] font-extrabold leading-tight tracking-[-0.02em] text-black [overflow-wrap:anywhere]">{app.payload.legalName ?? 'Unnamed applicant'}</h2>
           <p className="mt-2 text-[13px] leading-snug text-[#6d7a8f] [overflow-wrap:anywhere]">
-            {facts.score}% ready · {plural(facts.blockers, 'blocker')} · owner {owner ?? 'unassigned'} · next: {next}
+            {facts.score}% ready · {plural(facts.blockers, 'blocker')} · owner {owner ?? 'unassigned'}
+            {app.createdBy && (
+              <span data-testid="created-by">
+                {' '}
+                · Created by {app.createdBy.name ?? 'a staff member'}
+              </span>
+            )}
           </p>
+          <p className="mt-1.5 text-[13px] font-semibold leading-snug text-[#1f2a3d] [overflow-wrap:anywhere]" data-testid="header-next-step">
+            Next step: {next}
+          </p>
+          {approveOpen && approveReasons.length > 0 && (
+            <div data-testid="header-approve-reasons">
+              <BlockedReasons items={[`Approve is unavailable: ${approveReasons[0]}${approveReasons.length > 1 ? ` (+${approveReasons.length - 1} more)` : ''}`]} />
+              <button type="button" onClick={() => setTab('decision')} className="mt-1 text-[12.5px] font-bold text-[#245cff] hover:underline">
+                See every reason on Decision &amp; audit
+              </button>
+            </div>
+          )}
         </div>
         <div className="flex shrink-0 items-center gap-3">
           <Pill tone={statusTone} className="h-[44px] px-[18px] text-[14px]">
@@ -105,6 +127,11 @@ export function CaseDetail({ id }: { id: string }) {
             Message applicant
           </OsButton>
         </div>
+        {!canRequest && requestReasons.length > 0 && (
+          <div className="basis-full" data-testid="header-message-reasons">
+            <BlockedReasons items={requestReasons.map((r) => `Message applicant is unavailable: ${r}`)} className="mt-0" />
+          </div>
+        )}
       </div>
 
       <div className="mt-4 grid gap-3 @[1000px]:grid-cols-[minmax(0,1.9fr)_repeat(4,minmax(0,1fr))]">

@@ -14,6 +14,7 @@ import { useCan } from '@/lib/session';
 import { Button } from '@/components/ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/menus';
 import { DataTable } from '@/components/nx/data-table';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsPageHeader, StatusChip, IndicativeTag, type ChipTone } from '@/components/os/os-ui';
 import { CreatePortfolioDialog } from './create-portfolio-dialog';
 import { PortfolioStatusTag } from './portfolio-status';
@@ -250,6 +251,7 @@ export function PortfoliosRegister() {
         title="Whole Portfolio"
         actions={
           <>
+            <ExportMenu dataset="portfolios" params={{ q: view.q.trim(), type: view.type, currency: view.currency, status: view.status, excludeClosed: view.status ? undefined : 'true', investorId: view.investorId }} />
             <OsButton onClick={saveView} loading={views.save.isPending}>Save view</OsButton>
             {can(P.PORTFOLIOS_MANAGE) && (
               <OsButton tone="primary" onClick={() => { setNewForInvestor(undefined); setCreating(true); }}>

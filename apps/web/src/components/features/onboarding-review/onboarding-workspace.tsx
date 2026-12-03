@@ -5,16 +5,16 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Copy, Download, RefreshCw, Users } from 'lucide-react';
-import { INVESTOR_TYPE_LABELS } from '@nexus/shared';
+import { Copy, RefreshCw, Users } from 'lucide-react';
 import { api, type Paged } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menus';
 import { EmptyState } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsPageHeader } from '@/components/os/os-ui';
 import { CaseDetail } from './case-detail';
 import { CaseQueue } from './case-queue';
-import { FILTER_LABELS, caseState, factsOfRow, matchesFilter, matchesSearch, riskLevel, shortName, sortQueue, STATE_LABEL, type QueueFilter } from './case-model';
+import { factsOfRow, matchesFilter, matchesSearch, sortQueue, type QueueFilter } from './case-model';
 import type { ApplicationRow } from './types';
 
 const PAGE = 200;
@@ -38,11 +38,6 @@ function KpiTile({ label, value, sub, active, loading, onClick }: { label: strin
     </button>
   );
 }
-
-const csvCell = (v: string | number | null | undefined) => {
-  const s = String(v ?? '');
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-};
 
 /** Onboarding & KYC: header, three KPIs, the case queue and the open case (also served at /internal/onboarding/[id]). */
 export function OnboardingWorkspace() {
@@ -125,24 +120,6 @@ export function OnboardingWorkspace() {
     }
   };
 
-  const exportCsv = () => {
-    const header = ['Reference', 'Applicant', 'Type', 'Status', 'Case state', 'Readiness %', 'Blockers', 'Risk indicator', 'Owner', 'Submitted'];
-    const lines = rows.map((r) => {
-      const f = factsOfRow(r);
-      return [r.reference, r.legalName, r.investorType ? INVESTOR_TYPE_LABELS[r.investorType] : '', r.status, STATE_LABEL[caseState(f)], f.score, f.blockers, riskLevel(f.flags), r.assignedReviewer ? shortName(r.assignedReviewer) : '', r.submittedAt ?? ''].map(csvCell).join(',');
-    });
-    const blob = new Blob([[header.join(','), ...lines].join('\n')], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `onboarding-queue-${filter}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${rows.length} case${rows.length === 1 ? '' : 's'} (${FILTER_LABELS[filter]})`);
-  };
-
   const loading = query.isLoading;
   return (
     <>
@@ -152,6 +129,8 @@ export function OnboardingWorkspace() {
         description="Review only what needs a person: application evidence, exceptions and the final compliance decision."
         actions={
           <>
+            {/* the file is the queue as filtered on the page: the same queue chip and search, applied by the API over every application */}
+            <ExportMenu dataset="onboarding" params={{ queue: filter, q: search.trim() }} />
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <OsButton tone="secondary">More</OsButton>
@@ -162,9 +141,6 @@ export function OnboardingWorkspace() {
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => void copyLink()}>
                   <Copy /> Copy public application link
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={exportCsv} disabled={rows.length === 0}>
-                  <Download /> Export this view (CSV)
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => router.push('/internal/investors')}>
                   <Users /> Investor register

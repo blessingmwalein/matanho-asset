@@ -2,12 +2,15 @@
 
 import * as React from 'react';
 import { Search } from 'lucide-react';
-import { formatPercent, initials } from '@nexus/shared';
+import { useQuery } from '@tanstack/react-query';
+import { formatDate, formatPercent, initials } from '@nexus/shared';
+import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@/components/ui/controls';
 import { EmptyState, ErrorState } from '@/components/nx/layout';
 import { IndicativeTag, OS_COLORS, Sparkline } from '@/components/os/os-ui';
 import { UP, DOWN } from './candle-chart';
+import { ExchangeTag, type SecurityCounts } from './security-picker';
 import { fmtPx, type MarketSecurity, type SecuritiesResponse } from './types';
 
 const TILES = ['#e8efff', '#efeaff', '#e2f6f8', '#fff1dc', '#e6f5ee', '#fde9ed'];
@@ -38,11 +41,20 @@ export function SecurityList({
 }) {
   const [q, setQ] = React.useState('');
   const [kind, setKind] = React.useState<string>('ALL');
+  const [exchange, setExchange] = React.useState<'ALL' | 'ZSE' | 'VFEX'>('ALL');
+  // live number of securities per exchange from the securities master (cash lines left out)
+  const counts = useQuery({ queryKey: ['securities', 'counts', 'analyse'], queryFn: () => api<SecurityCounts>('/securities/counts', { query: { tradable: 'true' } }), staleTime: 60_000 });
 
   const rows = React.useMemo(() => {
     const term = q.trim().toLowerCase();
-    return (data?.securities ?? []).filter((s) => (kind === 'ALL' || s.kind === kind) && (!term || s.ticker.toLowerCase().includes(term) || s.name.toLowerCase().includes(term)));
-  }, [data, q, kind]);
+    return (data?.securities ?? []).filter((s) => (exchange === 'ALL' || s.exchange === exchange) && (kind === 'ALL' || s.kind === kind) && (!term || s.ticker.toLowerCase().includes(term) || s.name.toLowerCase().includes(term)));
+  }, [data, q, kind, exchange]);
+  const c = counts.data;
+  const exchangeChips = [
+    { value: 'ALL', label: 'All', n: c ? c.local : null },
+    { value: 'ZSE', label: 'ZSE', n: c ? c.ZSE : null },
+    { value: 'VFEX', label: 'VFEX', n: c ? c.VFEX : null },
+  ] as const;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -64,6 +76,26 @@ export function SecurityList({
             className="h-[46px] w-full rounded-[12px] border border-[#dde4ed] bg-white pl-10 pr-3 text-[14.5px] outline-none placeholder:text-[#7c899b] focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/12"
           />
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Exchange">
+          {exchangeChips.map((x) => (
+            <button
+              key={x.value}
+              type="button"
+              aria-pressed={exchange === x.value}
+              onClick={() => setExchange(x.value)}
+              className={cn('inline-flex h-[30px] items-center gap-1.5 rounded-full border px-3.5 text-[13px] font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40', exchange === x.value ? 'border-[#245cff] bg-[#eef3ff] text-[#1c3fa8]' : 'border-[#dde4ed] bg-white text-[#4a5568] hover:bg-[#f4f6fa]')}
+            >
+              {x.label}
+              {x.n !== null && <span className="num text-[12px] opacity-80">{x.n}</span>}
+            </button>
+          ))}
+        </div>
+        {c && (
+          <p className="mt-2 text-[12px] text-[#6d7a8f]" data-testid="exchange-counts">
+            ZSE {c.ZSE} · VFEX {c.VFEX}
+            {c.other > 0 ? ` · ${c.other} more on other exchanges, not listed here` : ''}
+          </p>
+        )}
         <div className="mt-3">
           <Select value={kind} onValueChange={setKind}>
             <SelectTrigger aria-label="Filter by instrument type" className="h-[46px] w-[130px] rounded-[12px] border-[#dde4ed] text-[14.5px] font-medium">
@@ -90,7 +122,7 @@ export function SecurityList({
         ) : error ? (
           <ErrorState message={error} onRetry={onRetry} />
         ) : rows.length === 0 ? (
-          <EmptyState title="No securities match" description="Try a different ticker, issuer or instrument type." />
+          <EmptyState title="No securities match" description="Try a different ticker, issuer, exchange or instrument type." />
         ) : (
           rows.map((s) => <Row key={s.ticker} s={s} market={data?.market.bySecurity[s.ticker]} active={s.ticker === selected} onSelect={() => onSelect(s.ticker)} />)
         )}
@@ -118,8 +150,9 @@ function Row({ s, market, active, onSelect }: { s: MarketSecurity; market: { day
       </span>
       <span className="min-w-0">
         <span className="block text-[15.5px] font-extrabold leading-tight">{s.ticker}</span>
-        <span className="mt-0.5 block text-[13px] leading-snug text-[#6d7a8f]">
-          {s.name} · {s.exchange ?? '—'}
+        <span className="mt-0.5 block text-[13px] leading-snug text-[#6d7a8f]">{s.name}</span>
+        <span className="mt-1 flex items-center gap-1.5">
+          <ExchangeTag exchange={s.exchange} />
         </span>
         {market && market.spark.length > 1 && <Sparkline values={market.spark} color={OS_COLORS.blue} width={150} height={30} className="mt-1.5 opacity-70" />}
       </span>
@@ -132,6 +165,7 @@ function Row({ s, market, active, onSelect }: { s: MarketSecurity; market: { day
             {formatPercent(chg, 2, { signed: true })}
           </span>
         )}
+        <span className="num mt-0.5 block whitespace-nowrap text-[11.5px] text-[#6d7a8f]">price {formatDate(s.priceDate)}</span>
       </span>
     </button>
   );

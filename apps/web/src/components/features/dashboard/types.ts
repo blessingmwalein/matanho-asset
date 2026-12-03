@@ -97,7 +97,7 @@ export interface InsightsDashboard {
     note: string;
     rows: Array<{ key: string; label: string; current: number; limit: number; used: number; headroom: number; state: LimitState; driver?: string | null }>;
   };
-  liquidityHorizon: { points: Array<{ label: string; cover: number }>; floor: number; floorRef?: string | null; current: number };
+  liquidityHorizon: { points: Array<{ label: string; day: number; date: string; cover: number }>; floor: number; floorRef?: string | null; current: number };
   portfolios: Array<{ id: string; ref: string; name: string; type: string; benchmark: string | null; aum: string; ytd: number | null; benchmarkYtd: number | null; active: number | null }>;
   risk: {
     concentration: Array<{ ticker: string; name: string; group: string; value: string; pct: number }>;

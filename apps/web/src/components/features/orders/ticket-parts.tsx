@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import { ChevronDown, Search } from 'lucide-react';
+import { ChevronDown } from 'lucide-react';
 import { initials, type TicketCheck } from '@nexus/shared';
 import { cn } from '@/lib/utils';
 
@@ -103,105 +103,5 @@ export function IssuerTile({ name, logoUrl, className }: { name: string; logoUrl
         initials(name)
       )}
     </span>
-  );
-}
-
-/** Search box with a result list. The list is filtered locally (the securities master is small); choosing a result calls `onSelect`. */
-export function SecuritySearch<T extends { id: string; ticker: string; name: string; exchange: string | null; currency: string }>({
-  items,
-  selected,
-  onSelect,
-  loading,
-  hint,
-  invalid,
-}: {
-  items: T[];
-  selected: T | undefined;
-  onSelect: (s: T) => void;
-  loading?: boolean;
-  hint: (s: T) => string;
-  invalid?: boolean;
-}) {
-  const [text, setText] = React.useState('');
-  const [open, setOpen] = React.useState(false);
-  const [active, setActive] = React.useState(0);
-  const display = selected ? `${selected.ticker} · ${selected.name}` : '';
-  const q = text.trim().toLowerCase();
-  const results = React.useMemo(() => (q ? items.filter((s) => `${s.ticker} ${s.name}`.toLowerCase().includes(q)) : items).slice(0, 40), [items, q]);
-  React.useEffect(() => setActive(0), [q]);
-
-  const choose = (s: T) => {
-    onSelect(s);
-    setText('');
-    setOpen(false);
-  };
-
-  return (
-    <div className="relative min-w-0 flex-1">
-      <input
-        role="combobox"
-        aria-expanded={open}
-        aria-controls="ticket-security-list"
-        aria-autocomplete="list"
-        aria-label="Security"
-        aria-invalid={invalid || undefined}
-        autoComplete="off"
-        placeholder={loading ? 'Loading securities…' : 'Search ticker or security name'}
-        value={open ? text : display}
-        onFocus={() => {
-          setText('');
-          setOpen(true);
-        }}
-        onBlur={() => setOpen(false)}
-        onChange={(e) => {
-          setText(e.target.value);
-          setOpen(true);
-        }}
-        onKeyDown={(e) => {
-          if (e.key === 'ArrowDown') {
-            e.preventDefault();
-            setActive((a) => Math.min(results.length - 1, a + 1));
-          } else if (e.key === 'ArrowUp') {
-            e.preventDefault();
-            setActive((a) => Math.max(0, a - 1));
-          } else if (e.key === 'Enter' && open && results[active]) {
-            e.preventDefault();
-            choose(results[active]!);
-          } else if (e.key === 'Escape' && open) {
-            e.stopPropagation();
-            setOpen(false);
-          }
-        }}
-        className={cn(FIELD_CLS, 'pr-11')}
-      />
-      <Search className="pointer-events-none absolute right-[15px] top-1/2 size-4 -translate-y-1/2 text-[#6d7a8f]" aria-hidden />
-      {open && (
-        <ul id="ticket-security-list" role="listbox" onMouseDown={(e) => e.preventDefault()} className="nx-scroll absolute left-0 right-0 top-[54px] z-30 max-h-[280px] overflow-y-auto rounded-[12px] border border-[#dde4ed] bg-white p-1.5 shadow-[0_16px_36px_-14px_rgba(16,32,64,0.35)]">
-          {results.length === 0 ? (
-            <li className="px-3 py-3 text-[13px] text-[#6d7a8f]">No security matches &ldquo;{text}&rdquo;.</li>
-          ) : (
-            results.map((s, i) => (
-              <li
-                key={s.id}
-                role="option"
-                aria-selected={s.id === selected?.id}
-                // mousedown (not click) so the choice lands before the input loses focus and closes the list
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  choose(s);
-                }}
-                onMouseEnter={() => setActive(i)}
-                className={cn('flex cursor-pointer items-center justify-between gap-3 rounded-[9px] px-3 py-2.5 text-[14px]', i === active ? 'bg-[#f1f5ff]' : '', s.id === selected?.id && 'font-bold')}
-              >
-                <span className="min-w-0 truncate">
-                  <b className="font-bold">{s.ticker}</b> <span className="text-[#5a677c]">{s.name}</span>
-                </span>
-                <span className="num shrink-0 text-[12.5px] text-[#6d7a8f]">{hint(s)}</span>
-              </li>
-            ))
-          )}
-        </ul>
-      )}
-    </div>
   );
 }

@@ -6,8 +6,8 @@ import { SIMPLIFIED_VALUATION_NOTICE, formatCompactMoney, formatDate, formatMone
 import { DataTable } from '@/components/nx/data-table';
 import { FinancialSummary } from '@/components/nx/layout';
 import { Sheet, SheetContent } from '@/components/ui/sheet';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
-import { downloadCsv } from './format';
 import { EventStatusChip } from './ui-bits';
 import type { PmInventoryRow, PmOverview, PmRealRow } from './types';
 
@@ -48,24 +48,14 @@ export function inventoryRows(data: PmOverview | undefined): PmInventoryRow[] {
   return data ? data.inventory.real : [];
 }
 
-export function exportLookThrough(data: PmOverview): void {
-  const header = ['Investment', 'Reference', 'Type', 'Held by', 'Commitment / cost (USD)', 'NAV / fair value (USD)', 'Unfunded (USD)', 'IRR %', 'As of'];
-  const rows: Array<Array<string | number | null>> = [];
-  for (const r of data.inventory.real) {
-    rows.push([r.name, r.ref, r.type, r.holder === 'house' ? 'House account' : r.holder === 'mixed' ? 'House and clients' : 'Clients', r.commitment, r.nav, r.unfunded, r.irr, r.asOf]);
-    for (const c of r.commitments) rows.push([`  ${c.investor}`, c.investorRef, 'Investor look-through', c.isHouse ? 'House account' : 'Clients', c.amount, c.nav, c.unfunded, c.irr, c.asOf]);
-  }
-  downloadCsv(`private-book-look-through-${data.asOf}.csv`, header, rows);
-}
-
 /** "WHOLE PRIVATE BOOK / Investment inventory" card. Rows open a vehicle sheet via `onOpen`. */
-export function InventoryCard({ data, loading, onOpen }: { data: PmOverview | undefined; loading: boolean; onOpen: (key: string) => void }) {
+export function InventoryCard({ data, loading, onOpen, highlightKey }: { data: PmOverview | undefined; loading: boolean; onOpen: (key: string) => void; /** the vehicle a deep link points at: its row is highlighted */ highlightKey?: string | null }) {
   const rows = React.useMemo(() => inventoryRows(data), [data]);
   return (
-    <OsCard className="overflow-hidden">
-      <OsCardHeader eyebrow="Whole private book" title="Investment inventory" link={data ? { label: 'Export look-through', onClick: () => exportLookThrough(data) } : undefined} />
+    <OsCard id="pm-inventory" className="overflow-hidden">
+      <OsCardHeader eyebrow="Whole private book" title="Investment inventory" actions={<ExportMenu dataset="private-markets" label="Export look-through" compact disabled={!data} />} />
       <div className="mt-4 border-t border-[#eef1f6]">
-        <DataTable<PmInventoryRow> columns={columns} data={loading && !data ? undefined : rows} loading={loading && !data} getRowId={(r) => r.key} onRowClick={(r) => onOpen(r.key)} emptyTitle="No private vehicles" emptyDescription="Commitments appear here once a fund and an investor commitment exist." />
+        <DataTable<PmInventoryRow> columns={columns} data={loading && !data ? undefined : rows} loading={loading && !data} getRowId={(r) => r.key} activeId={highlightKey ?? undefined} onRowClick={(r) => onOpen(r.key)} emptyTitle="No private vehicles" emptyDescription="Commitments appear here once a fund and an investor commitment exist." />
       </div>
       <p className="border-t border-[#eef1f6] px-[22px] py-3 text-[12.5px] leading-snug text-[#6d7a8f]">
         Every vehicle here is a stored record and counts in private NAV and the illiquid limit; vehicles tagged House are held by the firm's own account and never appear in a client register. {SIMPLIFIED_VALUATION_NOTICE}

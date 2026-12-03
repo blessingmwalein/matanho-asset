@@ -29,8 +29,19 @@ export class ApplicationsController {
 
   @Get(':id')
   @Perms(P.ONBOARDING_READ)
-  detail(@Param('id') id: string) {
-    return this.svc.detail(id);
+  detail(@Ctx() ctx: RequestContext, @Param('id') id: string) {
+    return this.svc.detail(ctx, id);
+  }
+
+  /**
+   * Staff-created application: a blank DRAFT attributed to the caller (`createdById`), audited, returned with its reference and the private resume
+   * token (shown once; only a hash is stored). The wizard at /internal/onboarding/new keeps both in its URL so a refresh resumes this draft.
+   * Deliberately no Idempotency-Key replay from the web (the response carries the one-time token).
+   */
+  @Post('staff')
+  @Perms(P.ONBOARDING_REVIEW)
+  createStaff(@Ctx() ctx: RequestContext) {
+    return this.svc.createStaffDraft(ctx);
   }
 
   @Post(':id/start-review')

@@ -21,13 +21,16 @@ import { ReconciliationService, type ItemListQuery } from './reconciliation.serv
 
 const queryCounterpartySchema = z.object({ message: z.string().trim().min(5, 'Write the question for the counterparty (at least 5 characters)').max(1000) });
 
-const itemListSchema = listQuerySchema.extend({
+export const itemListSchema = listQuerySchema.extend({
   bucket: z.enum(['open', 'action', 'waiting', 'resolved', 'matched']).optional(),
   status: z.enum(RECON_STATUSES).optional(),
   kind: z.enum(RECON_ITEM_KINDS).optional(),
   portfolioId: z.string().optional(),
   date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   includeSuperseded: z.enum(['true', 'false']).optional(),
+  /** only the items linked to the fills of one order (order id or ORD- reference), orphans included */
+  orderId: z.string().trim().min(1).max(64).optional(),
+  orderRef: z.string().trim().min(1).max(64).optional(),
 });
 
 @ApiTags('Reconciliation')
@@ -62,6 +65,13 @@ export class ReconciliationController {
   @Perms(P.RECON_READ)
   item(@Param('id') id: string) {
     return this.svc.detail(id);
+  }
+
+  /** Post-trade reconciliation of one order (id or ORD- reference): per fill the broker reference and the custodian match state. Visible to anyone who can read orders or reconciliation. */
+  @Get('orders/:orderId/post-trade')
+  @AnyPerm(P.RECON_READ, P.ORDERS_READ)
+  orderPostTrade(@Param('orderId') orderId: string) {
+    return this.svc.orderPostTrade(orderId);
   }
 
   /** Idempotent matching run over every current custodian record that is not yet reconciled or is unresolved. */

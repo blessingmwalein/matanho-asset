@@ -9,5 +9,5 @@ import { PerformanceEngine } from './performance.engine';
  * Global so the Performance insights page reads the same engine the lock uses.
  */
 @Global()
-@Module({ controllers: [PerformanceController], providers: [PerformanceEngine, BenchmarksService, LocksService], exports: [PerformanceEngine, LocksService] })
+@Module({ controllers: [PerformanceController], providers: [PerformanceEngine, BenchmarksService, LocksService], exports: [PerformanceEngine, LocksService, BenchmarksService] })
 export class PerformanceModule {}

@@ -64,17 +64,15 @@ export class OrdersInsightsService {
     private readonly prices: PriceService,
   ) {}
 
-  /** Tradeable securities (cash lines excluded) with sector, sparkline and day change from the stored price history. */
+  /**
+   * Tradeable ZSE and VFEX securities (cash lines excluded, no row cap) with sector, sparkline and day change from the stored price history.
+   * Securities on any other exchange are not listed here (they stay reachable from the order ticket's "Other exchanges" filter); how many
+   * each exchange holds comes from `GET /securities/counts`, so the screen can show "ZSE 62 · VFEX 9" and never hides a gap silently.
+   */
   async securities() {
-    const localRows = await this.prisma.security.findMany({
+    const rows = await this.prisma.security.findMany({
       where: { isActive: true, assetClass: { not: 'CASH' }, exchange: { in: ['ZSE', 'VFEX'] } },
-      orderBy: { ticker: 'asc' },
-    });
-    const rows = localRows.length
-      ? localRows
-      : await this.prisma.security.findMany({
-      where: { isActive: true, assetClass: { not: 'CASH' } },
-      orderBy: { ticker: 'asc' },
+      orderBy: [{ exchange: 'asc' }, { ticker: 'asc' }],
     });
     const securities = rows.map((s) => ({
       id: s.id,
@@ -114,7 +112,7 @@ export class OrdersInsightsService {
     return {
       securities,
       market: {
-        note: `${localRows.length ? 'Universe: active ZSE and VFEX securities. ' : 'Universe fallback: all active non-cash securities (no active ZSE/VFEX rows found). '}Sparklines and day change come from stored daily closes${sources.size ? ` (${[...sources].sort().join(', ')})` : ''}; ${without ? `${without} security${without === 1 ? ' has' : ' have'} no price history yet and shows none. ` : ''}Last price and price date come from the securities master.`,
+        note: `${rows.length ? 'Universe: active ZSE and VFEX securities. ' : 'No active ZSE or VFEX securities are loaded yet. '}Sparklines and day change come from stored daily closes${sources.size ? ` (${[...sources].sort().join(', ')})` : ''}; ${without ? `${without} security${without === 1 ? ' has' : ' have'} no price history yet and shows none. ` : ''}Last price and price date come from the securities master.`,
         sources: [...sources].sort(),
         bySecurity: market,
       },

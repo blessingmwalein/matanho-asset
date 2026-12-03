@@ -18,7 +18,7 @@ const submissionListSchema = listQuerySchema.extend({
   to: isoDate.optional(),
   includeSuperseded: z.enum(['true', 'false']).optional(),
 });
-const internalListSchema = submissionListSchema.extend({ custodianId: z.string().optional() });
+export const internalListSchema = submissionListSchema.extend({ custodianId: z.string().optional() });
 
 /** Multipart day-end fields arrive as strings; extend the shared API schema with the correction flag. */
 const dayEndMultipartSchema = dayEndApiSchema.extend({

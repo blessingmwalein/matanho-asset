@@ -8,6 +8,7 @@ import { toast } from 'sonner';
 import { ApiError, api } from '@/lib/api';
 import { useCan } from '@/lib/session';
 import { EmptyState, ErrorState } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, OsPageHeader, UnderlineTabs } from '@/components/os/os-ui';
 import { Skeleton } from '@/components/ui/controls';
 import { Button } from '@/components/ui/button';
@@ -233,18 +234,21 @@ export function NavWorkspace() {
         eyebrow="Valuation workbench"
         title="NAV & Valuation"
         actions={
-          canManage ? (
-            <Button
-              variant="osPrimary"
-              size="os"
-              disabled={!query.portfolioId || !valuationDate || !workbench.data?.calculate.allowed}
-              loading={calculate.isPending}
-              onClick={() => calculate.mutate()}
-              title={workbench.data?.calculate.reason ?? undefined}
-            >
-              Calculate run
-            </Button>
-          ) : null
+          <>
+            <ExportMenu dataset="nav-runs" label="Export runs" params={query} />
+            {canManage && (
+              <Button
+                variant="osPrimary"
+                size="os"
+                disabled={!query.portfolioId || !valuationDate || !workbench.data?.calculate.allowed}
+                loading={calculate.isPending}
+                onClick={() => calculate.mutate()}
+                title={workbench.data?.calculate.reason ?? undefined}
+              >
+                Calculate run
+              </Button>
+            )}
+          </>
         }
       />
       <UnderlineTabs tabs={NAV_TABS.map((key) => ({ key, label: NAV_TAB_LABELS[key] }))} value={tab} onChange={(next) => setTab(next as NavTab)} />

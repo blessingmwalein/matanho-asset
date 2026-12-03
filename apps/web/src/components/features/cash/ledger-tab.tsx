@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils';
 import { inputBase } from '@/components/ui/input';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterSelect, SearchInput } from '@/components/nx/filters';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard } from '@/components/os/os-ui';
 import { CASH_KEYS, RECON_LABEL, addDaysIso, catTime, catToday, codeAmount, money, shortName, sourceEvent } from './cash-model';
 import { DotTitle, Hint, JournalChip, TableBox } from './cash-ui';
@@ -144,6 +145,7 @@ export function LedgerTab({
       <div className="flex flex-wrap items-center justify-between gap-3 pb-4">
         <DotTitle>Immutable double-entry cash ledger</DotTitle>
         <div className="flex flex-wrap items-center gap-2.5">
+          <ExportMenu dataset="cash-ledger" compact params={{ ...params, accountId: account.id }} />
           <OsButton onClick={onTrace}>
             <Route /> Trace source
           </OsButton>

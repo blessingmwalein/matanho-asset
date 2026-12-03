@@ -15,6 +15,7 @@ import { FactorLensCard, SleeveMapCard } from './factor-cards';
 import { InfoDialog } from './info-dialog';
 import { ForwardLiquidityCard, RiskBudgetCard } from './liquidity-budget';
 import { JumpChips, KpiRow, PostureSkeleton, PostureStrip, SECTION_IDS, jumpTo } from './posture-section';
+import { parseStressFocus, type StressFocus } from './scenario';
 import { ScenarioLab } from './scenario-lab';
 import { CasesCard, LimitBookCard, SignalsCard, SourcesCard } from './sources-limits';
 import { RISK_KEY, type RiskOverview } from './types';
@@ -32,6 +33,17 @@ export function RiskView() {
   const params = useSearchParams();
   const tab: 'overview' | 'cases' = params.get('tab') === 'cases' && canReadCases ? 'cases' : 'overview';
   const setTab = (t: 'overview' | 'cases') => router.replace(t === 'overview' ? pathname : `${pathname}?tab=${t}`, { scroll: false });
+
+  // ?tab=scenarios (+ shocks) from the cell drill-through: keep the request in state, tidy the URL, and let the lab load it once the data is here
+  const [focus, setFocus] = React.useState<StressFocus | null>(null);
+  const query = params.toString();
+  React.useEffect(() => {
+    const f = parseStressFocus((k) => new URLSearchParams(query).get(k));
+    if (!f) return;
+    setFocus(f);
+    router.replace(pathname, { scroll: false });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query]);
 
   const runStress = () => {
     jumpTo(SECTION_IDS.stress);
@@ -94,7 +106,7 @@ export function RiskView() {
             <SleeveMapCard d={d} />
           </div>
           <div className="grid gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-            <ScenarioLab d={d} runToken={runToken} />
+            <ScenarioLab d={d} runToken={runToken} focus={focus} onFocusConsumed={() => setFocus(null)} />
             <SourcesCard d={d} />
           </div>
           <LimitBookCard d={d} />

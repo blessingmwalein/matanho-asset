@@ -15,6 +15,18 @@ export interface ResearchSummary {
   researchPacksLoaded: number;
   modelsRequiringReview: number;
   icQueue: number;
+  /** What has actually been captured (drives the banner): EMPTY until an investment case, model, filing or note exists. */
+  coverage: {
+    status: 'EMPTY' | 'LOADED';
+    coveredIssuers: number;
+    universe: number;
+    filings: number;
+    notes: number;
+    models: number;
+    /** newest stored price date of the equity universe (YYYY-MM-DD) */
+    latestPriceDate: string | null;
+    lastResearchAt: string | null;
+  };
 }
 
 export interface ValuationModel {
@@ -25,7 +37,8 @@ export interface ValuationModel {
   recommendation: string;
   conviction: string;
   updatedAt: string;
-  sensitivity: { bandPct: number; bear: number | null; base: number | null; bull: number | null };
+  /** basis VOLATILITY = measured from stored price history; INDICATIVE = a fixed band, not measured. basisLabel says which and why. */
+  sensitivity: { bandPct: number; basis: 'VOLATILITY' | 'INDICATIVE'; basisLabel: string; bear: number | null; base: number | null; bull: number | null };
 }
 
 export interface InvestmentCase {
@@ -124,3 +137,6 @@ export const RECOMMENDATION_LABELS: Record<string, string> = {
 };
 
 export const CONVICTIONS = ['A+', 'A', 'A-', 'B+', 'B', 'B-', 'C'] as const;
+
+/** Prices below 1.00 (ZSE penny stocks) keep four decimals; the rest two, as quoted. */
+export const priceDecimals = (value: number | string | null | undefined) => (Math.abs(Number(value)) >= 1 ? 2 : 4);

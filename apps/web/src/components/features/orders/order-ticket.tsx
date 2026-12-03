@@ -38,7 +38,8 @@ import { OsSegmented, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import type { PortfolioOption, SecurityOption } from '@/components/features/portfolios/types';
 import { ORDER_KEYS, TICKET_KEYS, type OrderRow } from './order-types';
 import { assessKey, fetchAssessment, useAssessment, useDebounced } from './pre-trade-panel';
-import { CheckRow, FIELD_CLS, IssuerTile, MiniTile, SecuritySearch, StatCell, TField, TSelect } from './ticket-parts';
+import { CheckRow, FIELD_CLS, IssuerTile, MiniTile, StatCell, TField, TSelect } from './ticket-parts';
+import { SecuritySearch, exchangeTag } from './security-picker';
 import { TicketPriceChart } from './ticket-chart';
 import { UP, DOWN } from './candle-chart';
 import { fmtPx } from './types';
@@ -159,11 +160,19 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
   };
 
   const portfolios = useQuery({ queryKey: ['portfolio-options'], queryFn: () => api<PortfolioOption[]>('/portfolios/options'), staleTime: 60_000 });
-  const securities = useQuery({ queryKey: ['securities', ''], queryFn: () => api<SecurityOption[]>('/securities'), staleTime: 60_000 });
+  // the security picker searches the server as you type; the chosen security is kept here, so it never depends on a downloaded list
+  const [picked, setPicked] = React.useState<SecurityOption | undefined>();
   const market = useQuery({ queryKey: TICKET_KEYS.market(v.securityId), queryFn: () => api<OrderMarketContext>(`/orders/market/${v.securityId}`), enabled: !!v.securityId, staleTime: 60_000, retry: false });
 
-  const secOpt = (securities.data ?? []).find((s) => s.id === v.securityId);
-  const ms = market.data?.security;
+  const ms = market.data?.security && market.data.security.id === v.securityId ? market.data.security : undefined;
+  const secOpt: SecurityOption | undefined =
+    picked && picked.id === v.securityId
+      ? picked
+      : ms
+        ? { id: ms.id, ticker: ms.ticker, name: ms.name, isin: ms.isin, assetClass: ms.assetClass as SecurityOption['assetClass'], currency: ms.currency, exchange: ms.exchange, lastPrice: ms.lastPrice, priceDate: ms.priceDate }
+        : order && order.security.id === v.securityId
+          ? { id: order.security.id, ticker: order.security.ticker, name: order.security.name, isin: null, assetClass: order.security.assetClass, currency: order.security.currency, exchange: order.security.exchange, lastPrice: order.security.lastPrice, priceDate: '' }
+          : undefined;
   const currency = ms?.currency ?? secOpt?.currency ?? order?.security.currency ?? 'USD';
   const lastPrice = num(market.data?.quote.last ?? secOpt?.lastPrice ?? order?.security.lastPrice);
   const ticker = ms?.ticker ?? secOpt?.ticker ?? order?.security.ticker;
@@ -335,7 +344,7 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
           <div className="os-eyebrow text-[13px]">{draft ? `Draft ${draft.ref}` : 'New order'} · Controlled OMS instruction</div>
           <D.Title className="mt-[7px] truncate text-[24px] font-extrabold leading-tight tracking-[-0.02em]">{ticker ? `${ticker} · ${secName}` : 'Select a security'}</D.Title>
           <D.Description id="order-ticket-sub" className="mt-[5px] text-[12.5px] leading-snug text-[#5a677c]">
-            {ticker ? `${ms?.exchange ?? secOpt?.exchange ?? 'OTC'} · ${ms?.sector ?? (assetClass ? (ASSET_CLASS_LABELS[assetClass as AssetClass] ?? assetClass) : 'Security')}` : 'Choose a security'} · search below to change security before submission
+            {ticker ? `${exchangeTag(ms?.exchange ?? secOpt?.exchange)} · ${ms?.sector ?? (assetClass ? (ASSET_CLASS_LABELS[assetClass as AssetClass] ?? assetClass) : 'Security')}` : 'Choose a security'} · search below to change security before submission
           </D.Description>
         </div>
         <div className="flex shrink-0 items-start gap-[18px]">
@@ -371,12 +380,10 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
             <div className="flex gap-[11px] p-[15px]">
               <div className="min-w-0 flex-1">
                 <SecuritySearch
-                  items={(securities.data ?? []).filter((s) => s.assetClass !== 'CASH')}
                   selected={secOpt}
-                  loading={securities.isLoading}
                   invalid={!!errors.securityId}
-                  hint={(s) => `${s.currency} ${formatPrice(s.lastPrice)}`}
                   onSelect={(s) => {
+                    setPicked(s);
                     priceTouched.current = false;
                     setV((p) => ({ ...p, securityId: s.id, limitPrice: '' }));
                     setErrors((e) => ({ ...e, securityId: undefined }));
@@ -389,7 +396,7 @@ function TicketBody({ onClose, securityId, portfolioId, side, order, onSaved }: 
                 )}
               </div>
               <div className="flex h-[49px] shrink-0 items-center rounded-[10px] border border-[#dfe5ee] bg-[#fbfcfe] px-[15px] text-[13px] text-[#4a5568]" title={q ? `Price source: ${q.security.priceSource}` : undefined}>
-                Source · {ms?.exchange ?? secOpt?.exchange ?? '—'}
+                Source · {ms || secOpt ? exchangeTag(ms?.exchange ?? secOpt?.exchange) : '—'}
               </div>
             </div>
 

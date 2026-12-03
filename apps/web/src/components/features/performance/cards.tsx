@@ -57,14 +57,14 @@ export function BridgeCard({ bridge, reason, loading, className }: { bridge: Per
 }
 
 /* ═══ BRINSON ATTRIBUTION ════════════════════════════════════════════════════ */
-export const AttributionCard = React.forwardRef<HTMLDivElement, { attribution: PerfAttribution | null | undefined; reason: string | null | undefined; loading: boolean; onExport: () => void; className?: string }>(function AttributionCard({ attribution, reason, loading, onExport, className }, ref) {
+export const AttributionCard = React.forwardRef<HTMLDivElement, { attribution: PerfAttribution | null | undefined; reason: string | null | undefined; loading: boolean; className?: string }>(function AttributionCard({ attribution, reason, loading, className }, ref) {
   const th = 'whitespace-nowrap border-b border-[#e3e9f1] bg-[#f9fbfd] px-3 py-3 text-left text-[13px] font-bold text-[#111827]';
   const td = 'num border-b border-[#eef1f6] px-3 py-[13px] text-[13.5px]';
   const d = attribution?.details;
   return (
     <div ref={ref} className={cn('scroll-mt-24', className)}>
       <OsCard className="flex h-full flex-col overflow-hidden">
-        <OsCardHeader eyebrow="Brinson-Fachler attribution" title="Allocation & selection" link={attribution ? { label: 'Export', onClick: onExport } : undefined} />
+        <OsCardHeader eyebrow="Brinson-Fachler attribution" title="Allocation & selection" />
         <div className="nx-scroll mt-4 overflow-x-auto border-t border-[#eef1f6]">
           {loading && !attribution ? (
             <Skeleton className="m-4 h-40" />

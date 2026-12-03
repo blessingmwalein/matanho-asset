@@ -153,7 +153,7 @@ export class DashboardInsightsService {
     const callsOnly = openEvents.filter((e) => e.kind === 'CALL');
     const liq = this.liquidity.compute(liqInputs, { days: 30, scenario: 'BASE', step: 5 });
     const cover30 = liq.cover30 ?? 9.9;
-    const horizon = liq.points.map((p) => ({ t: p.day, label: p.day === 0 ? 'Now' : `T+${p.day}`, cover: round2(Math.min(9.9, p.cover ?? 9.9)) }));
+    const horizon = liq.points.map((p) => ({ t: p.day, date: p.date, label: p.day === 0 ? 'Now' : `T+${p.day}`, cover: round2(Math.min(9.9, p.cover ?? 9.9)) }));
 
     /* ── approvals (real counts) ─────────────────────────────────────────── */
     const appBy = Object.fromEntries(appCounts.map((a) => [a.status, a._count._all])) as Record<string, number>;
@@ -400,7 +400,7 @@ export class DashboardInsightsService {
         note: 'Current exposure is calculated from your holdings against the active limit book. Each row shows the portfolio closest to its limit.',
       },
       liquidityHorizon: {
-        points: horizon.map((h) => ({ label: h.label, cover: h.cover })),
+        points: horizon.map((h) => ({ label: h.label, day: h.t, date: h.date, cover: h.cover })),
         floor: floor.threshold,
         floorRef: floor.ref,
         current: cover30,

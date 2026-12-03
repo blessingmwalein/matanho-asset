@@ -9,6 +9,7 @@ import { api, type Paged } from '@/lib/api';
 import { useListState } from '@/lib/use-list-state';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { DataTable } from '@/components/nx/data-table';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsKpiCard, OsPageHeader } from '@/components/os/os-ui';
 import { KycStatus, SimpleStatus } from '@/components/nx/status';
 import { Button } from '@/components/ui/button';
@@ -72,7 +73,12 @@ export function InvestorsRegister({ initialKyc }: { initialKyc?: string }) {
         eyebrow="Investor service · Investor register"
         title="Investor Register"
         description="Approved investor relationships with KYC status, mandates and relationship ownership."
-        actions={<OsButton onClick={() => router.push('/internal/onboarding')}>Onboarding queue</OsButton>}
+        actions={
+          <>
+            <ExportMenu dataset="investors" params={list.params} />
+            <OsButton onClick={() => router.push('/internal/onboarding')}>Onboarding queue</OsButton>
+          </>
+        }
       />
       <div className="mb-4 grid grid-cols-2 gap-4 xl:grid-cols-4">
         <OsKpiCard label="Investors" value={summary.data?.total ?? '—'} sub="Approved relationships" loading={summary.isLoading} />

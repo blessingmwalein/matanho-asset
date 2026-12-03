@@ -40,7 +40,7 @@ function CaseCard({ row, selected, onSelect }: { row: ApplicationRow; selected: 
               {row.reference} · {typeShort(row.investorType)} · {row.assignedReviewer ? shortName(row.assignedReviewer) : 'Unassigned'}
             </div>
           </div>
-          <Pill tone={tone} title={`Digital application · risk indicator ${risk}`} className="h-[28px] px-3 text-[13px]">
+          <Pill tone={tone} title={`${row.createdBy ? `Staff-entered application (${row.createdBy})` : 'Digital application'} · risk indicator ${risk}`} className="h-[28px] px-3 text-[13px]">
             {tag.label}
           </Pill>
         </div>

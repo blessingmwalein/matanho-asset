@@ -7,8 +7,8 @@ import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { ApiListQuery, ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
 import { AdminService } from './admin.service';
 
-const usersQuery = listQuerySchema.extend({ orgType: z.string().optional(), status: z.string().optional() });
-const auditQuery = listQuerySchema.extend({
+export const usersQuery = listQuerySchema.extend({ orgType: z.string().optional(), status: z.string().optional() });
+export const auditQuery = listQuerySchema.extend({
   entityType: z.string().optional(),
   action: z.string().optional(),
   actorId: z.string().optional(),

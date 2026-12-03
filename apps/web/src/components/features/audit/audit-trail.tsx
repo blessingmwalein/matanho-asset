@@ -11,6 +11,7 @@ import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { InfoList, InfoRow } from '@/components/nx/layout';
 import { DetailSection } from '@/components/nx/blocks';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, OsCardHeader } from '@/components/os/os-ui';
 
 export interface AuditRow {
@@ -71,7 +72,7 @@ export function AuditTrail() {
 
   return (
     <OsCard className="overflow-hidden">
-      <OsCardHeader eyebrow="Audit trail" title="Append-only record of business events" description="Business events, access denials and document access. Rows cannot be edited or deleted, even by administrators." />
+      <OsCardHeader eyebrow="Audit trail" title="Append-only record of business events" description="Business events, access denials and document access. Rows cannot be edited or deleted, even by administrators." actions={<ExportMenu dataset="audit-trail" compact params={list.params} />} />
       <div className="mt-2">
         <FilterBar>
           <SearchInput value={list.state.q} onChange={list.setQ} placeholder="Search action, actor or entity id…" />

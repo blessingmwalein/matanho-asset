@@ -6,6 +6,7 @@ import { formatPercent } from '@nexus/shared';
 import { cn } from '@/lib/utils';
 import { sliceForPeriod, type PerformancePoint } from '@/components/nx/charts';
 import { OS_COLORS } from '@/components/os/os-ui';
+import { TimeSeriesChart, type TimeSeriesSeries } from '@/components/os/time-series-chart';
 import { Skeleton } from '@/components/ui/controls';
 import type { PerfPeriod, PerfView } from './types';
 
@@ -63,8 +64,9 @@ const fmtTick = (d: string, long: boolean): string => {
 const fmtLong = (d: string): string => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' });
 
 /**
- * Three interactive views over the real valuation series: cumulative return vs benchmark, cumulative active return,
- * and drawdown from the running peak. Hover shows exact values. The legend row reports the end values.
+ * Three interactive views over the real valuation series: cumulative return vs benchmark (the shared TradingView-style
+ * TimeSeriesChart: date axis, crosshair, zoom and pan; the period chips on the page choose the window), cumulative active return,
+ * and drawdown from the running peak (recharts). Hover shows exact values. The legend row reports the end values.
  */
 export function PerformanceViews({ points, period, view, loading, height = 380 }: { points: PerformancePoint[] | undefined; period: PerfPeriod; view: PerfView; loading?: boolean; height?: number }) {
   const rows = React.useMemo(() => buildPerfRows(points, period), [points, period]);
@@ -87,14 +89,13 @@ export function PerformanceViews({ points, period, view, loading, height = 380 }
 
   return (
     <div>
+      {view === 'cumulative' ? (
+        <CumulativeChart rows={rows} height={height} hasBench={hasBench} />
+      ) : (
       <div style={{ height }} className="w-full">
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={rows} margin={{ top: 14, right: 18, bottom: 4, left: 0 }}>
             <defs>
-              <linearGradient id="perfCumFill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={OS_COLORS.blue} stopOpacity={0.16} />
-                <stop offset="100%" stopColor={OS_COLORS.blue} stopOpacity={0.01} />
-              </linearGradient>
               <linearGradient id="perfDdFill" x1="0" y1="0" x2="0" y2="1">
                 <stop offset="0%" stopColor={OS_COLORS.red} stopOpacity={0.02} />
                 <stop offset="100%" stopColor={OS_COLORS.red} stopOpacity={0.22} />
@@ -112,13 +113,6 @@ export function PerformanceViews({ points, period, view, loading, height = 380 }
                 return (
                   <div className="min-w-[200px] rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-3 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
                     <div className="mb-2 font-extrabold">{fmtLong(r.date)}</div>
-                    {view === 'cumulative' && (
-                      <>
-                        <Tip color={OS_COLORS.blue} label="Portfolio" value={formatPercent(r.p, 2)} />
-                        {r.b != null && <Tip color={OS_COLORS.benchmark} label="Benchmark" value={formatPercent(r.b, 2)} />}
-                        {r.active != null && <Tip label="Active" value={formatPercent(r.active, 2, { signed: true })} tone={r.active >= 0 ? 'up' : 'down'} />}
-                      </>
-                    )}
                     {view === 'active' && (r.active == null ? <div className="text-[#6d7a8f]">No benchmark index on this date.</div> : <Tip label="Cumulative active" value={`${formatPercent(r.active, 2, { signed: true })}`} tone={r.active >= 0 ? 'up' : 'down'} />)}
                     {view === 'drawdown' && (
                       <>
@@ -130,13 +124,6 @@ export function PerformanceViews({ points, period, view, loading, height = 380 }
                 );
               }}
             />
-            {view === 'cumulative' && (
-              <>
-                <Area type="monotone" dataKey="p" stroke="none" fill="url(#perfCumFill)" isAnimationActive={false} activeDot={false} tooltipType="none" />
-                {hasBench && <Line type="monotone" dataKey="b" stroke={OS_COLORS.benchmark} strokeWidth={2} strokeDasharray="6 5" dot={false} activeDot={{ r: 4, strokeWidth: 0 }} isAnimationActive={false} connectNulls />}
-                <Line type="monotone" dataKey="p" stroke={OS_COLORS.blue} strokeWidth={3} dot={false} activeDot={{ r: 5, strokeWidth: 0 }} isAnimationActive={false} />
-              </>
-            )}
             {view === 'active' && (
               <>
                 <Area type="monotone" dataKey="activePos" stroke="none" fill={OS_COLORS.green} fillOpacity={0.14} isAnimationActive={false} activeDot={false} baseValue={0} connectNulls tooltipType="none" />
@@ -154,6 +141,7 @@ export function PerformanceViews({ points, period, view, loading, height = 380 }
           </ComposedChart>
         </ResponsiveContainer>
       </div>
+      )}
       <div className="mt-2 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-t border-[#e8edf4] pt-3.5 text-[14px] text-[#4a5568]">
         {view === 'cumulative' && (
           <span className="flex flex-wrap items-center gap-x-6 gap-y-1.5">
@@ -173,6 +161,42 @@ export function PerformanceViews({ points, period, view, loading, height = 380 }
         </span>
       </div>
     </div>
+  );
+}
+
+/** Cumulative return vs benchmark on the shared TimeSeriesChart: real dates on the axis, crosshair readout, zoom and pan. */
+function CumulativeChart({ rows, height, hasBench }: { rows: PerfRow[]; height: number; hasBench: boolean }) {
+  const byDate = React.useMemo(() => new Map(rows.map((r) => [r.date, r])), [rows]);
+  const series = React.useMemo<TimeSeriesSeries[]>(
+    () => [
+      { id: 'portfolio', label: 'Portfolio', color: OS_COLORS.blue, type: 'area', lineWidth: 3, data: rows.map((r) => ({ time: r.date, value: r.p })) },
+      ...(hasBench ? [{ id: 'benchmark', label: 'Benchmark', color: OS_COLORS.benchmark, dashed: true, lineWidth: 2 as const, data: rows.filter((r) => r.b != null).map((r) => ({ time: r.date, value: r.b as number })) }] : []),
+    ],
+    [rows, hasBench],
+  );
+  return (
+    <TimeSeriesChart
+      series={series}
+      height={height}
+      ranges={false}
+      legend={false}
+      includeValues={[0]}
+      referenceLines={[{ value: 0, color: '#c3cddb' }]}
+      valueFormat={(v) => formatPercent(v, 2)}
+      ariaLabel="Cumulative portfolio return against the benchmark by calendar date"
+      emptyMessage="No valuation history in this window yet."
+      renderTooltip={({ time }) => {
+        const r = byDate.get(time);
+        if (!r) return null;
+        return (
+          <>
+            <Tip color={OS_COLORS.blue} label="Portfolio" value={formatPercent(r.p, 2)} />
+            {r.b != null && <Tip color={OS_COLORS.benchmark} label="Benchmark" value={formatPercent(r.b, 2)} />}
+            {r.active != null && <Tip label="Active" value={formatPercent(r.active, 2, { signed: true })} tone={r.active >= 0 ? 'up' : 'down'} />}
+          </>
+        );
+      }}
+    />
   );
 }
 

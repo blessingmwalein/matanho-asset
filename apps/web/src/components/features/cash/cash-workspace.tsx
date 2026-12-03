@@ -4,6 +4,7 @@ import * as React from 'react';
 import { usePathname, useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Eye, Plus } from 'lucide-react';
+import { toast } from 'sonner';
 import { P, type CashAccountView, type CashPosition, type StatementImportView } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan } from '@/lib/session';
@@ -63,10 +64,30 @@ export function CashWorkspace() {
   const accounts = React.useMemo(() => (extra.data && !listed.some((a) => a.id === extra.data!.id) ? [...listed, extra.data] : listed), [listed, extra.data]);
   const account = accounts.find((a) => a.id === urlAccount) ?? (urlAccount ? undefined : accounts[0]);
 
+  // ?portfolio=<id>[&currency=USD] (from the risk drill-through): open that portfolio's cash account
+  const urlPortfolio = sp.get('portfolio');
+  const urlCurrency = sp.get('currency');
+  const byPortfolio = useQuery({
+    queryKey: ['cash', 'accounts-of-portfolio', urlPortfolio],
+    queryFn: () => api<unknown>('/cash/accounts', { query: { portfolioId: urlPortfolio, pageSize: 20 } }),
+    enabled: !!urlPortfolio && !urlAccount,
+    retry: false,
+  });
+  React.useEffect(() => {
+    if (!urlPortfolio || urlAccount || byPortfolio.isLoading) return;
+    const own = rowsOf<CashAccountView>(byPortfolio.data);
+    const pick = own.find((a) => !urlCurrency || a.currency === urlCurrency) ?? own[0];
+    if (pick) setParams({ account: pick.id, portfolio: null, currency: null });
+    else {
+      toast.info('That portfolio has no cash account yet', { description: 'Showing the default account instead.' });
+      setParams({ portfolio: null, currency: null });
+    }
+  }, [urlPortfolio, urlAccount, urlCurrency, byPortfolio.isLoading, byPortfolio.data, setParams]);
+
   // no account in the URL: keep the default one in the address so a copied link reproduces the view
   React.useEffect(() => {
-    if (!urlAccount && accounts[0]) setParams({ account: accounts[0].id });
-  }, [urlAccount, accounts, setParams]);
+    if (!urlAccount && !urlPortfolio && accounts[0]) setParams({ account: accounts[0].id });
+  }, [urlAccount, urlPortfolio, accounts, setParams]);
 
   const tab: CashTab = isCashTab(sp.get('tab')) ? (sp.get('tab') as CashTab) : 'ledger';
   const asOfParam = sp.get('asOf');

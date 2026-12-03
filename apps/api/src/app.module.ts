@@ -16,6 +16,7 @@ import { CompaniesModule } from './modules/companies/companies.module';
 import { CustodianModule } from './modules/custodian/custodian.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { DocumentsModule } from './modules/documents/documents.module';
+import { ExportsModule } from './modules/exports/exports.module';
 import { HealthController } from './modules/health/health.controller';
 import { InsightsModule } from './modules/insights/insights.module';
 import { InvestorPortalModule } from './modules/investor-portal/investor-portal.module';
@@ -81,6 +82,7 @@ import { SchedulesModule } from './modules/schedules/schedules.module';
     ResearchModule,
     AdminModule,
     InsightsModule,
+    ExportsModule,
   ],
   controllers: [HealthController],
   providers: [

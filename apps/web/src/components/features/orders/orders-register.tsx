@@ -14,6 +14,7 @@ import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
 import { StatusIndicator } from '@/components/nx/status';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, OsCardHeader, PillTabs, StatusChip } from '@/components/os/os-ui';
 import type { PortfolioOption } from '@/components/features/portfolios/types';
 import { DecisionDialog } from './order-actions';
@@ -131,11 +132,14 @@ export function OrdersRegister({
         title="Order register"
         description={NOTICE}
         actions={
-          can(P.ORDERS_CREATE) ? (
-            <Button variant="primary" onClick={onNewOrder}>
-              <ArrowLeftRight /> New order
-            </Button>
-          ) : undefined
+          <>
+            <ExportMenu dataset="orders" compact params={list.params} />
+            {can(P.ORDERS_CREATE) && (
+              <Button variant="primary" onClick={onNewOrder}>
+                <ArrowLeftRight /> New order
+              </Button>
+            )}
+          </>
         }
       />
       <div className="px-[22px] pt-4">
@@ -244,6 +248,7 @@ export function ApprovalsPanel() {
             ? 'Maker-checker is on for orders: you cannot approve an order you created or submitted. The server refuses a self-approval and shows you why.'
             : 'Maker-checker is off for orders, but an order that triggers an approval-level limit still needs an approver other than its author.'
         }
+        actions={<ExportMenu dataset="orders" compact params={{ status: 'PENDING_APPROVAL', sort: 'createdAt', order: 'asc' }} />}
       />
       <div className="mt-4 border-t border-[#e8edf4]">
         {q.isLoading ? (

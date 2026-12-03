@@ -2,10 +2,10 @@
 
 import * as React from 'react';
 import { useRouter } from 'next/navigation';
-import { Area, CartesianGrid, ComposedChart, Line, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { formatMoney } from '@nexus/shared';
 import { OS_COLORS, OsCard, OsCardBody, OsCardHeader } from '@/components/os/os-ui';
 import { HeadroomBars, OsDonut, type BarTone } from '@/components/os/os-charts';
+import { TimeSeriesChart, type TimeSeriesSeries } from '@/components/os/time-series-chart';
 import type { InsightsDashboard } from './types';
 
 const GROUP_COLOR: Record<string, string> = {
@@ -71,48 +71,44 @@ export function RiskCapacity({ data }: { data: InsightsDashboard['headroom'] }) 
   );
 }
 
-/** Liquidity horizon: rolling 30-day cover from now to T+30 against the policy floor (liquidity engine, distributions not counted). */
+/** Liquidity horizon: rolling 30-day cover from today to D+30 against the policy floor (liquidity engine, distributions not counted). The axis shows calendar dates; the D+n offset is in the tooltip. */
 export function LiquidityHorizon({ data }: { data: InsightsDashboard['liquidityHorizon'] }) {
-  const max = Math.max(...data.points.map((p) => p.cover), data.floor, 1);
-  const top = Math.ceil(max + 0.4);
+  const byDate = React.useMemo(() => new Map(data.points.filter((p) => p.date).map((p) => [p.date, p])), [data.points]);
+  const series = React.useMemo<TimeSeriesSeries[]>(
+    () => [
+      { id: 'cover', label: '30-day cover', color: OS_COLORS.blue, type: 'area', lineWidth: 3, showPoints: true, data: data.points.filter((p) => p.date).map((p) => ({ time: p.date, value: p.cover })) },
+      { id: 'floor', label: 'House floor', color: OS_COLORS.amber, dashed: true, lineWidth: 2, data: data.points.filter((p) => p.date).map((p) => ({ time: p.date, value: data.floor })) },
+    ],
+    [data.points, data.floor],
+  );
   return (
     <OsCard>
       <OsCardHeader eyebrow="Liquidity horizon" title="Near-term cash capacity" link={{ label: 'Cash ledger', href: '/internal/activity' }} />
       <OsCardBody className="pt-3">
-        <div className="h-[230px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={data.points} margin={{ top: 14, right: 18, bottom: 0, left: 0 }}>
-              <defs>
-                <linearGradient id="liqFill" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={OS_COLORS.blue} stopOpacity={0.14} />
-                  <stop offset="100%" stopColor={OS_COLORS.blue} stopOpacity={0.01} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid stroke="#e8edf4" vertical={false} />
-              <XAxis dataKey="label" tickLine={false} axisLine={false} tick={{ fontSize: 12.5, fill: '#4a5568', fontWeight: 600 }} />
-              <YAxis tickLine={false} axisLine={false} width={34} domain={[0, top]} allowDecimals={false} tick={{ fontSize: 12.5, fill: '#4a5568', fontWeight: 600 }} tickFormatter={(v: number) => `${v}×`} />
-              <ReferenceLine y={data.floor} stroke={OS_COLORS.amber} strokeDasharray="5 4" label={{ value: `Floor ${data.floor.toFixed(2)}×`, position: 'insideBottomRight', fill: '#b4730a', fontSize: 12, fontWeight: 700 }} />
-              <Tooltip
-                cursor={{ stroke: '#9fb0c8', strokeDasharray: '3 3' }}
-                content={({ active, payload }) => {
-                  if (!active || !payload?.length) return null;
-                  const p = payload[0]!.payload as { label: string; cover: number };
-                  return (
-                    <div className="rounded-[12px] border border-[#dde4ed] bg-white px-3.5 py-2.5 text-[12.5px] shadow-[0_12px_32px_-12px_rgba(16,32,64,0.3)]">
-                      <div className="font-extrabold">{p.label === 'Now' ? 'Today' : p.label}</div>
-                      <div className="mt-1 text-[#5a677c]">
-                        30-day cover <b className="num text-foreground">{p.cover.toFixed(2)}×</b>
-                      </div>
-                      <div className="text-[#6d7a8f]">Floor {data.floor.toFixed(2)}×{data.floorRef ? ` (${data.floorRef})` : ''}</div>
-                    </div>
-                  );
-                }}
-              />
-              <Area type="monotone" dataKey="cover" stroke="none" fill="url(#liqFill)" isAnimationActive={false} activeDot={false} />
-              <Line type="monotone" dataKey="cover" stroke={OS_COLORS.blue} strokeWidth={2.5} dot={{ r: 3.5, fill: OS_COLORS.blue, strokeWidth: 0 }} activeDot={{ r: 5.5, strokeWidth: 0 }} isAnimationActive={false} />
-            </ComposedChart>
-          </ResponsiveContainer>
-        </div>
+        <TimeSeriesChart
+          series={series}
+          height={230}
+          ranges={false}
+          legend={false}
+          valueFormat={(v) => `${v.toFixed(2)}×`}
+          ariaLabel="Rolling 30-day liquidity cover by calendar date against the house floor"
+          emptyMessage="No liquidity horizon points yet."
+          renderTooltip={({ time }) => {
+            const p = byDate.get(time);
+            if (!p) return null;
+            return (
+              <>
+                <div className="-mt-1 mb-1 text-[12px] text-[#6d7a8f]">{p.day === 0 ? 'Today (D+0)' : `D+${p.day}`}</div>
+                <div className="text-[#5a677c]">
+                  30-day cover <b className="num text-foreground">{p.cover.toFixed(2)}×</b>
+                </div>
+                <div className="text-[#6d7a8f]">
+                  Floor {data.floor.toFixed(2)}×{data.floorRef ? ` (${data.floorRef})` : ''}
+                </div>
+              </>
+            );
+          }}
+        />
         <div className="mt-3 flex items-end justify-between border-t border-[#e8edf4] pt-3.5">
           <div>
             <div className="text-[13.5px] text-[#5a677c]">Minimum cover (house floor)</div>

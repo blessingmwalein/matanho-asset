@@ -54,7 +54,7 @@ const ACTION_HELP: Record<LimitAction, string> = {
 const COPY: Record<LimitFormMode, { title: string; description: string; cta: string }> = {
   create: { title: 'Draft limit', description: 'A new limit starts as a draft. It is not in force until it is submitted and approved by someone other than its author.', cta: 'Save draft' },
   edit: { title: 'Edit draft limit', description: 'Scope, metric and asset class are fixed once a limit is created. Change the threshold, action or dates here.', cta: 'Save changes' },
-  revise: { title: 'Amend limit', description: 'Draft changes never affect dealing until independent approval and effective dating.', cta: 'Save draft' },
+  revise: { title: 'Propose a change', description: 'This limit is in force. Your change is saved as a revision (a new version) that stays inactive until an independent approver approves it; the current version keeps applying meanwhile.', cta: 'Save revision' },
 };
 
 /** Map a shared-schema field name onto the form field that edits it. */
@@ -64,12 +64,15 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
   const qc = useQueryClient();
   const key = useIdempotencyKey();
   const [serverError, setServerError] = React.useState<string | null>(null);
+  // "Save and submit" saves the revision and then submits it in the same step
+  const submitAfter = React.useRef(false);
   const form = useForm<Values>({ defaultValues: blank() });
 
   React.useEffect(() => {
     if (!open) return;
     form.reset(limit && mode !== 'create' ? fromLimit(limit, mode) : blank());
     setServerError(null);
+    submitAfter.current = false;
     key.reset();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, limit?.id, mode]);
@@ -82,15 +85,31 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
   const portfolios = useQuery({ queryKey: ['portfolio-options'], queryFn: () => api<PortfolioOption[]>('/portfolios/options'), staleTime: 60_000, enabled: open && mode === 'create' && scope === 'PORTFOLIO' });
 
   const save = useMutation({
-    mutationFn: (body: unknown) => {
+    mutationFn: async (body: unknown): Promise<Limit & { submitted?: boolean; submitError?: string }> => {
       if (mode === 'edit' && limit) return api<Limit>(`/limits/${limit.id}`, { method: 'PATCH', body });
-      if (mode === 'revise' && limit) return api<Limit>(`/limits/${limit.id}/revise`, { method: 'POST', body, idempotencyKey: key.get() });
+      if (mode === 'revise' && limit) {
+        const rev = await api<Limit>(`/limits/${limit.id}/revise`, { method: 'POST', body, idempotencyKey: key.get() });
+        if (!submitAfter.current) return rev;
+        try {
+          const sub = await api<Limit>(`/limits/${rev.id}/submit`, { method: 'POST', idempotencyKey: `${key.get()}-submit` });
+          return { ...sub, submitted: true };
+        } catch (e) {
+          // the revision exists as a draft: say so rather than failing the whole step
+          return { ...rev, submitError: e instanceof ApiError ? e.message : 'It could not be submitted.' };
+        }
+      }
       return api<Limit>('/limits', { method: 'POST', body, idempotencyKey: key.get() });
     },
     onSuccess: (l) => {
-      toast.success(mode === 'revise' ? `Revision ${l.ref} drafted (version ${l.version})` : mode === 'edit' ? `Draft ${l.ref} updated` : `Draft ${l.ref} saved`, {
-        description: mode === 'revise' ? 'Submit it for approval to replace the current version.' : 'Submit it for approval when it is ready.',
-      });
+      if (l.submitError) {
+        toast.warning(`Revision ${l.ref} was saved as a draft but not submitted`, { description: `${l.submitError} Open it in the limit register to submit it.` });
+      } else if (l.submitted) {
+        toast.success(`Revision ${l.ref} submitted for approval`, { description: 'An independent approver can now approve or reject it. The current version stays in force until then.' });
+      } else {
+        toast.success(mode === 'revise' ? `Revision ${l.ref} saved as a draft (version ${l.version})` : mode === 'edit' ? `Draft ${l.ref} updated` : `Draft ${l.ref} saved`, {
+          description: mode === 'revise' ? 'Submit it for approval so an independent approver can replace the current version with it.' : 'Submit it for approval when it is ready.',
+        });
+      }
       key.reset();
       for (const k of LIMIT_INVALIDATE_KEYS) void qc.invalidateQueries({ queryKey: k });
       onOpenChange(false);
@@ -162,7 +181,7 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={copy.title} description={copy.description} size="lg">
+      <DialogContent title={mode === 'revise' && limit ? `Propose a change to ${limit.ref}` : copy.title} description={copy.description} size="lg">
         <FormProvider {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} noValidate>
             {locked && (
@@ -218,6 +237,11 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
               </FullWidth>
             </FormSection>
 
+            {mode === 'revise' && (
+              <p className="mt-4 rounded-md border border-[#d3e0ff] bg-[#f3f7ff] px-3 py-2.5 text-[12.5px] leading-snug text-[#2b3f6b]">
+                <b>Maker / checker.</b> An independent approver (a different person with limits.approve, not you) must approve this revision before it replaces the version in force. You can save it as a draft and edit it, or submit it now.
+              </p>
+            )}
             {serverError && (
               <div role="alert" className="mt-4 flex items-start gap-2 rounded-md border border-[#e6c3c9] bg-danger-soft px-3 py-2.5 text-[12.5px] text-danger">
                 <CircleAlert className="mt-px size-4 shrink-0" />
@@ -225,11 +249,24 @@ export function LimitFormDialog({ open, onOpenChange, mode, limit, onSaved }: { 
               </div>
             )}
             <DialogFooter>
-              {mode === 'revise' && <span className="mr-auto self-center text-[12.5px] font-semibold text-[#6d7a8f]">Maker/checker required before activation.</span>}
               <Button type="button" variant="secondary" onClick={() => onOpenChange(false)}>
                 Cancel
               </Button>
-              <Button type="submit" variant="primary" loading={save.isPending}>
+              {mode === 'revise' && (
+                <Button
+                  type="button"
+                  variant="primary"
+                  disabled={save.isPending}
+                  title="Save the revision and submit it to the approvers in one step"
+                  onClick={() => {
+                    submitAfter.current = true;
+                    void form.handleSubmit(onSubmit)();
+                  }}
+                >
+                  Save and submit for approval
+                </Button>
+              )}
+              <Button type="submit" variant={mode === 'revise' ? 'secondary' : 'primary'} loading={save.isPending} onClick={() => { submitAfter.current = false; }}>
                 {copy.cta}
               </Button>
             </DialogFooter>

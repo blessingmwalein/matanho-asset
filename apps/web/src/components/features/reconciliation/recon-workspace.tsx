@@ -1,9 +1,9 @@
 'use client';
 
 import * as React from 'react';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import { formatMoney, P } from '@nexus/shared';
 import { api, type Paged } from '@/lib/api';
 import { useCan } from '@/lib/session';
@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/controls';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsCardHeader, OsKpiCard, OsPageHeader } from '@/components/os/os-ui';
 import { ReconDetailPanel, fmtDelta } from './detail-panel';
 import { SourceHealthDialog, useSourceHealth } from './source-health-dialog';
@@ -139,10 +140,18 @@ function RunDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: bo
 export function ReconWorkspace() {
   const can = useCan();
   const params = useSearchParams();
+  const router = useRouter();
+  const pathname = usePathname();
   const deepLink = params.get('item');
   const deepSearch = params.get('tradeReference')?.trim() || params.get('q')?.trim() || '';
   const deepKind = params.get('kind')?.trim() || '';
-  const list = useListState({ pageSize: 30, sort: 'updatedAt', order: 'desc', filters: { bucket: 'open' } });
+  // Post-trade view of one order (NX-006): every item linked to a fill of the order, orphans and matched items included.
+  const [scope, setScope] = React.useState<{ orderId?: string; orderRef?: string } | null>(() => {
+    const orderId = params.get('orderId')?.trim();
+    const orderRef = params.get('orderRef')?.trim();
+    return orderId || orderRef ? { orderId: orderId || undefined, orderRef: orderRef || undefined } : null;
+  });
+  const list = useListState({ pageSize: 30, sort: 'updatedAt', order: 'desc', filters: { bucket: scope ? 'all' : 'open' } });
   const [selected, setSelected] = React.useState<string | null>(deepLink);
   const [sourcesOpen, setSourcesOpen] = React.useState(false);
   const [runOpen, setRunOpen] = React.useState(false);
@@ -150,8 +159,8 @@ export function ReconWorkspace() {
   const summary = useQuery({ queryKey: ['recon', 'summary'], queryFn: () => api<ReconSummary>('/reconciliation/summary'), refetchInterval: 30_000 });
   const bucket = list.state.filters.bucket ?? 'open';
   const items = useQuery({
-    queryKey: ['recon', 'items', list.params],
-    queryFn: () => api<Paged<ReconRow>>('/reconciliation/items', { query: { ...list.params, bucket: bucket === 'all' ? undefined : bucket } }),
+    queryKey: ['recon', 'items', list.params, scope],
+    queryFn: () => api<Paged<ReconRow>>('/reconciliation/items', { query: { ...list.params, bucket: bucket === 'all' ? undefined : bucket, orderId: scope?.orderId, orderRef: scope?.orderId ? undefined : scope?.orderRef } }),
     placeholderData: keepPreviousData,
   });
   const s = summary.data;
@@ -165,7 +174,7 @@ export function ReconWorkspace() {
 
   // A deep-linked case stays open until the user changes the filters or picks another row.
   const pinned = React.useRef<string | null>(deepLink);
-  const filterKey = `${list.state.q}|${bucket}|${list.state.filters.kind ?? ''}|${list.state.filters.date ?? ''}`;
+  const filterKey = `${list.state.q}|${bucket}|${list.state.filters.kind ?? ''}|${list.state.filters.date ?? ''}|${scope?.orderId ?? scope?.orderRef ?? ''}`;
   const lastFilterKey = React.useRef(filterKey);
   React.useEffect(() => {
     if (lastFilterKey.current !== filterKey) {
@@ -185,7 +194,12 @@ export function ReconWorkspace() {
 
   // Ready only when the server says so: a run exists, it reconciled something, every expected source arrived and no break or pending confirmation is open
   const close = s ? (s.closeReadiness.ready ? { value: 'Ready', sub: 'Run complete, no open break' } : { value: 'Not ready', sub: `${s.closeReadiness.reasons[0] ?? 'Conditions not met'}${s.closeReadiness.reasons.length > 1 ? ` (+${s.closeReadiness.reasons.length - 1} more)` : ''}` }) : null;
-  const filtered = !!list.state.q || list.state.filters.kind || list.state.filters.date || bucket !== 'open';
+  const filtered = !!scope || !!list.state.q || list.state.filters.kind || list.state.filters.date || bucket !== 'open';
+  const leaveOrder = () => {
+    setScope(null);
+    list.setFilter('bucket', 'open');
+    router.replace(pathname, { scroll: false });
+  };
 
   return (
     <div>
@@ -195,6 +209,7 @@ export function ReconWorkspace() {
         description="Internal books are compared with independently received broker, custodian, bank and administrator records. Work only the exceptions that need a person."
         actions={
           <>
+            <ExportMenu dataset="reconciliation-exceptions" params={{ ...list.params, bucket: bucket === 'all' ? undefined : bucket, orderId: scope?.orderId, orderRef: scope?.orderId ? undefined : scope?.orderRef }} />
             <OsButton onClick={() => setSourcesOpen(true)}>Source health</OsButton>
             {can(P.RECON_RUN) && (
               <OsButton tone="primary" onClick={() => setRunOpen(true)}>
@@ -220,6 +235,17 @@ export function ReconWorkspace() {
         <OsCard className="overflow-hidden">
           <OsCardHeader eyebrow="Exception work queue" title="Needs attention" className="pb-3" />
           <div className="grid gap-2.5 px-[18px] pb-3">
+            {scope && (
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-[#cfdcff] bg-[#f1f5ff] py-1.5 pl-3 pr-1.5 text-[13px] font-semibold text-[#1c3fa8]" data-testid="order-scope-chip">
+                <span className="min-w-0 truncate">
+                  Filtered to order {scope.orderRef ?? 'selected'}
+                  {items.data ? ` · ${items.data.meta.total} item${items.data.meta.total === 1 ? '' : 's'}` : ''}
+                </span>
+                <button type="button" onClick={leaveOrder} aria-label="Clear the order filter" className="grid size-7 shrink-0 place-items-center rounded-md hover:bg-[#dfe8ff] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-primary/20">
+                  <X className="size-4" />
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-[minmax(0,1fr)_132px] gap-2.5">
               <div className="relative">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#8794a8]" />
@@ -245,7 +271,11 @@ export function ReconWorkspace() {
             {filtered && (
               <button
                 type="button"
-                onClick={list.reset}
+                onClick={() => {
+                  if (scope) leaveOrder();
+                  list.reset();
+                  if (scope) list.setFilter('bucket', 'open');
+                }}
                 className="justify-self-start text-[12.5px] font-bold text-[#245cff] hover:underline"
               >
                 Clear filters
@@ -269,8 +299,14 @@ export function ReconWorkspace() {
               </div>
             ) : rows.length === 0 ? (
               <div className="px-5 py-10 text-center">
-                <div className="text-[14px] font-extrabold">{filtered ? 'Nothing matches these filters' : 'Nothing needs attention'}</div>
-                <p className="mt-1.5 text-[13px] leading-relaxed text-[#6d7a8f]">{filtered ? 'Adjust the filters, or show all items.' : 'Run matching to compare newly received custodian records with the internal book.'}</p>
+                <div className="text-[14px] font-extrabold">{scope ? 'No reconciliation items for this order yet' : filtered ? 'Nothing matches these filters' : 'Nothing needs attention'}</div>
+                <p className="mt-1.5 text-[13px] leading-relaxed text-[#6d7a8f]">
+                  {scope
+                    ? 'Items appear after the custodian submits its record of the fill and a matching run compares it, or after a run finds the trade missing at the custodian.'
+                    : filtered
+                      ? 'Adjust the filters, or show all items.'
+                      : 'Run matching to compare newly received custodian records with the internal book.'}
+                </p>
               </div>
             ) : (
               <ul>

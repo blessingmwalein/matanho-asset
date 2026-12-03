@@ -9,6 +9,7 @@ import { DocumentsService } from '../documents/documents.service';
 import { PerformanceEngine, TWR_METHOD_LABEL } from '../performance/performance.engine';
 import { toPct } from '../performance/performance-math';
 import { renderStatementHtml } from '../investor-portal/statement-html';
+import { collectStatementFees } from './statement-fees';
 
 /**
  * Generates a printable investor statement from STORED portfolio records and freezes it as a
@@ -42,7 +43,7 @@ export class StatementsService {
     const periodStart = input.periodStart ? dateOnly(input.periodStart) : new Date(Date.UTC(asOf.getUTCFullYear(), asOf.getUTCMonth(), 1));
 
     // Valuation points: nearest at/before the period start and the statement date.
-    const [openPoint, closePoint, txns] = await Promise.all([
+    const [openPoint, closePoint, txns, fees] = await Promise.all([
       this.prisma.portfolioValuation.findFirst({ where: { portfolioId: portfolio.id, asOf: { lte: periodStart } }, orderBy: { asOf: 'desc' } }),
       this.prisma.portfolioValuation.findFirst({ where: { portfolioId: portfolio.id, asOf: { lte: asOf } }, orderBy: { asOf: 'desc' } }),
       this.prisma.investmentTransaction.findMany({
@@ -50,6 +51,8 @@ export class StatementsService {
         include: { security: { select: { ticker: true } } },
         orderBy: { tradeDate: 'asc' },
       }),
+      // fees charged: RELEASED NAV runs plus completed FEE transactions (NX-014; definitions in statement-fees.ts)
+      collectStatementFees(this.prisma, portfolio, periodStart, asOf),
     ]);
 
     // Period return: ALWAYS the engine's time-weighted return between the stored valuation points that bracket the period (contributions and
@@ -140,6 +143,7 @@ export class StatementsService {
             : `${t.type.replace('_', ' ').toLowerCase().replace(/^\w/, (c) => c.toUpperCase())} (${t.ref})`,
         amount: t.amount.toString(),
       })),
+      fees: [fees],
       totalValue: closing.toString(),
       notes,
     });
@@ -164,6 +168,7 @@ export class StatementsService {
       entityId: doc.id,
       action: 'STATEMENT_GENERATED',
       after: { ref: doc.ref, portfolio: portfolio.ref, asOf: toISODate(asOf), closingValue: closing.toString() },
+      metadata: { fees: { currency: fees.currency, releasedNavRuns: fees.runs.map((r) => r.ref), totalPeriod: fees.totalPeriod, sinceInception: fees.sinceInception.total, flags: fees.flags } },
     });
     return doc;
   }

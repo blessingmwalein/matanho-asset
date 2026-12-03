@@ -11,9 +11,9 @@ import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { Skeleton } from '@/components/ui/controls';
+import { ExportMenu } from '@/components/os/export-menu';
 import { IndicativeTag, OsButton, OsCard, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip, UnderlineTabs } from '@/components/os/os-ui';
 import { ErrorState } from '@/components/nx/layout';
-import { downloadCsv } from './csv';
 import { CorporateActionsTab } from './corporate-actions-tab';
 import { SettlementsTab } from './settlements-tab';
 import { TaskFormDialog } from './task-dialogs';
@@ -191,14 +191,6 @@ export function OperationsView() {
   const tab: OpsTab = tabParam && TAB_KEYS.includes(tabParam) ? tabParam : 'overview';
   const setTab = (t: OpsTab) => router.replace(t === 'overview' ? pathname : `${pathname}?tab=${t}`, { scroll: false });
 
-  const exportRunbook = () => {
-    if (!d) return;
-    downloadCsv(`operations-runbook-${d.today}.csv`, [
-      ['Time', 'State', 'Area', 'Task', 'Detail', 'Reference', 'Link'],
-      ...d.runbook.map((r) => [whenLabel(r.at), STATE_LABEL[r.state], r.area, r.title, r.detail, r.ref, r.href]),
-    ]);
-  };
-
   const h = health.data;
   const healthy = h?.status === 'ok';
   const k = d?.kpis;
@@ -219,9 +211,8 @@ export function OperationsView() {
         actions={
           <>
             <OsButton onClick={() => setCalendar(true)}>Calendar</OsButton>
-            <OsButton onClick={exportRunbook} disabled={!d}>
-              Export runbook
-            </OsButton>
+            {/* the Tasks and Settlements tabs carry their own export next to their filters */}
+            {tab === 'overview' && <ExportMenu dataset="operations-runbook" label="Export runbook" disabled={!d} />}
             <OsButton tone="primary" onClick={() => setTaskOpen(true)}>
               <Plus /> Operations task
             </OsButton>

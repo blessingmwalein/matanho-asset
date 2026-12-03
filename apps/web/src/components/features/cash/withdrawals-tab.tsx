@@ -9,6 +9,7 @@ import { api } from '@/lib/api';
 import { useCan, useSession } from '@/lib/session';
 import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsCard, PillTabs } from '@/components/os/os-ui';
 import { CASH_KEYS, catDateTime, money, rowsOf, shortName } from './cash-model';
 import { DotTitle, Hint, SimpleTable, TableBox, Td, WithdrawalChip } from './cash-ui';
@@ -85,6 +86,7 @@ export function WithdrawalsTab({ account, canManage, withdrawable, onOpenJournal
           <p className="mt-1.5 max-w-[760px] text-[13.5px] leading-snug text-[#5a677c]">A withdrawal is requested for at most the withdrawable amount, paid only to the investor&apos;s verified bank details, and approved by a different person before any cash leaves.</p>
         </div>
         <div className="flex max-w-full flex-wrap items-center gap-2.5">
+          <ExportMenu dataset="cash-withdrawals" compact params={{ cashAccountId: account.id, status: filter }} />
           <div className="min-w-0 max-w-full">
             <PillTabs tabs={FILTERS} value={status} onChange={setStatus} />
           </div>

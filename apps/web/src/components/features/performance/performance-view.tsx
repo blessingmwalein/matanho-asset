@@ -13,8 +13,8 @@ import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/controls';
 import { EmptyState, ErrorState } from '@/components/nx/layout';
 import { OS_PERIODS } from '@/components/os/os-charts';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsPageHeader, OsSegmented, UnderlineTabs } from '@/components/os/os-ui';
-import { downloadCsv } from '@/components/features/private-markets/format';
 import { BenchmarksPanel } from './benchmarks-panel';
 import { AttributionCard, BridgeCard, GovernanceCard } from './cards';
 import { LockReturnDialog, MethodologyDialog } from './dialogs';
@@ -69,19 +69,6 @@ export function PerformanceView() {
     router.replace(pathname, { scroll: false });
   };
 
-  const exportAttribution = () => {
-    const a = data?.attribution;
-    if (!data || !a) {
-      toast.info(data?.reasons.attribution ?? 'Attribution is unavailable for this period.');
-      return;
-    }
-    const basis = 'Brinson-Fachler, single period, buy-and-hold price return on reconstructed start holdings';
-    const rows: Array<Array<string | number | null>> = a.rows.map((r) => [r.label, r.avgWeight, r.benchmarkWeight, r.portfolioReturn, r.benchmarkReturn, r.allocation, r.selection, r.interaction, r.totalActive, basis]);
-    rows.push([a.other.label, null, null, null, null, null, null, null, a.other.total, 'Residual']);
-    rows.push(['Active return (time-weighted less benchmark)', null, null, null, null, null, null, null, a.total, data.official ? `Locked ${data.official.ref}` : 'Provisional: not locked']);
-    downloadCsv(`attribution-${data.portfolio.ref}-${data.period}-${data.asOf}.csv`, ['Segment', 'Start weight %', 'Benchmark weight %', 'Portfolio return %', 'Benchmark return %', 'Allocation bps', 'Selection bps', 'Interaction bps', 'Total active bps', 'Basis'], rows);
-  };
-
   return (
     <>
       <OsPageHeader
@@ -90,9 +77,8 @@ export function PerformanceView() {
         actions={
           <>
             <OsButton onClick={() => setMethodOpen(true)}>Methodology</OsButton>
-            <OsButton onClick={exportAttribution} disabled={!data?.attribution}>
-              Export attribution
-            </OsButton>
+            {/* visible to anyone who can see the page (it reads with portfolios.read); the file is the table below for the chosen portfolio and period */}
+            <ExportMenu dataset="performance-attribution" label="Export attribution" params={{ portfolioId, period }} disabled={!data?.attribution} />
             <OsButton tone="primary" onClick={() => setLockOpen(true)} disabled={!data}>
               Lock official return
             </OsButton>
@@ -164,7 +150,7 @@ export function PerformanceView() {
           </div>
 
           <div className="grid gap-4 xl:grid-cols-[minmax(0,1.82fr)_minmax(0,1fr)]">
-            <AttributionCard ref={attrRef} attribution={data?.attribution} reason={data?.reasons.attribution} loading={loading} onExport={exportAttribution} />
+            <AttributionCard ref={attrRef} attribution={data?.attribution} reason={data?.reasons.attribution} loading={loading} />
             <GovernanceCard data={data} loading={loading} />
           </div>
 

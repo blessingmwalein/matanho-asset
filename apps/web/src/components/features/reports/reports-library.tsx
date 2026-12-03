@@ -7,13 +7,13 @@ import { useQuery } from '@tanstack/react-query';
 import type { ColumnDef } from '@tanstack/react-table';
 import { Bar, BarChart, Cell, LabelList, ResponsiveContainer, Tooltip, XAxis } from 'recharts';
 import { Search } from 'lucide-react';
-import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/controls';
 import { DataTable } from '@/components/nx/data-table';
 import { ErrorState } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, OsCardBody, OsCardHeader, OsKpiCard, OsPageHeader, StatusChip, type ChipTone } from '@/components/os/os-ui';
 import { DocumentSheet } from '@/components/features/documents/document-sheet';
 import { SchedulesDialog } from './schedules-panel';
@@ -74,8 +74,6 @@ function presetRange(p: Preset): { from: string; to: string } {
   if (p === 'QTD') return { from: ymd(new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1)), to };
   return { from: ymd(new Date(now.getFullYear(), 0, 1)), to };
 }
-
-const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 
 export function ReportsLibrary() {
   return (
@@ -158,25 +156,6 @@ function Library() {
   const meta = { page, pageSize, total: rows.length, totalPages: Math.max(1, Math.ceil(rows.length / pageSize)) };
   const filtersActive = !!(q || type || status || owner || from || to);
 
-  const exportCsv = () => {
-    if (!rows.length) {
-      toast.info('There are no reports in the current view to export');
-      return;
-    }
-    const head = ['Reference', 'Report', 'Type', 'Audience', 'Owner', 'Updated (CAT)', 'Status'];
-    const lines = [head, ...rows.map((r) => [r.ref, r.title, r.type, r.audience, r.owner, catStamp(r.updatedAt), r.status])].map((l) => l.map(csvCell).join(','));
-    const blob = new Blob([`${lines.join('\n')}\n`], { type: 'text/csv;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `report-register-${ymd(new Date())}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-    toast.success(`Exported ${rows.length} report${rows.length === 1 ? '' : 's'} to CSV`);
-  };
-
   const columns = React.useMemo<ColumnDef<ReportRow>[]>(
     () => [
       {
@@ -208,7 +187,8 @@ function Library() {
         description="Filter the actual reporting population by date, type, status and owner. KPI counts and BI summaries recalculate from the same working set; row clicks open the report."
         actions={
           <>
-            <OsButton onClick={exportCsv}>Export register</OsButton>
+            {/* the register as filtered here: the API applies the same search, type, status, owner and date rules to the same rows */}
+            <ExportMenu dataset="report-register" label="Export register" params={{ q: q.trim(), type, status, owner, from, to }} />
             <OsButton onClick={() => setSchedules(true)}>Schedules{data ? ` (${data.schedules.active})` : ''}</OsButton>
             <OsButton tone="primary" asChild>
               <Link href="/internal/reports/investor">+ Report</Link>

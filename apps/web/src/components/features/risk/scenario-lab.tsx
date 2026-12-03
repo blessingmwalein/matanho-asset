@@ -13,8 +13,8 @@ import { ApiError, api } from '@/lib/api';
 import { useSavedItems } from '@/lib/saved-items';
 import { useCan } from '@/lib/session';
 import { portfolioOptionLabel, type PortfolioOption } from '@/components/features/portfolios/types';
-import { PRESETS, SCENARIO_SCOPE, runScenario, scenarioFromItem, scenarioPayload, type DecisionState, type SavedScenario, type ScenarioInputs } from './scenario';
-import { SECTION_IDS } from './posture-section';
+import { PRESETS, SCENARIO_SCOPE, runScenario, scenarioFromItem, scenarioPayload, type DecisionState, type SavedScenario, type ScenarioInputs, type StressFocus } from './scenario';
+import { SECTION_IDS, jumpTo } from './posture-section';
 import { SaveSharedDialog, SharedScenarios, StressRunHistory } from './shared-stress';
 import { useStoreStressRun, type SharedScenario } from './stress-data';
 import { fmtSignedPct, fmtUsdM, fmtX, type RiskOverview } from './types';
@@ -38,7 +38,7 @@ const failMessage = (e: unknown) => (e instanceof ApiError ? e.message : 'Could 
 
 const toText = (v: ScenarioInputs): Record<FieldKey, string> => ({ equityShockPct: String(v.equityShockPct), zwgShockPct: String(v.zwgShockPct), ratesBps: String(v.ratesBps), redemptionPct: String(v.redemptionPct) });
 
-export function ScenarioLab({ d, runToken }: { d: RiskOverview; runToken: number }) {
+export function ScenarioLab({ d, runToken, focus, onFocusConsumed }: { d: RiskOverview; runToken: number; focus?: StressFocus | null; onFocusConsumed?: () => void }) {
   const model = d.scenario.model;
   const exp = d.scenario.inputs;
   const [text, setText] = React.useState<Record<FieldKey, string>>(() => toText(model.defaults));
@@ -103,11 +103,36 @@ export function ScenarioLab({ d, runToken }: { d: RiskOverview; runToken: number
     }
   }, [runToken, run]);
 
+  const [focusNote, setFocusNote] = React.useState<{ label: string; run: boolean } | null>(null);
   const reset = () => {
     setText(toText(model.defaults));
     setRanAt(null);
+    setFocusNote(null);
   };
   const apply = (v: ScenarioInputs) => setText(toText(v));
+
+  // a focused stress requested from the heatmap cell drill-through (?tab=scenarios&eq=..): load the shocks, scroll here and, when asked, run
+  const runRef = React.useRef(run);
+  runRef.current = run;
+  const lastFocus = React.useRef<number | null>(null);
+  const [focusRun, setFocusRun] = React.useState(0);
+  React.useEffect(() => {
+    if (!focus || lastFocus.current === focus.nonce) return;
+    lastFocus.current = focus.nonce;
+    if (focus.inputs) {
+      apply(focus.inputs);
+      setFocusNote({ label: focus.label ?? 'the selected cell', run: focus.run });
+    }
+    jumpTo(SECTION_IDS.stress);
+    if (focus.run && focus.inputs) setFocusRun((n) => n + 1);
+    onFocusConsumed?.();
+  }, [focus]);
+  // runs after the render that holds the loaded shocks, so the stored run carries them
+  React.useEffect(() => {
+    if (!focusRun) return;
+    const t = window.setTimeout(() => runRef.current(), 450);
+    return () => window.clearTimeout(t);
+  }, [focusRun]);
 
   const save = () => {
     const name = `Eq ${inputs.equityShockPct}% · ZWG ${inputs.zwgShockPct}% · ${inputs.ratesBps >= 0 ? '+' : ''}${inputs.ratesBps} bps · ${inputs.redemptionPct}% redemptions`;
@@ -141,6 +166,16 @@ export function ScenarioLab({ d, runToken }: { d: RiskOverview; runToken: number
         actions={<StatusChip tone="blue">Interactive</StatusChip>}
       />
       <div className="mt-4 border-t border-[#eceff4] px-[22px] pb-5 pt-5">
+        {focusNote && (
+          <div role="status" className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#cdd9f6] bg-[#f3f7ff] px-4 py-2.5 text-[13px] text-[#2b3f6b]">
+            <span>
+              <b>Focused stress for {focusNote.label}.</b> {focusNote.run ? 'The shocks are loaded and the run was started.' : 'The shocks are loaded: review them and press Run.'} Edit any shock to change it.
+            </span>
+            <button type="button" onClick={() => setFocusNote(null)} className="font-bold text-[#245cff] hover:underline">
+              Dismiss
+            </button>
+          </div>
+        )}
         <div className="mb-3 flex flex-wrap items-center gap-2">
           <span className="os-label mr-1">Presets</span>
           {PRESETS.map((p) => (

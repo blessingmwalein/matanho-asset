@@ -3,6 +3,7 @@
 import * as React from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import Link from 'next/link';
 import { ArrowLeft, ArrowRight, Send, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -19,11 +20,12 @@ import {
 } from '@nexus/shared';
 import { api, ApiError } from '@/lib/api';
 import { useIdempotencyKey } from '@/lib/idempotency';
+import { useSession } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { EmptyState, ErrorState, Panel } from '@/components/nx/layout';
 import { Skeleton } from '@/components/ui/controls';
-import { clearPointer, readPointer, resumeUrl, writePointer } from './pointer';
+import { clearPointerFor, readPointer, resumeUrl, writePointer } from './pointer';
 import { CopyLink } from './copy-link';
 import { ReadinessPanel } from './readiness-panel';
 import { StartDialog } from './start-dialog';
@@ -65,14 +67,32 @@ function SaveIndicator({ state, savedAt, onRetry }: { state: SaveState; savedAt:
   return <span className="text-muted-foreground">{state === 'dirty' ? 'Unsaved changes' : 'Autosave on'}</span>;
 }
 
-export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
+/** Set by the internal "New application" page: the draft is the signed-in staff member's own (created through `POST /applications/staff`). */
+export interface StaffMode {
+  identity: DraftIdentity;
+  /** open a fresh staff draft (after a submission, or when the link is no longer valid) */
+  onStartAnother: () => void;
+}
+
+/**
+ * The six-step application. Two ways in:
+ *  - public (`/apply`): resumes the draft in the link (`?ref=&token=`); a draft remembered on this browser is only ever OFFERED ("Continue my draft" /
+ *    "Start a new application"), never opened automatically, and not at all while a staff member is signed in on this browser;
+ *  - staff (`/internal/onboarding/new`): the staff member's own draft, identified by the link, never stored as a browser pointer.
+ */
+export function ApplyWizard({ staff }: { staff?: StaffMode } = {}) {
   const search = useSearchParams();
   const qc = useQueryClient();
   const submitKey = useIdempotencyKey();
+  const session = useSession();
+  // a staff member signed in on this browser: the public page must not hand them whatever draft this browser remembers (it may be an applicant's)
+  const staffSession = session.data?.organisation.type === 'ASSET_MANAGER';
 
   const [booted, setBooted] = React.useState(false);
   const [identity, setIdentity] = React.useState<DraftIdentity | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
+  /** a draft this browser remembers: offered to the applicant, never opened without asking */
+  const [offered, setOffered] = React.useState<DraftIdentity | null>(null);
 
   const [hydrated, setHydrated] = React.useState(false);
   const [payload, setPayload] = React.useState<Partial<ApplicationPayload>>({});
@@ -90,26 +110,31 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
   const hydratedFor = React.useRef<string | null>(null);
   const cardTop = React.useRef<HTMLDivElement>(null);
 
-  // ── identify the draft: resume link first, then the convenience pointer ──
-  // `forceNew` (admin "create new application" page) always starts blank: it ignores and clears any
-  // pointer left by a previous applicant on this device/browser, so one admin never lands on another's draft.
+  // ── identify the draft: the staff draft, or the resume link; a remembered draft is only offered ──
   React.useEffect(() => {
-    if (forceNew) {
-      clearPointer();
+    if (booted) return;
+    if (staff) {
+      setIdentity(staff.identity);
       setBooted(true);
       return;
     }
     const ref = search.get('ref');
     const token = search.get('token');
-    if (ref && token) setIdentity({ reference: ref, token });
-    else {
+    if (ref && token) {
+      setIdentity({ reference: ref, token });
+      setBooted(true);
+      return;
+    }
+    // wait until we know whether a staff member is signed in on this browser before looking at the remembered draft
+    if (session.isLoading) return;
+    if (!staffSession) {
       const p = readPointer();
-      if (p) setIdentity(p);
+      if (p) setOffered(p);
     }
     setBooted(true);
-    // read once on mount; later URL changes are made by this component itself
+    // read once; later URL changes are made by this component itself
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [booted, session.isLoading, staffSession]);
 
   const view = useQuery({
     queryKey: ['apply', identity?.reference],
@@ -120,15 +145,17 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
     refetchOnMount: false,
   });
 
-  // wrong link / expired pointer: forget it and ask to start again
+  // wrong link / expired pointer: forget that draft's pointer (and only that one) and ask to start again
   React.useEffect(() => {
     if (view.error instanceof ApiError && view.error.status === 404) {
-      clearPointer();
+      if (!staff) clearPointerFor(identity?.reference);
       setIdentity(null);
+      setOffered(null);
       setHydrated(false);
       hydratedFor.current = null;
-      setNotice('We could not find that application. The link may be incomplete. You can start a new application below.');
+      setNotice(staff ? 'We could not find that application. The link may be incomplete.' : 'We could not find that application. The link may be incomplete. You can start a new application below.');
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view.error]);
 
   const data = view.data;
@@ -137,7 +164,7 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
 
   // hydrate local state once per application
   React.useEffect(() => {
-    if (!data || !identity || hydratedFor.current === data.reference) return;
+    if (!data || !identity || session.isLoading || hydratedFor.current === data.reference) return;
     hydratedFor.current = data.reference;
     const done = stepCompletion(data.payload, data.documents);
     const firstOpen = done.findIndex((d, i) => i < LAST_STEP && !d);
@@ -148,9 +175,10 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
     stepRef.current = start;
     setSavedAt(data.lastSavedAt ? new Date(data.lastSavedAt) : null);
     setSaveState(data.lastSavedAt ? 'saved' : 'idle');
-    if (!forceNew) writePointer(identity);
+    // a staff draft is never remembered as a browser pointer, and neither is any draft opened while a staff member is signed in
+    if (!staff && !staffSession) writePointer(identity);
     setHydrated(true);
-  }, [data, identity, forceNew]);
+  }, [data, identity, staff, staffSession, session.isLoading]);
 
   // ── derived state ──
   const uploadedKey = Object.keys(documents).sort().join(',');
@@ -255,7 +283,7 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
       setSubmitErrors(null);
       qc.setQueryData<ApplicationView>(['apply', identity!.reference], (old) => (old ? { ...old, status: res.status, submittedAt: res.submittedAt } : old));
       setJustSubmitted(true);
-      clearPointer();
+      if (!staff) clearPointerFor(identity!.reference);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     },
     onError: (e) => {
@@ -280,9 +308,9 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
   };
 
   const onCreated = (id: DraftIdentity, v: { legalName: string; email: string; investorType?: ApplicationPayload['investorType'] }) => {
-    // admin "create new application" pages never remember the draft as *their* convenience pointer:
-    // otherwise the next admin click on "+ New application" would resume this one instead of starting blank.
-    if (!forceNew) writePointer(id);
+    // a draft started on the public page is remembered on this browser (offered next time, never opened automatically), except while a staff member is signed in
+    if (!staffSession) writePointer(id);
+    setOffered(null);
     setNotice(null);
     hydratedFor.current = null;
     setHydrated(false);
@@ -300,7 +328,10 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
   const hero = (
     <section className="mb-4 grid gap-4 border-b border-border pb-5 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end lg:gap-8">
       <div className="min-w-0">
-        <div className="eyebrow">Investor / LP application</div>
+        <div className="eyebrow">
+          Investor / LP application
+          {staff && session.data ? ` · entered by ${session.data.name} for the applicant` : ''}
+        </div>
         <h1 className="mt-1.5 text-[26px] font-semibold leading-[1.1] tracking-[-0.03em] sm:text-[32px]">One application. One verified investor record.</h1>
         <p className="mt-2 max-w-[720px] text-[12.5px] leading-relaxed text-muted-foreground">
           Complete your institutional profile, beneficial ownership, KYC / AML declarations, tax and banking details and supporting evidence. Your draft saves automatically; a Compliance professional reviews every application and makes the final decision.
@@ -338,6 +369,44 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
     );
   }
 
+  if (!identity && staff) {
+    // the staff draft link is wrong or expired: never fall back to the public start form (that would create an unattributed application)
+    return (
+      <div>
+        {hero}
+        <Panel>
+          <EmptyState title="This application link is not valid" description={notice ?? 'Start a new application to continue.'} action={<Button variant="primary" onClick={staff.onStartAnother}>Start a new application</Button>} />
+        </Panel>
+      </div>
+    );
+  }
+
+  if (!identity && offered) {
+    // a draft remembered on this browser: the person chooses, nothing opens by itself
+    return (
+      <div>
+        {hero}
+        <Panel className="mx-auto max-w-[760px]">
+          <div className="px-6 py-8 text-center sm:px-10">
+            <div className="eyebrow">Draft found on this device</div>
+            <h2 className="mt-1.5 text-[20px] font-semibold tracking-tight">Continue your draft, or start a new application?</h2>
+            <p className="mx-auto mt-2 max-w-[520px] text-[12.5px] leading-relaxed text-muted-foreground">
+              This browser remembers an application in progress (<span className="num font-semibold text-foreground">{offered.reference}</span>). Continue it only if it is yours. Starting a new application leaves that draft untouched; you can still open it from its own link.
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+              <Button variant="primary" onClick={() => { setIdentity(offered); setOffered(null); }}>
+                Continue my draft
+              </Button>
+              <Button variant="secondary" onClick={() => setOffered(null)}>
+                Start a new application
+              </Button>
+            </div>
+          </div>
+        </Panel>
+      </div>
+    );
+  }
+
   if (!identity) {
     return (
       <div>
@@ -345,7 +414,21 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
         <Panel>
           <EmptyState title="Start your application" description="Enter your legal name and email to create a draft. You will get a private link so you can come back and finish later." />
         </Panel>
-        <StartDialog open onCreated={onCreated} notice={notice} />
+        <StartDialog
+          open
+          onCreated={onCreated}
+          notice={
+            notice ??
+            (staffSession ? 'You are signed in as staff. This public form creates a self-service application that is not attributed to you. To enter an application on a client\'s behalf under your name, use Onboarding & KYC, New application.' : null)
+          }
+          extra={
+            staffSession ? (
+              <Link href="/internal/onboarding/new" className="font-semibold text-primary hover:underline">
+                Create it under my name instead
+              </Link>
+            ) : undefined
+          }
+        />
       </div>
     );
   }
@@ -365,7 +448,25 @@ export function ApplyWizard({ forceNew = false }: { forceNew?: boolean } = {}) {
     return (
       <div>
         {hero}
-        <SuccessPanel reference={data.reference} status={data.status} submittedAt={data.submittedAt} justSubmitted={justSubmitted} />
+        <SuccessPanel
+          reference={data.reference}
+          status={data.status}
+          submittedAt={data.submittedAt}
+          justSubmitted={justSubmitted}
+          staff={!!staff}
+          actions={
+            staff ? (
+              <>
+                <Button variant="primary" onClick={staff.onStartAnother}>
+                  Start another application
+                </Button>
+                <Button asChild variant="secondary">
+                  <Link href="/internal/onboarding">Open Onboarding &amp; KYC</Link>
+                </Button>
+              </>
+            ) : undefined
+          }
+        />
       </div>
     );
   }

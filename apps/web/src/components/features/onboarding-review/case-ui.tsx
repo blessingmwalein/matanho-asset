@@ -1,6 +1,7 @@
 'use client';
 
 import * as React from 'react';
+import { CircleAlert } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
 /* Small building blocks for the Onboarding & KYC workspace (reference: onboarding-kyc-1/2 screenshots).
@@ -124,6 +125,24 @@ export function Disclosure({ title, children, defaultOpen = false, className }: 
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The reasons an action is unavailable, written out beside its disabled button (a tooltip alone is never enough).
+ * Pass the id to the button's aria-describedby so assistive technology reads the reason with the button.
+ */
+export function BlockedReasons({ items, id, className }: { items: readonly string[]; id?: string; className?: string }) {
+  if (items.length === 0) return null;
+  return (
+    <ul id={id} data-testid="blocked-reasons" className={cn('mt-1.5 grid gap-1 text-[12.5px] leading-snug text-[#8c5a0b]', className)}>
+      {items.map((r) => (
+        <li key={r} className="flex items-start gap-1.5">
+          <CircleAlert className="mt-[2px] size-3.5 shrink-0" aria-hidden />
+          <span className="min-w-0 [overflow-wrap:anywhere]">{r}</span>
+        </li>
+      ))}
+    </ul>
   );
 }
 

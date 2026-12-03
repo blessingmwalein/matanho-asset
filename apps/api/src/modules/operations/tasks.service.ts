@@ -130,7 +130,8 @@ export class TasksService {
   }
 
   // ── reads ───────────────────────────────────────────────────────────────────
-  async list(ctx: RequestContext, q: TaskListQuery) {
+  /** `opts.limit` replaces the page's cap of 500 rows (an export asks for the whole filtered result). */
+  async list(ctx: RequestContext, q: TaskListQuery, opts?: { limit?: number }) {
     await this.generator.syncThrottled();
     const today = todayUtc();
     const owner = q.ownerId === 'me' ? ctx.userId : q.ownerId === 'none' ? null : q.ownerId;
@@ -142,7 +143,7 @@ export class TasksService {
       ...(q.q ? { OR: [{ title: { contains: q.q, mode: 'insensitive' } }, { ref: { contains: q.q, mode: 'insensitive' } }, { description: { contains: q.q, mode: 'insensitive' } }] } : {}),
     };
     const [rows, grouped, overdue, unassigned] = await Promise.all([
-      this.prisma.operationsTask.findMany({ where, include: TASK_INCLUDE, orderBy: [{ status: 'asc' }, { dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], take: 500 }),
+      this.prisma.operationsTask.findMany({ where, include: TASK_INCLUDE, orderBy: [{ status: 'asc' }, { dueAt: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }], take: opts?.limit ?? 500 }),
       this.prisma.operationsTask.groupBy({ by: ['status'], _count: { _all: true } }),
       this.prisma.operationsTask.count({ where: { status: { in: OPEN_TASK }, dueAt: { lt: today } } }),
       this.prisma.operationsTask.count({ where: { status: { in: OPEN_TASK }, ownerId: null } }),

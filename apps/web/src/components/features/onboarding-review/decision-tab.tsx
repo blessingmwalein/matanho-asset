@@ -13,10 +13,10 @@ import { Textarea } from '@/components/ui/input';
 import { ApplicationStatus } from '@/components/nx/status';
 import { buildTimeline } from './case-model';
 import { CaseTimeline } from './case-timeline';
-import { CardHead, InnerCard } from './case-ui';
+import { BlockedReasons, CardHead, InnerCard } from './case-ui';
 import type { DialogState } from './case-dialogs';
 import { InvestorLink, invalidateApplication } from './decision-dialogs';
-import type { ApplicationDetail } from './types';
+import type { ActionBlockers, ApplicationDetail } from './types';
 
 /**
  * Decision & audit: start review, request information, approve, reject and reopen (all server-enforced, each with
@@ -27,9 +27,10 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
   const can = useCan();
   const [note, setNote] = React.useState('');
   const canReview = can(P.ONBOARDING_REVIEW);
-  const canDecide = can(P.ONBOARDING_APPROVE);
-  const a = app.actions;
   const r = app.readiness;
+  // The API says, in plain words, why each action is unavailable (status, permission, readiness, independent approver); a button is enabled exactly when its list is empty.
+  const b: ActionBlockers = app.blockers ?? { startReview: [], requestInfo: [], approve: [], reject: [], reopen: [] };
+  const confirmations = app.approvalConfirmations ?? [];
 
   const addNote = useMutation({
     mutationFn: () => api(`/applications/${app.id}/notes`, { method: 'POST', body: { body: note.trim() } }),
@@ -41,8 +42,7 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
     onError: (e) => toast.error(e instanceof ApiError ? e.message : 'Could not add the note'),
   });
 
-  const approveBlocked = a.approve && !r.canSubmit ? `Resolve ${r.missing.length} open readiness item(s) before approving.` : null;
-  const primary: 'start' | 'approve' | null = a.startReview && canReview ? 'start' : a.approve && canDecide && r.canSubmit ? 'approve' : null;
+  const primary: 'start' | 'approve' | null = b.startReview.length === 0 ? 'start' : b.approve.length === 0 ? 'approve' : null;
   const history = React.useMemo(() => buildTimeline(app), [app]);
 
   return (
@@ -50,23 +50,43 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
       <div className="grid gap-4">
         <InnerCard>
           <CardHead eyebrow="Decision" title="Actions" sub="Each action is recorded with before and after in the audit trail." right={<ApplicationStatus status={app.status} />} />
-          <div className="mt-4 grid gap-2">
-            <Button variant={primary === 'start' ? 'primary' : 'secondary'} size="lg" disabled={!a.startReview || !canReview} onClick={() => openDialog({ kind: 'start' })}>
-              <Play /> Start review
-            </Button>
-            <Button variant="secondary" size="lg" disabled={!a.requestInfo || !canReview} onClick={() => openDialog({ kind: 'info' })}>
-              <Send /> Request information
-            </Button>
-            <Button variant={primary === 'approve' ? 'primary' : 'secondary'} size="lg" disabled={!a.approve || !canDecide || !r.canSubmit} onClick={() => openDialog({ kind: 'approve' })}>
-              <ShieldCheck /> Approve
-            </Button>
-            <div className="grid grid-cols-2 gap-2">
-              <Button variant="destructive" size="lg" disabled={!a.reject || !canDecide} onClick={() => openDialog({ kind: 'reject' })}>
-                <ThumbsDown /> Reject
+          <div className="mt-4 rounded-[12px] border border-[#cfdcff] bg-[#f5f8ff] px-3.5 py-3" data-testid="next-step">
+            <div className="text-[11px] font-extrabold uppercase tracking-[0.05em] text-[#2052dc]">Next step</div>
+            <p className="mt-1 text-[13.5px] font-semibold leading-snug text-[#0b1220]">{app.nextStep || 'Nothing is waiting on you for this case.'}</p>
+          </div>
+          <div className="mt-4 grid gap-3">
+            <div>
+              <Button className="w-full" variant={primary === 'start' ? 'primary' : 'secondary'} size="lg" disabled={b.startReview.length > 0} aria-describedby={b.startReview.length ? 'why-start' : undefined} onClick={() => openDialog({ kind: 'start' })}>
+                <Play /> Start review
               </Button>
-              <Button variant="secondary" size="lg" disabled={!a.reopen || !canDecide} onClick={() => openDialog({ kind: 'reopen' })}>
-                <Undo2 /> Reopen
+              <BlockedReasons id="why-start" items={b.startReview} />
+            </div>
+            <div>
+              <Button className="w-full" variant="secondary" size="lg" disabled={b.requestInfo.length > 0} aria-describedby={b.requestInfo.length ? 'why-info' : undefined} onClick={() => openDialog({ kind: 'info' })}>
+                <Send /> Request information
               </Button>
+              <BlockedReasons id="why-info" items={b.requestInfo} />
+            </div>
+            <div>
+              <Button className="w-full" variant={primary === 'approve' ? 'primary' : 'secondary'} size="lg" disabled={b.approve.length > 0} aria-describedby={b.approve.length ? 'why-approve' : undefined} onClick={() => openDialog({ kind: 'approve' })}>
+                <ShieldCheck /> Approve
+              </Button>
+              <BlockedReasons id="why-approve" items={b.approve} />
+              {b.approve.length === 0 && confirmations.length > 0 && <p className="mt-1.5 text-[12.5px] leading-snug text-[#6d7a8f]">{confirmations.join(' ')} You confirm this inside the approval.</p>}
+            </div>
+            <div className="grid gap-3">
+              <div>
+                <Button className="w-full" variant="destructive" size="lg" disabled={b.reject.length > 0} aria-describedby={b.reject.length ? 'why-reject' : undefined} onClick={() => openDialog({ kind: 'reject' })}>
+                  <ThumbsDown /> Reject
+                </Button>
+                <BlockedReasons id="why-reject" items={b.reject} />
+              </div>
+              <div>
+                <Button className="w-full" variant="secondary" size="lg" disabled={b.reopen.length > 0} aria-describedby={b.reopen.length ? 'why-reopen' : undefined} onClick={() => openDialog({ kind: 'reopen' })}>
+                  <Undo2 /> Reopen
+                </Button>
+                <BlockedReasons id="why-reopen" items={b.reopen} />
+              </div>
             </div>
           </div>
           <div className="mt-3 text-[13px] leading-snug text-[#6d7a8f]">
@@ -84,12 +104,6 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
               <span>Waiting for the applicant to respond. The application returns to the queue when they resubmit.</span>
             ) : app.status === 'DRAFT' ? (
               <span>The applicant has not submitted this application yet.</span>
-            ) : approveBlocked ? (
-              <span>{approveBlocked}</span>
-            ) : a.startReview ? (
-              <span>Start the review to assign yourself and unlock approval.</span>
-            ) : !canReview && !canDecide ? (
-              <span>You have read-only access to onboarding.</span>
             ) : null}
           </div>
         </InnerCard>
@@ -115,6 +129,7 @@ export function DecisionTab({ app, openDialog }: { app: ApplicationDetail; openD
           <CardHead eyebrow="Internal notes" title="Add a review note" sub="Visible to staff only." />
           <div className="mt-4">
             <Textarea rows={3} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a review note…" disabled={!canReview} aria-label="Internal note" />
+            {!canReview && <BlockedReasons items={['You do not hold the review permission (onboarding.review), so you cannot add notes.']} />}
             <div className="mt-2 flex justify-end">
               <Button variant="secondary" size="sm" disabled={!canReview || note.trim().length < 2} loading={addNote.isPending} onClick={() => addNote.mutate()}>
                 <MessageSquarePlus /> Add note

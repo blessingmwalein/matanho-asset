@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { ASSET_CLASS_LABELS, formatCompactMoney } from '@nexus/shared';
 import { D, money, todayUtc, toISODate } from '../../common/decimal';
 import { AuditService } from '../../common/audit/audit.service';
@@ -21,9 +21,46 @@ import {
   type UpdateIcPackInput,
 } from './research.dto';
 
-/** Fixed, documented sensitivity band around the target price (matches the bear/base/bull tiles). Not a calibrated model. */
-const VALUATION_BAND_PCT = 18;
+/**
+ * Valuation band (bear / base / bull around the stored target price).
+ *  - VOLATILITY: the issuer has at least MIN_BAND_RETURNS stored daily returns (last 252 sessions); the band is the annualised standard
+ *    deviation of those returns (one sigma over a year), limited to 5..50 percent. The basis text names the number of returns, the last date
+ *    and the price source (a synthetic or imported source is shown as such).
+ *  - INDICATIVE: too little price history to measure anything (or a one-day move above 50% that signals a break in the series); a fixed
+ *    band is shown and labelled Indicative, never as a measured range.
+ */
+const INDICATIVE_BAND_PCT = 18;
+const MIN_BAND_RETURNS = 20;
+const BAND_MIN_PCT = 5;
+const BAND_MAX_PCT = 50;
+const MAX_PLAUSIBLE_DAILY_MOVE = 0.5;
 const round2 = (n: number) => Math.round(n * 100) / 100;
+/** Prices of penny stocks (ZSE) carry four decimals; everything from 1.00 up two, as quoted. */
+const roundPrice = (n: number) => (Math.abs(n) >= 1 ? round2(n) : Math.round(n * 10000) / 10000);
+
+export type ValuationBand = { bandPct: number; basis: 'VOLATILITY' | 'INDICATIVE'; basisLabel: string };
+
+export function valuationBand(history: { dates: string[]; returns: number[]; sources: string[] }): ValuationBand {
+  const n = history.returns.length;
+  if (n < MIN_BAND_RETURNS) {
+    return { bandPct: INDICATIVE_BAND_PCT, basis: 'INDICATIVE', basisLabel: `Indicative: a fixed +/-${INDICATIVE_BAND_PCT}% band, not measured (${n} stored daily return${n === 1 ? '' : 's'}; ${MIN_BAND_RETURNS} are needed for a volatility-based band).` };
+  }
+  // a single move this large in one session is a break in the series (currency or unit change, bad import), not volatility: do not measure from it
+  const jump = history.returns.findIndex((r) => Math.abs(r) > MAX_PLAUSIBLE_DAILY_MOVE);
+  if (jump >= 0) {
+    return { bandPct: INDICATIVE_BAND_PCT, basis: 'INDICATIVE', basisLabel: `Indicative: a fixed +/-${INDICATIVE_BAND_PCT}% band, not measured. The stored price history has a one-day move of ${(history.returns[jump]! * 100).toLocaleString('en-US', { maximumFractionDigits: 1 })}% on ${history.dates[jump]}, which looks like a break in the series (currency or unit change), so no volatility is taken from it.` };
+  }
+  const mean = history.returns.reduce((a, b) => a + b, 0) / n;
+  const variance = history.returns.reduce((a, b) => a + (b - mean) ** 2, 0) / (n - 1);
+  const annualPct = Math.round(Math.sqrt(variance) * Math.sqrt(252) * 1000) / 10;
+  const bandPct = Math.min(BAND_MAX_PCT, Math.max(BAND_MIN_PCT, annualPct));
+  const limited = bandPct !== annualPct ? ` (annualised volatility ${annualPct.toFixed(1)}%, limited to ${BAND_MIN_PCT}..${BAND_MAX_PCT}%)` : '';
+  return {
+    bandPct,
+    basis: 'VOLATILITY',
+    basisLabel: `Volatility-based: one-year band of +/-${bandPct}% from the annualised volatility of ${n} daily returns to ${history.dates[n - 1]} (source: ${history.sources.join(', ') || 'stored prices'})${limited}.`,
+  };
+}
 
 @Injectable()
 export class ResearchService {
@@ -37,21 +74,44 @@ export class ResearchService {
 
   /* ── coverage / summary ──────────────────────────────────────────────────── */
 
+  /**
+   * Header counters and the real coverage status behind the banner. "Covered" = an issuer with an investment case or a valuation model;
+   * `status` is EMPTY when nothing has been captured at all (no case, model, filing or note), else LOADED. The latest price date is the
+   * newest stored price date among the equity universe (it can be stale: the banner says so rather than claiming a live feed).
+   */
   async summary() {
-    const [issuerCount, filingCount, models, pendingOrders, icQueue] = await Promise.all([
+    const [issuerCount, filingCount, noteCount, models, cases, pendingOrders, icQueue, priceAgg, lastFiling, lastNote] = await Promise.all([
       this.prisma.security.count({ where: { isActive: true, assetClass: 'EQUITY' } }),
       this.prisma.researchFiling.count(),
+      this.prisma.researchNote.count(),
       this.prisma.valuationModel.findMany({ select: { securityId: true, updatedAt: true } }),
+      this.prisma.investmentCase.findMany({ select: { securityId: true, updatedAt: true } }),
       this.prisma.order.count({ where: { status: 'PENDING_APPROVAL' } }),
       this.prisma.investmentCommitteePack.count({ where: { status: { in: ['SUBMITTED'] } } }),
+      this.prisma.security.aggregate({ where: { isActive: true, assetClass: 'EQUITY' }, _max: { priceDate: true } }),
+      this.prisma.researchFiling.aggregate({ _max: { importedAt: true } }),
+      this.prisma.researchNote.aggregate({ _max: { createdAt: true } }),
     ]);
     const staleBefore = new Date(todayUtc().getTime() - 90 * 86400000);
     const modelsRequiringReview = models.filter((m) => m.updatedAt < staleBefore).length;
+    const covered = new Set([...cases.map((c) => c.securityId), ...models.map((m) => m.securityId)]);
+    const activity = [...cases.map((c) => c.updatedAt), ...models.map((m) => m.updatedAt), lastFiling._max.importedAt, lastNote._max.createdAt].filter((d): d is Date => !!d);
+    const lastResearchAt = activity.length ? new Date(Math.max(...activity.map((d) => d.getTime()))) : null;
     return {
       issuerWorkspaces: issuerCount,
       researchPacksLoaded: filingCount,
       modelsRequiringReview,
       icQueue: icQueue + pendingOrders,
+      coverage: {
+        status: covered.size === 0 && filingCount === 0 && noteCount === 0 ? ('EMPTY' as const) : ('LOADED' as const),
+        coveredIssuers: covered.size,
+        universe: issuerCount,
+        filings: filingCount,
+        notes: noteCount,
+        models: models.length,
+        latestPriceDate: priceAgg._max.priceDate ? toISODate(priceAgg._max.priceDate) : null,
+        lastResearchAt: lastResearchAt ? lastResearchAt.toISOString() : null,
+      },
     };
   }
 
@@ -116,7 +176,7 @@ export class ResearchService {
 
   async issuerWorkspace(securityId: string) {
     const security = await this.getSecurityOrThrow(securityId);
-    const [latest, dayChange, investmentCase, valuationModel, filings, notes, risk] = await Promise.all([
+    const [latest, dayChange, investmentCase, valuationModel, filings, notes, risk, history] = await Promise.all([
       this.prices.latest(securityId),
       this.prices.dayChange(securityId),
       this.prisma.investmentCase.findUnique({ where: { securityId } }),
@@ -124,13 +184,18 @@ export class ResearchService {
       this.prisma.researchFiling.findMany({ where: { securityId }, orderBy: { filedAt: 'desc' }, take: 20 }),
       this.prisma.researchNote.findMany({ where: { securityId }, orderBy: { createdAt: 'desc' }, take: 50 }),
       this.issuerRiskUtilisation(securityId),
+      this.prices.returns(securityId, 252),
     ]);
 
-    const price = latest ? latest.close : money(security.lastPrice).toNumber();
-    const target = valuationModel ? money(valuationModel.targetPrice).toNumber() : null;
-    const bear = target !== null ? round2(target * (1 - VALUATION_BAND_PCT / 100)) : null;
-    const bull = target !== null ? round2(target * (1 + VALUATION_BAND_PCT / 100)) : null;
+    const price = latest ? latest.close : Number(security.lastPrice);
+    const target = valuationModel ? Number(valuationModel.targetPrice) : null;
+    const band = valuationBand(history);
+    const bear = target !== null ? roundPrice(target * (1 - band.bandPct / 100)) : null;
+    const bull = target !== null ? roundPrice(target * (1 + band.bandPct / 100)) : null;
     const upsidePct = target !== null && price > 0 ? round2(((target - price) / price) * 100) : null;
+    // the house target of the investment case: the stored upside when there is one, else measured against today's price
+    const caseTarget = investmentCase?.internalTarget ? Number(investmentCase.internalTarget) : null;
+    const caseUpside = investmentCase?.upsidePct ? Number(investmentCase.upsidePct) : caseTarget !== null && price > 0 ? round2(((caseTarget - price) / price) * 100) : upsidePct;
 
     const latestAnnual = filings
       .filter((f) => /annual report/i.test(f.title))
@@ -144,7 +209,7 @@ export class ResearchService {
       exchange: security.exchange,
       currency: security.currency,
       price: {
-        last: round2(price),
+        last: roundPrice(price),
         asOf: latest?.date ?? toISODate(security.priceDate),
         changePct: dayChange?.changePct ?? null,
         delayed: true as const,
@@ -153,8 +218,8 @@ export class ResearchService {
       investmentCase: investmentCase
         ? {
             thesis: investmentCase.thesis,
-            internalTarget: investmentCase.internalTarget ? money(investmentCase.internalTarget).toFixed(2) : null,
-            upsidePct: investmentCase.upsidePct ? Number(investmentCase.upsidePct) : upsidePct,
+            internalTarget: investmentCase.internalTarget ? investmentCase.internalTarget.toDecimalPlaces(4).toString() : null,
+            upsidePct: caseUpside,
             conviction: investmentCase.conviction,
             updatedAt: investmentCase.updatedAt.toISOString(),
           }
@@ -164,11 +229,11 @@ export class ResearchService {
             revenueGrowthPct: Number(valuationModel.revenueGrowthPct),
             ebitdaMarginPct: Number(valuationModel.ebitdaMarginPct),
             discountRatePct: Number(valuationModel.discountRatePct),
-            targetPrice: money(valuationModel.targetPrice).toFixed(2),
+            targetPrice: valuationModel.targetPrice.toDecimalPlaces(4).toString(),
             recommendation: valuationModel.recommendation,
             conviction: valuationModel.conviction,
             updatedAt: valuationModel.updatedAt.toISOString(),
-            sensitivity: { bandPct: VALUATION_BAND_PCT, bear, base: target, bull },
+            sensitivity: { bandPct: band.bandPct, basis: band.basis, basisLabel: band.basisLabel, bear, base: target === null ? null : roundPrice(target), bull },
           }
         : null,
       filings: filings.map((f) => ({
@@ -205,12 +270,16 @@ export class ResearchService {
   }
 
   async saveInvestmentCase(ctx: RequestContext, securityId: string, input: SaveInvestmentCaseInput) {
-    await this.getSecurityOrThrow(securityId);
+    const security = await this.getSecurityOrThrow(securityId);
     const before = await this.prisma.investmentCase.findUnique({ where: { securityId } });
+    // the quoted upside is fixed when the target is set (against the latest stored close), so a later price move does not rewrite a figure already quoted
+    const latest = input.internalTarget !== undefined ? await this.prices.latest(securityId) : null;
+    const price = latest ? latest.close : Number(security.lastPrice);
+    const upsidePct = input.internalTarget !== undefined ? (price > 0 ? round2(((input.internalTarget - price) / price) * 100) : null) : undefined;
     const row = await this.prisma.investmentCase.upsert({
       where: { securityId },
-      create: { securityId, thesis: input.thesis, internalTarget: input.internalTarget, conviction: input.conviction, updatedById: ctx.userId },
-      update: { thesis: input.thesis, internalTarget: input.internalTarget, conviction: input.conviction, updatedById: ctx.userId },
+      create: { securityId, thesis: input.thesis, internalTarget: input.internalTarget, upsidePct: upsidePct ?? undefined, conviction: input.conviction, updatedById: ctx.userId },
+      update: { thesis: input.thesis, internalTarget: input.internalTarget, upsidePct, conviction: input.conviction, updatedById: ctx.userId },
     });
     await this.audit.record({ ctx, entityType: 'InvestmentCase', entityId: row.id, action: before ? 'RESEARCH_CASE_UPDATED' : 'RESEARCH_CASE_CREATED', before, after: row });
     return this.issuerWorkspace(securityId);
@@ -386,7 +455,8 @@ export class ResearchService {
 
   async updateIcPack(ctx: RequestContext, id: string, input: UpdateIcPackInput) {
     const pack = await this.getPackOrThrow(id);
-    if (pack.status !== 'DRAFT') throw new ForbiddenException('Only a draft pack can be edited.');
+    // a rejected pack is revised in place (the rejection note stays visible) and then re-submitted as the next version
+    if (pack.status !== 'DRAFT' && pack.status !== 'REJECTED') throw new ForbiddenException('Only a draft or rejected pack can be edited.');
     const updated = await this.prisma.investmentCommitteePack.update({
       where: { id },
       data: {
@@ -401,11 +471,24 @@ export class ResearchService {
     return this.getIcPack(id);
   }
 
+  /**
+   * Submit for approval. State machine: DRAFT -> SUBMITTED -> APPROVED | REJECTED; APPROVED -> PUBLISHED; REJECTED -> (edit) -> SUBMITTED.
+   * The version starts at 1 and goes up by one on every RE-submission, i.e. whenever the pack has been submitted before (a rejected pack,
+   * or any pack carrying an earlier submission). The previous version stays in the audit event (`before`). The earlier decision (time,
+   * decider, note) is cleared on re-submission: the new version awaits a fresh, independent decision.
+   */
   async submitIcPack(ctx: RequestContext, id: string) {
     const pack = await this.getPackOrThrow(id);
-    if (pack.status !== 'DRAFT') throw new ForbiddenException('Only a draft pack can be submitted.');
-    const updated = await this.prisma.investmentCommitteePack.update({ where: { id }, data: { status: 'SUBMITTED', submittedAt: new Date(), submittedById: ctx.userId } });
-    await this.audit.record({ ctx, entityType: 'InvestmentCommitteePack', entityId: id, action: 'IC_PACK_SUBMITTED', before: pack, after: updated });
+    if (pack.status !== 'DRAFT' && pack.status !== 'REJECTED') throw new ForbiddenException('Only a draft or rejected pack can be submitted.');
+    const resubmission = pack.status === 'REJECTED' || pack.submittedAt !== null;
+    // the status guard in the WHERE makes a double click or a concurrent submit increment the version only once
+    const res = await this.prisma.investmentCommitteePack.updateMany({
+      where: { id, status: pack.status },
+      data: { status: 'SUBMITTED', submittedAt: new Date(), submittedById: ctx.userId, decidedAt: null, decidedById: null, decisionNote: null, ...(resubmission ? { version: { increment: 1 } } : {}) },
+    });
+    if (res.count === 0) throw new ConflictException('The pack changed while it was being submitted. Reload it and try again.');
+    const updated = await this.getPackOrThrow(id);
+    await this.audit.record({ ctx, entityType: 'InvestmentCommitteePack', entityId: id, action: resubmission ? 'IC_PACK_RESUBMITTED' : 'IC_PACK_SUBMITTED', before: pack, after: updated, metadata: { version: updated.version, previousVersion: pack.version } });
     return this.getIcPack(id);
   }
 

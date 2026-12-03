@@ -1,6 +1,86 @@
 import { formatDate, formatDateTime, formatMoney, formatPercent, formatPrice, formatQuantity, SIMPLIFIED_VALUATION_NOTICE } from '@nexus/shared';
 
 /**
+ * "Fees and charges" section contract (NX-014). Built from RELEASED NAV runs and COMPLETED FEE transactions by
+ * `reports/statement-fees.ts`; this file only PRESENTS it. Every amount is a decimal string in the portfolio currency
+ * (`currency`, never converted); dates are YYYY-MM-DD (calendar dates, Africa/Harare) or ISO instants (printed in CAT).
+ * `renderFeesSection` is self-contained (its own CSS block, FEES_STYLE) so the client's statement template can restyle it.
+ */
+export interface StatementFeeRun {
+  /** NAV-2026-10-30.2 */
+  ref: string;
+  version: number;
+  valuationDate: string;
+  /** First day the run's fee figures cover (the day after the previous NAV date); null when the run has no previous NAV. */
+  coversFrom: string | null;
+  releasedAt: string | null;
+  policyVersion: number | null;
+  policyPct: string | null;
+  /** NavRun.periodAccrual: management fee accrued over the run's window. */
+  managementFeeAccrued: string;
+  /** NavRun.feesPaid: COMPLETED FEE transactions in the window (already out of cash). */
+  feesPaid: string;
+  /** NavRun.feesSettled: the part of feesPaid that settled the accrued management fee (not a second charge). */
+  feesSettled: string;
+  /** feesPaid - feesSettled. */
+  otherFees: string;
+  /** managementFeeAccrued + otherFees = minus the run's fees and accruals line in the NAV bridge. */
+  totalCharged: string;
+  /** NavRun.accruedFees: management fee accrued and not yet paid at the valuation date. */
+  accruedFeesAtDate: string;
+}
+export interface StatementFeeLine {
+  date: string;
+  ref: string;
+  description: string;
+  amount: string;
+  /** The released NAV run whose window contains the transaction; null when none does. */
+  runRef: string | null;
+  effect: 'SETTLES_ACCRUAL' | 'PARTLY_SETTLES_ACCRUAL' | 'CHARGED' | 'TRANSACTION_ONLY';
+  effectNote: string;
+}
+export interface StatementFeePolicy {
+  version: number;
+  status: string;
+  managementFeePct: string;
+  performanceFeePct: string;
+  basisLabel: string;
+  effectiveFrom: string;
+  /** ISO instant the policy was approved. */
+  approvedAt: string | null;
+}
+export interface StatementFeesSection {
+  portfolio: { ref: string; name: string };
+  currency: string;
+  periodStart: string;
+  periodEnd: string;
+  hasReleasedNav: boolean;
+  runs: StatementFeeRun[];
+  /** Column totals of `runs` (exact decimal sums). */
+  runTotals: { managementFeeAccrued: string; feesPaid: string; feesSettled: string; totalCharged: string };
+  /** Sum of the runs' management fee accrued; null when the period has no released NAV (not confirmed). */
+  managementFee: string | null;
+  performanceFee: string;
+  performanceNote: string | null;
+  /** Sum of the runs' feesPaid - feesSettled. */
+  otherFeesInRuns: string;
+  /** COMPLETED FEE transactions of the period that no released NAV run covers. */
+  transactionFees: string;
+  totalPeriod: string;
+  sinceInception: { total: string; basis: string };
+  /** Accrued management fee not yet paid at the last released NAV on or before the reporting date. */
+  accruedUnpaid: { amount: string; asOf: string; runRef: string } | null;
+  transactions: StatementFeeLine[];
+  policy: StatementFeePolicy | null;
+  policyNote: string | null;
+  /** `amount` is the sum of the runs' fees-and-accruals bridge line (zero or negative). */
+  bridge: { amount: string; chargedFromRuns: string; difference: string; reconciles: boolean } | null;
+  /** Integrity findings shown to the reviewer (a recorded figure that disagrees with its inputs). */
+  flags: string[];
+  notes: string[];
+}
+
+/**
  * Pure HTML renderers for investor-facing documents. They return a COMPLETE, self-contained,
  * printable document (inline CSS only, no scripts, no external assets), in the "paper" style of
  * client-portal.html (Matanho letterhead, hairline tables). Used by the seed and by the reports module:
@@ -41,6 +121,8 @@ export interface StatementInput {
   holdings: Array<{ portfolio: string; ticker: string; name: string; assetClass: string; quantity: Num; price: Num; marketValue: Num; weightPct?: Num }>;
   activity: Array<{ date: string; portfolio: string; description: string; amount?: Num }>;
   privateCapital?: Array<{ fund: string; commitment: Num; called: Num; unfunded: Num; distributed: Num; nav: Num; irr?: Num; tvpi?: Num; dpi?: Num }>;
+  /** Fees and charges, one block per portfolio (each in its own currency). Omitted for documents that carry no fee data. */
+  fees?: StatementFeesSection[];
   totalValue: Num;
   notes?: string[];
 }
@@ -80,6 +162,16 @@ const num = (v: Num): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
+/* Fees and charges: the only styles the fees section adds. Restyle here when the client's template arrives. */
+const FEES_STYLE = `
+.fees h3{font-size:10.5px;margin:14px 0 4px;color:#444;letter-spacing:.02em}
+.fees table{margin:4px 0 12px}
+.fees .flag{border:1px solid #e7cf9f;background:#fff9ec;padding:10px 12px;margin:10px 0;font-size:10.5px;line-height:1.55}
+.fees .flag b{letter-spacing:.03em}
+.fees .scope{font-size:9.5px;color:#777;margin:0 0 6px}
+.fees td.r,.fees td.nw{white-space:nowrap}
+`;
+
 const STYLE = `
 *{box-sizing:border-box}
 html{background:#f2f3f5}
@@ -111,6 +203,7 @@ tr.total td{border-top:1.5px solid #16191f;border-bottom:0;font-weight:700}
 @page{size:A4;margin:14mm}
 @media print{html,body{background:#fff}body{padding:0}.paper{border:0;padding:0;max-width:none}h2{break-after:avoid}table{break-inside:auto}tr{break-inside:avoid}}
 @media(max-width:640px){.paper{padding:28px 18px}.kpis{flex-direction:column}.kpis div{border-right:0;border-bottom:1px solid #e1e4e8}}
+${FEES_STYLE}
 `;
 
 function shell(title: string, body: string): string {
@@ -121,11 +214,96 @@ function shell(title: string, body: string): string {
 
 function letterhead(reference: string, dateLine: string, generatedAt?: string | Date): string {
   return `<div class="head"><div class="brand">matanho<small>Investor Services</small></div>
-<div class="meta">Document ID ${e(reference)}<br>${e(dateLine)}${generatedAt ? `<br>Generated ${e(formatDateTime(typeof generatedAt === 'string' ? generatedAt : generatedAt.toISOString()))} UTC` : ''}<br>Confidential investor record</div></div>`;
+<div class="meta">Document ID ${e(reference)}<br>${e(dateLine)}${generatedAt ? `<br>Generated ${e(formatDateTime(typeof generatedAt === 'string' ? generatedAt : generatedAt.toISOString()))}` : ''}<br>Confidential investor record</div></div>`;
 }
 
 const pct = (v: Num) => (v === null || v === undefined || v === '' ? '—' : formatPercent(v, 2, { signed: true }));
 const signClass = (v: Num) => (num(v) > 0 ? 'up' : num(v) < 0 ? 'down' : '');
+
+/* ── Fees and charges (NX-014) ───────────────────────────────────────────────── */
+const catDate = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'Africa/Harare' }) : '—');
+/** 0.5 -> "0.50%", 1.2345 -> "1.2345%": at least two decimals, at most four, never padded beyond what is stored. */
+const pctText = (v: Num) => {
+  const n = num(v);
+  const trimmed = n.toFixed(4).replace(/0+$/, '');
+  const decimals = Math.max(2, trimmed.length - trimmed.indexOf('.') - 1);
+  return `${n.toFixed(decimals)}%`;
+};
+
+/**
+ * Self-contained "Fees and charges" section: management fee, performance fee, other fees, totals, the policy in force, the NAV runs
+ * the figures come from, the fee transactions line by line and the reconciliation to the NAV bridge. All amounts are in the section's
+ * own currency, shown with its code and never converted. Returns '' when there is nothing to show.
+ */
+export function renderFeesSection(sections: StatementFeesSection[] | undefined): string {
+  if (!sections?.length) return '';
+  return sections
+    .map((f) => {
+      const cur = f.currency;
+      const m = (v: Num) => {
+        const n = num(v);
+        return `${n < 0 ? '−' : ''}${cur} ${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      };
+      const period = `${formatDate(f.periodStart)} to ${formatDate(f.periodEnd)}`;
+
+      const noNav = f.hasReleasedNav
+        ? ''
+        : `<div class="notice"><strong>No released NAV in this period:</strong> fees shown are transaction fees only; accrued management fees are not yet confirmed.</div>`;
+
+      const summaryRows = [
+        `<tr><td>Management fee charged in the period${f.managementFee === null ? '' : '<span class="sub">Accrued per the fee policy and confirmed by the released NAV runs below</span>'}</td><td class="r">${f.managementFee === null ? 'Not confirmed' : m(f.managementFee)}</td></tr>`,
+        `<tr><td>Performance fee charged in the period${f.performanceNote ? `<span class="sub">${e(f.performanceNote)}</span>` : ''}</td><td class="r">${m(f.performanceFee)}</td></tr>`,
+        f.hasReleasedNav ? `<tr><td>Other fees charged in the period<span class="sub">Fee transactions in the NAV runs' windows that do not settle the accrued management fee</span></td><td class="r">${m(f.otherFeesInRuns)}</td></tr>` : '',
+        !f.hasReleasedNav || num(f.transactionFees) !== 0 ? `<tr><td>Fee transactions${f.hasReleasedNav ? ' outside the released NAV runs' : ' in the period'}<span class="sub">Completed FEE transactions, listed below</span></td><td class="r">${m(f.transactionFees)}</td></tr>` : '',
+        `<tr class="total"><td>Total fees in the period</td><td class="r">${m(f.totalPeriod)}</td></tr>`,
+        `<tr><td>Total fees since inception<span class="sub">${e(f.sinceInception.basis)}</span></td><td class="r"><strong>${m(f.sinceInception.total)}</strong></td></tr>`,
+        f.accruedUnpaid ? `<tr><td>Management fee accrued and not yet paid<span class="sub">At ${e(formatDate(f.accruedUnpaid.asOf))}, released NAV ${e(f.accruedUnpaid.runRef)} (a liability already deducted from NAV)</span></td><td class="r">${m(f.accruedUnpaid.amount)}</td></tr>` : '',
+      ].join('');
+
+      const runRows = f.runs
+        .map(
+          (r) => `<tr><td><strong>${e(r.ref)}</strong><span class="sub">Valued ${e(formatDate(r.valuationDate))}${r.coversFrom ? ` · covers ${e(formatDate(r.coversFrom))} to ${e(formatDate(r.valuationDate))}` : ' · first NAV, no earlier NAV date'}${r.releasedAt ? ` · released ${e(formatDateTime(r.releasedAt))}` : ''}</span>${r.policyVersion !== null ? `<span class="sub">Fee policy v${r.policyVersion}${r.policyPct !== null ? ` · ${e(pctText(r.policyPct))} a year` : ''}</span>` : '<span class="sub">No approved fee policy applied</span>'}</td>
+<td class="r">${m(r.managementFeeAccrued)}</td><td class="r">${m(r.feesPaid)}</td><td class="r">${m(r.feesSettled)}</td><td class="r">${m(r.totalCharged)}</td></tr>`,
+        )
+        .join('');
+      const runsTable = f.runs.length
+        ? `<h3>Released NAV runs the figures come from</h3>
+<table><thead><tr><th>NAV run</th><th class="r">Management fee accrued</th><th class="r">Fees paid in cash</th><th class="r">Settles accrued fee</th><th class="r">Total charged</th></tr></thead><tbody>${runRows}
+<tr class="total"><td>Total</td><td class="r">${m(f.runTotals.managementFeeAccrued)}</td><td class="r">${m(f.runTotals.feesPaid)}</td><td class="r">${m(f.runTotals.feesSettled)}</td><td class="r">${m(f.runTotals.totalCharged)}</td></tr></tbody></table>
+<p class="scope">Total charged = management fee accrued + fees paid in cash that do not settle the accrued fee. A fee paid in cash that settles the accrued management fee is not charged a second time.</p>`
+        : '';
+
+      const txRows = f.transactions
+        .map(
+          (t) => `<tr><td class="nw">${e(formatDate(t.date))}</td><td class="nw">${e(t.ref)}</td><td>${e(t.description)}<span class="sub">${e(t.effectNote)}${t.runRef ? ` · NAV run ${e(t.runRef)}` : ''}</span></td><td class="r">${m(t.amount)}</td></tr>`,
+        )
+        .join('');
+      const txTable = `<h3>Fee transactions</h3>
+<table><thead><tr><th>Date</th><th>Reference</th><th>Description</th><th class="r">Amount</th></tr></thead><tbody>${txRows || '<tr><td colspan="4">No completed fee transactions in the period.</td></tr>'}</tbody></table>`;
+
+      const p = f.policy;
+      const policyBlock = p
+        ? `<h3>Fee policy in force</h3>
+<p>Management fee <strong>${e(pctText(p.managementFeePct))} a year</strong> · basis: ${e(p.basisLabel)} · performance fee ${e(pctText(p.performanceFeePct))}${num(p.performanceFeePct) > 0 ? ' (recorded in the policy; not accrued or charged by the NAV calculation)' : ''} · policy version <strong>${p.version}</strong> (${p.status === 'SUPERSEDED' ? 'approved; a later version has since replaced it' : 'approved'}), effective ${e(formatDate(p.effectiveFrom))}${p.approvedAt ? `, approved ${e(catDate(p.approvedAt))}` : ''}.</p>`
+        : `<h3>Fee policy in force</h3><p>${e(f.policyNote ?? 'No approved fee policy is on record for this portfolio.')}</p>`;
+
+      const b = f.bridge;
+      const bridgeBlock = b
+        ? `<h3>Reconciliation to the NAV bridge</h3>
+<p>Fees and accruals in the NAV bridge: <strong>${m(b.amount)}</strong> (sum of the fees-and-accruals line of the NAV runs above). Fees charged from those runs: ${m(b.chargedFromRuns)}. ${b.reconciles ? 'The two agree to the cent.' : `<strong>Difference ${m(b.difference)}: they do not agree.</strong>`}</p>`
+        : '<h3>Reconciliation to the NAV bridge</h3><p>Not applicable: no released NAV run in this period, so there is no NAV bridge to reconcile to.</p>';
+
+      const flags = f.flags.length ? `<div class="flag"><b>REVIEW BEFORE APPROVING.</b><br>${f.flags.map((x) => e(x)).join('<br>')}</div>` : '';
+      const notes = f.notes.map((n) => `<p class="scope">${e(n)}</p>`).join('');
+
+      return `<section class="fees"><h2>Fees and charges · ${e(f.portfolio.name)} (${e(f.portfolio.ref)})</h2>
+<p class="scope">Period ${e(period)} · amounts in ${e(cur)}, the portfolio currency, not converted · dates Africa/Harare.</p>
+${noNav}
+<table><tbody>${summaryRows}</tbody></table>
+${runsTable}${txTable}${policyBlock}${bridgeBlock}${flags}${notes}</section>`;
+    })
+    .join('\n');
+}
 
 /** Quarterly / periodic investor statement (portfolio summary, holdings, activity, private capital). */
 export function renderStatementHtml(input: StatementInput): string {
@@ -179,6 +357,7 @@ ${input.returnMethod ? `<p><strong>Return method.</strong> ${e(input.returnMetho
 <table><thead><tr><th>Security</th><th>Asset class</th><th class="r">Quantity</th><th class="r">Price</th><th class="r">Market value</th><th class="r">Weight</th></tr></thead><tbody>${holdingRows || '<tr><td colspan="6">No holdings at the reporting date.</td></tr>'}</tbody></table>
 <h2>Activity in the period</h2>
 <table><thead><tr><th>Date</th><th>Mandate</th><th>Description</th><th class="r">Amount</th></tr></thead><tbody>${activityRows || '<tr><td colspan="4">No activity recorded in the period.</td></tr>'}</tbody></table>
+${renderFeesSection(input.fees)}
 ${privateSection}
 <table><tbody><tr class="total"><td>Total value of the relationship</td><td class="r">${money(input.totalValue, 2)}</td></tr></tbody></table>
 <div class="notice"><strong>VALUATION BASIS.</strong> ${e(SIMPLIFIED_VALUATION_NOTICE)} Figures are an investor copy for information only.</div>

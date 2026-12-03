@@ -435,6 +435,8 @@ model InvestorApplication {
   submittedAt      DateTime?
   lastSavedAt      DateTime          @default(now())
   assignedReviewerId String?
+  /// Staff user who created the application on behalf of an applicant (null = applicant self-service via /apply).
+  createdById      String?
   decidedById      String?
   decidedAt        DateTime?
   decisionReason   String?
@@ -627,6 +629,9 @@ model Security {
   /// Free-text sector label (e.g. "Banking", "Telecoms"); shown on the order ticket and used for sector views.
   sector     String?
   isActive   Boolean    @default(true)
+  /// Market-data sync bookkeeping: last time any source listed this security, and consecutive syncs that no longer listed it.
+  lastSeenAt DateTime?
+  missedSyncs Int       @default(0)
   createdAt  DateTime   @default(now())
   updatedAt  DateTime   @updatedAt
 
@@ -2739,3 +2744,33 @@ model InvestmentCommitteePack {
   @@index([status, createdAt])
 }
 
+// ── Market data source runs (QA wave Q3) ────────────────────────────────────────────────────────────────────────
+enum MarketRunStatus {
+  SUCCESS
+  PARTIAL
+  FAILED
+}
+
+model MarketSourceRun {
+  id           String          @id @default(cuid())
+  /// AFRICAN_FINANCIALS | AFRICAN_MARKETS | ZSE_PUBLIC | ZSE_DATADIRECT | VFEX_DATADIRECT (adapter keys)
+  sourceKey    String
+  /// SCHEDULE | MANUAL | BACKFILL
+  trigger      String
+  status       MarketRunStatus
+  startedAt    DateTime        @default(now())
+  finishedAt   DateTime?
+  durationMs   Int?
+  rowsRead     Int             @default(0)
+  rowsWritten  Int             @default(0)
+  securitiesCreated Int        @default(0)
+  securitiesDeactivated Int    @default(0)
+  /// Short human-readable failure or warning (never a stack trace, never a credential).
+  message      String?
+  /// Per-exchange counts, cross-source discrepancies, skipped rows: structured detail for the Settings card.
+  details      Json?
+  triggeredById String?
+
+  @@index([sourceKey, startedAt])
+  @@index([startedAt])
+}

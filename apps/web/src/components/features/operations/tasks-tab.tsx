@@ -14,6 +14,7 @@ import { ConfirmDialog } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/menus';
 import { EmptyState, ErrorState, PanelSkeleton } from '@/components/nx/layout';
 import { FilterBar, FilterSelect, SearchInput, Segmented } from '@/components/nx/filters';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsCard, PillTabs, StatusChip } from '@/components/os/os-ui';
 import { OPS_KEYS, TONE_CHIP, Th, invalidateOps, useStaff } from './ops-shared';
 import { BlockTaskDialog, TaskFormDialog } from './task-dialogs';
@@ -206,6 +207,7 @@ export function TasksTab({ onNew }: { onNew: () => void }) {
         <div className="flex flex-wrap items-center gap-2">
           {counts && counts.overdue > 0 && <StatusChip tone="red">{counts.overdue} overdue</StatusChip>}
           {counts && counts.unassigned > 0 && <StatusChip tone="amber">{counts.unassigned} unassigned</StatusChip>}
+          <ExportMenu dataset="operations-tasks" compact params={{ status: statusParam, category, ownerId: owner, source, q: q || undefined }} />
           {canManage && (
             <>
               <OsButton onClick={() => sync.mutate()} loading={sync.isPending} title="Check every condition now (this also runs once a minute on its own)">

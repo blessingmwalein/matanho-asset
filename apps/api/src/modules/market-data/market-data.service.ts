@@ -73,6 +73,8 @@ interface SourceSyncResult {
   pricesInserted: number;
   pricesUpdated: number;
   rejected: Array<{ source: string; reason: string }>;
+  /** Rows skipped because the source quotes the ticker in a different currency from the security already in the master: a sync never changes a security's currency (its holdings and orders are valued in it). */
+  conflicts?: Array<{ ticker: string; name: string; existingCurrency: string; sourceCurrency: string; sourcePrice: string }>;
 }
 
 type SyncTrigger = 'MANUAL' | 'SCHEDULED';
@@ -470,6 +472,7 @@ export class MarketDataService {
     for (const src of AFRICAN_FINANCIALS_SOURCES) {
       try {
         const res = await fetch(src.endpoint, {
+          signal: AbortSignal.timeout(20_000),
           headers: {
             Accept: 'application/json',
             'User-Agent': 'NexusMarketDataSync/1.0 (+https://matanho-asset.matanho.com)',
@@ -498,105 +501,169 @@ export class MarketDataService {
     const rows = [...byTickerDate.values()];
     const asOf = rows.reduce<string | null>((acc, r) => (!acc || r.updated > acc ? r.updated : acc), null);
     if (!rows.length) {
-      return { dryRun, rowsRead: 0, asOf: null, securitiesCreated: 0, securitiesUpdated: 0, pricesInserted: 0, pricesUpdated: 0, rejected };
+      return { dryRun, rowsRead: 0, asOf: null, securitiesCreated: 0, securitiesUpdated: 0, pricesInserted: 0, pricesUpdated: 0, rejected, conflicts: [] };
     }
 
-    let securitiesCreated = 0;
-    let securitiesUpdated = 0;
-    let pricesInserted = 0;
-    let pricesUpdated = 0;
-    if (!dryRun) {
-      await this.prisma.$transaction(async (tx) => {
-        for (const r of rows) {
-          const existing = await tx.security.findUnique({ where: { ticker: r.ticker }, select: { id: true, name: true, exchange: true, currency: true, sector: true, isActive: true, lastPrice: true, priceDate: true, priceSource: true } });
-          if (!existing) {
-            const created = await tx.security.create({
-              data: {
-                ticker: r.ticker,
-                name: r.name,
-                assetClass: 'EQUITY',
-                currency: r.currency,
-                exchange: r.exchange,
-                sector: r.sector,
-                isActive: true,
-                lastPrice: r.close,
-                priceDate: dateOnly(r.updated),
-                priceSource: r.source,
-              },
-              select: { id: true },
-            });
-            securitiesCreated += 1;
-            await tx.securityPrice.create({
-              data: {
-                securityId: created.id,
-                date: dateOnly(r.updated),
-                open: r.close,
-                high: r.close,
-                low: r.close,
-                close: r.close,
-                volume: r.volume,
-                source: r.source,
-              },
-            });
-            pricesInserted += 1;
-            continue;
+    // The previous version did 3 to 4 database round trips PER SECURITY inside one interactive transaction. At about 0.45 s per
+    // round trip to the hosted database that is minutes for ~150 securities, and Prisma closed the transaction mid-run
+    // (P2028 "Transaction not found"). Now: two reads, the decisions are made in memory, and the writes are a handful of bulk
+    // statements inside one short transaction (explicit timeout), so the cost no longer grows with the number of securities.
+    const tickers = [...new Set(rows.map((r) => r.ticker))];
+    const existingList = await this.prisma.security.findMany({
+      where: { ticker: { in: tickers } },
+      select: { id: true, ticker: true, name: true, exchange: true, currency: true, sector: true, isActive: true, priceDate: true, lastPrice: true, priceSource: true },
+    });
+    const existingByTicker = new Map(existingList.map((x) => [x.ticker, x]));
+    const wantedDates = [...new Set(rows.map((r) => r.updated))].map((d) => dateOnly(d));
+    const priorList = existingList.length
+      ? await this.prisma.securityPrice.findMany({
+          where: { securityId: { in: existingList.map((x) => x.id) }, date: { in: wantedDates } },
+          select: { id: true, securityId: true, date: true, open: true, high: true, low: true, close: true, volume: true, source: true },
+        })
+      : [];
+    const priorByKey = new Map(priorList.map((x) => [`${x.securityId}|${toISODate(x.date)}`, x]));
+
+    // oldest first, so when one ticker appears for several dates the latest row becomes the master record
+    const ordered = [...rows].sort((x, y) => (x.updated < y.updated ? -1 : x.updated > y.updated ? 1 : 0));
+    const createByTicker = new Map<string, Prisma.SecurityCreateManyInput>();
+    const secUpdates = new Map<string, { id: string; name: string; exchange: string; currency: string; sector: string | null; promote: boolean; lastPrice: string; priceDate: string; priceSource: string }>();
+    const priceInserts: Array<{ ticker: string; securityId: string | null; row: SourceRow }> = [];
+    const conflicts: NonNullable<SourceSyncResult['conflicts']> = [];
+    const priceUpdates: Array<{ id: string; row: SourceRow }> = [];
+
+    for (const r of ordered) {
+      const existing = existingByTicker.get(r.ticker);
+      if (existing && existing.currency !== r.currency) {
+        // Never overwrite the currency (or the price scale) of a security that already exists: portfolios hold it in that
+        // currency. The source's quote is reported for a person to resolve (for example a separate ZWG listing).
+        conflicts.push({ ticker: r.ticker, name: r.name, existingCurrency: existing.currency, sourceCurrency: r.currency, sourcePrice: r.close.toString() });
+        continue;
+      }
+      if (!existing) {
+        createByTicker.set(r.ticker, {
+          ticker: r.ticker,
+          name: r.name,
+          assetClass: 'EQUITY',
+          currency: r.currency,
+          exchange: r.exchange,
+          sector: r.sector,
+          isActive: true,
+          lastPrice: r.close,
+          priceDate: dateOnly(r.updated),
+          priceSource: r.source,
+        });
+        priceInserts.push({ ticker: r.ticker, securityId: null, row: r });
+        continue;
+      }
+
+      const existingPriceDate = existing.priceDate ? toISODate(existing.priceDate) : null;
+      const shouldPromoteMaster = !existingPriceDate || existingPriceDate <= r.updated;
+      // rewriting the master price with the identical value is not a change: only count and write real differences
+      const masterDiffers = !existing.lastPrice.eq(r.close) || existingPriceDate !== r.updated || existing.priceSource !== r.source;
+      const securityNeedsUpdate =
+        existing.name !== r.name ||
+        existing.exchange !== r.exchange ||
+        existing.currency !== r.currency ||
+        (existing.sector ?? null) !== r.sector ||
+        !existing.isActive ||
+        (shouldPromoteMaster && masterDiffers);
+      if (securityNeedsUpdate) {
+        secUpdates.set(existing.id, {
+          id: existing.id,
+          name: r.name,
+          exchange: r.exchange,
+          currency: r.currency,
+          sector: r.sector,
+          promote: shouldPromoteMaster,
+          lastPrice: r.close.toString(),
+          priceDate: r.updated,
+          priceSource: r.source,
+        });
+      }
+
+      const prior = priorByKey.get(`${existing.id}|${r.updated}`);
+      if (!prior) priceInserts.push({ ticker: r.ticker, securityId: existing.id, row: r });
+      else if (!prior.open.eq(r.close) || !prior.high.eq(r.close) || !prior.low.eq(r.close) || !prior.close.eq(r.close) || !prior.volume.eq(r.volume) || prior.source !== r.source) priceUpdates.push({ id: prior.id, row: r });
+    }
+
+    const securitiesCreated = createByTicker.size;
+    const securitiesUpdated = secUpdates.size;
+    const pricesInserted = priceInserts.length;
+    const pricesUpdated = priceUpdates.length;
+
+    if (!dryRun && (securitiesCreated || securitiesUpdated || pricesInserted || pricesUpdated)) {
+      await this.prisma.$transaction(
+        async (tx) => {
+          // new securities (one statement), then their ids (one statement)
+          const newIds = new Map<string, string>();
+          if (createByTicker.size) {
+            await tx.security.createMany({ data: [...createByTicker.values()], skipDuplicates: true });
+            const made = await tx.security.findMany({ where: { ticker: { in: [...createByTicker.keys()] } }, select: { id: true, ticker: true } });
+            for (const m of made) newIds.set(m.ticker, m.id);
           }
 
-          const existingPriceDate = existing.priceDate ? toISODate(existing.priceDate) : null;
-          const shouldPromoteMaster = !existingPriceDate || existingPriceDate <= r.updated;
-          const securityNeedsUpdate =
-            existing.name !== r.name ||
-            existing.exchange !== r.exchange ||
-            existing.currency !== r.currency ||
-            (existing.sector ?? null) !== r.sector ||
-            !existing.isActive ||
-            shouldPromoteMaster;
-          if (securityNeedsUpdate) {
-            await tx.security.update({
-              where: { id: existing.id },
-              data: {
-                name: r.name,
-                exchange: r.exchange,
-                currency: r.currency,
-                sector: r.sector,
-                isActive: true,
-                ...(shouldPromoteMaster ? { lastPrice: r.close, priceDate: dateOnly(r.updated), priceSource: r.source } : {}),
-              },
-            });
-            securitiesUpdated += 1;
+          // changed securities (one statement): names, exchange, sector, reactivation, and the master price only when this row is not older
+          if (secUpdates.size) {
+            const u = [...secUpdates.values()];
+            await tx.$executeRaw`
+              UPDATE "Security" AS s SET
+                "name" = v.name,
+                "exchange" = v.exchange,
+                "currency" = v.currency,
+                "sector" = NULLIF(v.sector, ''),
+                "isActive" = true,
+                "lastPrice" = CASE WHEN v.promote THEN v.last_price ELSE s."lastPrice" END,
+                "priceDate" = CASE WHEN v.promote THEN v.price_date ELSE s."priceDate" END,
+                "priceSource" = CASE WHEN v.promote THEN v.price_source ELSE s."priceSource" END,
+                "updatedAt" = NOW()
+              FROM unnest(
+                ${u.map((x) => x.id)}::text[], ${u.map((x) => x.name)}::text[], ${u.map((x) => x.exchange)}::text[], ${u.map((x) => x.currency)}::text[],
+                ${u.map((x) => x.sector ?? '')}::text[], ${u.map((x) => x.promote)}::boolean[], ${u.map((x) => x.lastPrice)}::numeric[],
+                ${u.map((x) => x.priceDate)}::date[], ${u.map((x) => x.priceSource)}::text[]
+              ) AS v(id, name, exchange, currency, sector, promote, last_price, price_date, price_source)
+              WHERE s.id = v.id`;
           }
 
-          const prior = await tx.securityPrice.findUnique({ where: { securityId_date: { securityId: existing.id, date: dateOnly(r.updated) } }, select: { open: true, high: true, low: true, close: true, volume: true, source: true } });
-          if (!prior) pricesInserted += 1;
-          else if (!prior.open.eq(r.close) || !prior.high.eq(r.close) || !prior.low.eq(r.close) || !prior.close.eq(r.close) || !prior.volume.eq(r.volume) || prior.source !== r.source) pricesUpdated += 1;
-          await tx.securityPrice.upsert({
-            where: { securityId_date: { securityId: existing.id, date: dateOnly(r.updated) } },
-            update: { open: r.close, high: r.close, low: r.close, close: r.close, volume: r.volume, source: r.source },
-            create: { securityId: existing.id, date: dateOnly(r.updated), open: r.close, high: r.close, low: r.close, close: r.close, volume: r.volume, source: r.source },
-          });
-        }
-        await this.audit.record(
-          {
-            ctx: ctx ?? null,
-            entityType: 'MarketData',
-            action: 'PRICES_IMPORTED',
-            after: {
-              source: 'AfricanFinancials (ZSE + VFEX)',
-              rowsRead: rows.length,
-              securitiesCreated,
-              securitiesUpdated,
-              pricesInserted,
-              pricesUpdated,
-              asOf,
-              rejected,
+          // new daily prices (one statement; the unique [securityId, date] makes a re-run harmless)
+          if (priceInserts.length) {
+            await tx.securityPrice.createMany({
+              data: priceInserts.map((p) => ({
+                securityId: (p.securityId ?? newIds.get(p.ticker))!,
+                date: dateOnly(p.row.updated),
+                open: p.row.close,
+                high: p.row.close,
+                low: p.row.close,
+                close: p.row.close,
+                volume: p.row.volume,
+                source: p.row.source,
+              })),
+              skipDuplicates: true,
+            });
+          }
+
+          // corrected daily prices (one statement)
+          if (priceUpdates.length) {
+            await tx.$executeRaw`
+              UPDATE "SecurityPrice" AS p SET "open" = v.px, "high" = v.px, "low" = v.px, "close" = v.px, "volume" = v.vol, "source" = v.src
+              FROM unnest(${priceUpdates.map((x) => x.id)}::text[], ${priceUpdates.map((x) => x.row.close.toString())}::numeric[], ${priceUpdates.map((x) => x.row.volume.toString())}::numeric[], ${priceUpdates.map((x) => x.row.source)}::text[]) AS v(id, px, vol, src)
+              WHERE p.id = v.id`;
+          }
+
+          await this.audit.record(
+            {
+              ctx: ctx ?? null,
+              entityType: 'MarketData',
+              action: 'PRICES_IMPORTED',
+              after: { source: 'AfricanFinancials (ZSE + VFEX)', rowsRead: rows.length, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, asOf, rejected, currencyConflicts: conflicts.map((c) => c.ticker) },
             },
-          },
-          tx,
-        );
-      });
+            tx,
+          );
+        },
+        { timeout: 120_000, maxWait: 10_000 },
+      );
     }
 
-    return { dryRun, rowsRead: rows.length, asOf, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, rejected };
+    return { dryRun, rowsRead: rows.length, asOf, securitiesCreated, securitiesUpdated, pricesInserted, pricesUpdated, rejected, conflicts };
   }
 
   // ── import ────────────────────────────────────────────────────────────────

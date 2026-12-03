@@ -95,15 +95,18 @@ export function SleeveMapCard({ d }: { d: RiskOverview }) {
               <span className="self-center text-[12.5px] font-bold text-[#4a5568]">{row}</span>
               {h.cols.map((c, ci) => {
                 const n = h.scores[r]![ci]!;
+                const indicativeLoading = h.basis ? h.basis[r]![ci] === 'indicative' : true;
                 return (
                   <button
                     key={c.key}
                     type="button"
                     onClick={() => setOpen({ r, c: ci })}
-                    aria-label={`${row} on ${c.label}: ${n}, ${level(n)}`}
-                    className={cn('flex h-[76px] flex-col items-center justify-center rounded-[11px] outline-none ring-offset-1 transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-primary/60', n >= 55 ? 'text-white' : 'text-[#14213d]')}
+                    aria-label={`${row} on ${c.label}: ${n}, ${level(n)}${indicativeLoading ? ', indicative loading' : ', computed loading'}`}
+                    title={indicativeLoading ? 'Indicative factor loading (no stored data to measure it from)' : 'Factor loading computed from holdings and stored prices'}
+                    className={cn('relative flex h-[76px] flex-col items-center justify-center rounded-[11px] outline-none ring-offset-1 transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-primary/60', n >= 55 ? 'text-white' : 'text-[#14213d]')}
                     style={{ background: cellBg(n) }}
                   >
+                    {indicativeLoading && <i aria-hidden className="absolute right-2 top-2 size-[7px] rounded-full bg-[#e49719] ring-2 ring-white/70" />}
                     <span className="num text-[17px] font-extrabold leading-none">{n}</span>
                     <span className={cn('mt-1.5 text-[12px] font-medium', n >= 55 ? 'text-white/80' : 'text-[#14213d]/55')}>{level(n)}</span>
                   </button>
@@ -112,7 +115,16 @@ export function SleeveMapCard({ d }: { d: RiskOverview }) {
             </React.Fragment>
           ))}
         </div>
-        <p className="mt-4 text-[12.5px] text-[#6d7a8f]">Scores are indicative (real sleeve weights x fixed factor loadings). Click a cell to open its full risk-workspace drill-through: real contributors, the matched limit and data lineage.</p>
+        <p className="mt-4 text-[12.5px] leading-snug text-[#6d7a8f]">
+          {h.computedCells != null && h.totalCells ? (
+            <>
+              Scores combine real sleeve weights with factor loadings. In {h.computedCells} of {h.totalCells} cells the loading is computed from holdings and stored prices; cells with an <i aria-hidden className="mx-0.5 inline-block size-[7px] rounded-full bg-[#e49719] align-middle" /> dot still use an indicative constant (credit and liquidity, or too little price history).
+            </>
+          ) : (
+            'Scores are indicative (real sleeve weights x fixed factor loadings).'
+          )}{' '}
+          Click a cell to open its drill-through: the contributing positions (click one to open its book), the matched limit and data lineage.
+        </p>
       </div>
 
       <RiskCellDetailDialog picked={picked} onClose={() => setOpen(null)} breadcrumb={[{ label: 'Risk & Compliance', href: '/internal/risk' }]} />

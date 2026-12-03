@@ -78,7 +78,8 @@ export class SettlementsService {
     };
   }
 
-  async list(q: SettlementListQuery) {
+  /** `opts.limit` replaces the page's cap of 400 rows (an export asks for the whole filtered result). */
+  async list(q: SettlementListQuery, opts?: { limit?: number }) {
     const today = todayUtc();
     const where: Prisma.SettlementWhereInput = {
       ...(q.status?.length ? { status: { in: q.status } } : {}),
@@ -97,7 +98,7 @@ export class SettlementsService {
         : {}),
     };
     const [rows, grouped, overdue] = await Promise.all([
-      this.prisma.settlement.findMany({ where, include: INCLUDE, orderBy: [{ settlementDate: 'desc' }, { createdAt: 'desc' }], take: 400 }),
+      this.prisma.settlement.findMany({ where, include: INCLUDE, orderBy: [{ settlementDate: 'desc' }, { createdAt: 'desc' }], take: opts?.limit ?? 400 }),
       this.prisma.settlement.groupBy({ by: ['status', 'currency'], _count: { _all: true }, _sum: { amount: true } }),
       this.prisma.settlement.count({ where: { status: { in: UNSETTLED }, settlementDate: { lt: today } } }),
     ]);

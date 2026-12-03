@@ -25,15 +25,34 @@ export const portfolioListSchema = listQuerySchema.extend({
   investorId: z.string().optional(),
   status: z.enum(PORTFOLIO_STATUSES).optional(),
   type: z.enum(PORTFOLIO_TYPES).optional(),
+  /** base currency (the register's Base CCY filter, which its export carries) */
+  currency: z.string().trim().optional(),
+  /** the register hides closed portfolios until a status is chosen: `true` does the same here (ignored when `status` is set) */
+  excludeClosed: z.enum(['true', 'false']).optional(),
 });
 export type PortfolioListQuery = z.infer<typeof portfolioListSchema>;
 
+/** Exchanges the Zimbabwean mandate trades locally. `local` is ZSE and VFEX together; `other` is every other exchange (and securities with none). */
+export const LOCAL_EXCHANGES = ['ZSE', 'VFEX'] as const;
+export const SECURITY_EXCHANGE_FILTERS = ['ZSE', 'VFEX', 'local', 'other', 'all'] as const;
+
 export const securityListSchema = z.object({
+  /** ticker, name or ISIN (server-side, case-insensitive) */
   q: z.string().trim().optional(),
   assetClass: z.enum(ASSET_CLASSES).optional(),
-  limit: z.coerce.number().int().min(1).max(500).default(200),
+  /** ZSE, VFEX, local (both), other, all. Omitted = all exchanges, ordered ZSE / VFEX equities first, then ZSE / VFEX other instruments, then the rest. */
+  exchange: z.enum(SECURITY_EXCHANGE_FILTERS).optional(),
+  /** `true` leaves out cash lines (what a ticket can trade) */
+  tradable: z.enum(['true', 'false']).optional(),
+  limit: z.coerce.number().int().min(1).max(1000).default(500),
+  /** rows to skip, so a picker can page through a long list instead of silently stopping at `limit` */
+  offset: z.coerce.number().int().min(0).default(0),
 });
 export type SecurityListQuery = z.infer<typeof securityListSchema>;
+
+/** `/securities/counts`: the same filters without paging or the exchange. */
+export const securityCountsSchema = securityListSchema.pick({ q: true, assetClass: true, tradable: true });
+export type SecurityCountsQuery = z.infer<typeof securityCountsSchema>;
 
 /** Row shape shared by the holdings register and the portfolio detail page. */
 type HoldingWithSecurity = Prisma.HoldingGetPayload<{ include: { security: true } }> & { portfolio?: { id: string; ref: string; name: string } | null };
@@ -93,8 +112,9 @@ export class PortfoliosService {
   async list(q: PortfolioListQuery) {
     const where: Prisma.PortfolioWhereInput = {
       ...(q.investorId ? { investorId: q.investorId } : {}),
-      ...(q.status ? { status: q.status } : {}),
+      ...(q.status ? { status: q.status } : q.excludeClosed === 'true' ? { status: { not: 'CLOSED' as const } } : {}),
       ...(q.type ? { type: q.type } : {}),
+      ...(q.currency ? { baseCurrency: q.currency } : {}),
       ...(q.q
         ? {
             OR: [
@@ -102,6 +122,7 @@ export class PortfoliosService {
               { ref: { contains: q.q, mode: 'insensitive' } },
               { benchmark: { contains: q.q, mode: 'insensitive' } },
               { investor: { legalName: { contains: q.q, mode: 'insensitive' } } },
+              { manager: { name: { contains: q.q, mode: 'insensitive' } } },
             ],
           }
         : {}),
@@ -398,16 +419,61 @@ export class PortfoliosService {
   }
 
   // ── securities ────────────────────────────────────────────────────────────
+  /** Active securities matching the search, asset class and tradable filters (the exchange is applied separately). */
+  private securityBase(q: Pick<SecurityCountsQuery, 'q' | 'assetClass' | 'tradable'>): Prisma.SecurityWhereInput {
+    const term = q.q?.trim();
+    return {
+      isActive: true,
+      ...(q.assetClass ? { assetClass: q.assetClass } : q.tradable === 'true' ? { assetClass: { not: 'CASH' as const } } : {}),
+      ...(term ? { OR: [{ ticker: { contains: term, mode: 'insensitive' } }, { name: { contains: term, mode: 'insensitive' } }, { isin: { contains: term, mode: 'insensitive' } }] } : {}),
+    };
+  }
+
+  private exchangeWhere(x: SecurityListQuery['exchange']): Prisma.SecurityWhereInput {
+    switch (x) {
+      case 'ZSE':
+        return { exchange: 'ZSE' };
+      case 'VFEX':
+        return { exchange: 'VFEX' };
+      case 'local':
+        return { exchange: { in: [...LOCAL_EXCHANGES] } };
+      case 'other':
+        return { OR: [{ exchange: null }, { exchange: { notIn: [...LOCAL_EXCHANGES] } }] };
+      default:
+        return {};
+    }
+  }
+
+  /**
+   * The securities master for pickers and registers. No hidden cap: `limit` and `offset` page through the whole list and `GET /securities/counts`
+   * gives the total, so a caller always knows when it has not seen everything. Order: ZSE / VFEX equities first (by ticker), then the other ZSE / VFEX
+   * instruments, then every other exchange.
+   */
   async listSecurities(q: SecurityListQuery) {
-    const rows = await this.prisma.security.findMany({
-      where: {
-        isActive: true,
-        ...(q.assetClass ? { assetClass: q.assetClass } : {}),
-        ...(q.q ? { OR: [{ ticker: { contains: q.q, mode: 'insensitive' } }, { name: { contains: q.q, mode: 'insensitive' } }, { isin: { contains: q.q, mode: 'insensitive' } }] } : {}),
-      },
-      orderBy: [{ assetClass: 'asc' }, { ticker: 'asc' }],
-      take: q.limit,
+    const base = { AND: [this.securityBase(q), this.exchangeWhere(q.exchange)] } satisfies Prisma.SecurityWhereInput;
+    const otherLocal: Prisma.SecurityWhereInput = { OR: [{ exchange: null }, { exchange: { notIn: [...LOCAL_EXCHANGES] } }] };
+    const segments: Array<{ where: Prisma.SecurityWhereInput; orderBy: Prisma.SecurityOrderByWithRelationInput[] }> = [
+      { where: { AND: [base, { exchange: { in: [...LOCAL_EXCHANGES] }, assetClass: 'EQUITY' }] }, orderBy: [{ exchange: 'asc' }, { ticker: 'asc' }] },
+      { where: { AND: [base, { exchange: { in: [...LOCAL_EXCHANGES] }, assetClass: { not: 'EQUITY' } }] }, orderBy: [{ exchange: 'asc' }, { assetClass: 'asc' }, { ticker: 'asc' }] },
+      { where: { AND: [base, otherLocal] }, orderBy: [{ exchange: 'asc' }, { assetClass: 'asc' }, { ticker: 'asc' }] },
+    ];
+    const sizes = await Promise.all(segments.map((s) => this.prisma.security.count({ where: s.where })));
+    let skip = q.offset;
+    let take = q.limit;
+    const parts: Array<Promise<Prisma.SecurityGetPayload<object>[]>> = [];
+    segments.forEach((seg, i) => {
+      const size = sizes[i]!;
+      if (take <= 0) return;
+      if (skip >= size) {
+        skip -= size;
+        return;
+      }
+      const n = Math.min(take, size - skip);
+      parts.push(this.prisma.security.findMany({ where: seg.where, orderBy: seg.orderBy, skip, take: n }));
+      skip = 0;
+      take -= n;
     });
+    const rows = (await Promise.all(parts)).flat();
     return rows.map((s) => ({
       id: s.id,
       ticker: s.ticker,
@@ -419,6 +485,20 @@ export class PortfoliosService {
       lastPrice: s.lastPrice.toString(),
       priceDate: s.priceDate,
     }));
+  }
+
+  /** How many active securities each exchange group holds for the same search: `{ ZSE, VFEX, other, total }` (`other` includes securities with no exchange). */
+  async securityCounts(q: SecurityCountsQuery) {
+    const grouped = await this.prisma.security.groupBy({ by: ['exchange'], where: this.securityBase(q), _count: { _all: true } });
+    let zse = 0;
+    let vfex = 0;
+    let other = 0;
+    for (const g of grouped) {
+      if (g.exchange === 'ZSE') zse += g._count._all;
+      else if (g.exchange === 'VFEX') vfex += g._count._all;
+      else other += g._count._all;
+    }
+    return { ZSE: zse, VFEX: vfex, local: zse + vfex, other, total: zse + vfex + other };
   }
 
   async createSecurity(ctx: RequestContext, input: CreateSecurityInput) {

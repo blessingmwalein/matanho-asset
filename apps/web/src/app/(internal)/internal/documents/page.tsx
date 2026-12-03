@@ -16,6 +16,7 @@ import { Dialog, DialogContent, DialogFooter } from '@/components/ui/dialog';
 import { DataTable } from '@/components/nx/data-table';
 import { FilterBar, FilterSelect, SearchInput } from '@/components/nx/filters';
 import { Panel } from '@/components/nx/layout';
+import { ExportMenu } from '@/components/os/export-menu';
 import { OsButton, OsPageHeader } from '@/components/os/os-ui';
 import { DocumentStatus } from '@/components/nx/status';
 import { FileField, SearchableSelectField, SelectField, TextField } from '@/components/form/fields';
@@ -126,7 +127,7 @@ function DocumentRegister() {
         eyebrow="Reports · Documents"
         title="Document Register"
         description="Every stored document across investors, custodians and portfolio companies. Originals are retained, versioned and fingerprinted; downloads are access-controlled and audited."
-        actions={can(P.DOCUMENTS_MANAGE) ? <OsButton tone="primary" onClick={() => setUploadOpen(true)}><Upload /> Upload document</OsButton> : null}
+        actions={<><ExportMenu dataset="documents" params={list.params} />{can(P.DOCUMENTS_MANAGE) && <OsButton tone="primary" onClick={() => setUploadOpen(true)}><Upload /> Upload document</OsButton>}</>}
       />
       <Panel>
         <FilterBar>

@@ -8,7 +8,7 @@ import { api, ApiError } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { StatusChip } from '@/components/os/os-ui';
-import { CONVICTIONS, RECOMMENDATION_LABELS, type IssuerWorkspace } from './types';
+import { CONVICTIONS, RECOMMENDATION_LABELS, priceDecimals, type IssuerWorkspace } from './types';
 
 interface FormState {
   revenueGrowthPct: string;
@@ -23,7 +23,7 @@ const blank = (issuer: IssuerWorkspace): FormState => ({
   revenueGrowthPct: issuer.valuationModel ? String(issuer.valuationModel.revenueGrowthPct) : '',
   ebitdaMarginPct: issuer.valuationModel ? String(issuer.valuationModel.ebitdaMarginPct) : '',
   discountRatePct: issuer.valuationModel ? String(issuer.valuationModel.discountRatePct) : '10',
-  targetPrice: issuer.valuationModel ? issuer.valuationModel.targetPrice : issuer.price.last.toFixed(2),
+  targetPrice: issuer.valuationModel ? issuer.valuationModel.targetPrice : issuer.price.last.toFixed(priceDecimals(issuer.price.last)),
   recommendation: issuer.valuationModel?.recommendation ?? 'HOLD',
   conviction: issuer.valuationModel?.conviction ?? 'B',
 });
@@ -124,14 +124,20 @@ export function ValuationTab({ issuer, canManage }: { issuer: IssuerWorkspace; c
       </div>
 
       <div className="rounded-[14px] border border-[#e5ebf3] p-4">
-        <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">Sensitivity</div>
-        <div className="text-[16px] font-extrabold">Valuation range</div>
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">Sensitivity</div>
+            <div className="text-[16px] font-extrabold">Valuation range</div>
+          </div>
+          {m && <StatusChip tone={m.sensitivity.basis === 'VOLATILITY' ? 'blue' : 'amber'}>{m.sensitivity.basis === 'VOLATILITY' ? 'Volatility-based' : 'Indicative'}</StatusChip>}
+        </div>
         <div className="mt-3 grid grid-cols-3 gap-2 text-center">
           <RangeTile label="Bear" value={bear} currency={issuer.currency} tone="danger" />
           <RangeTile label="Base" value={base} currency={issuer.currency} tone="primary" />
           <RangeTile label="Bull" value={bull} currency={issuer.currency} tone="success" />
         </div>
-        <p className="mt-4 text-[12.5px] leading-relaxed text-[#6d7a8f]">The valuation panel is deliberately separate from sourced public facts. Changes here are internal analyst assumptions and are retained as controlled research evidence.</p>
+        <p className="mt-3 text-[12.5px] leading-relaxed text-[#4a5568]">{m ? m.sensitivity.basisLabel : 'Save the model assumptions to see a range around the target price.'}</p>
+        <p className="mt-3 text-[12.5px] leading-relaxed text-[#6d7a8f]">The valuation panel is deliberately separate from sourced public facts. Changes here are internal analyst assumptions and are retained as controlled research evidence.</p>
       </div>
     </div>
   );
@@ -141,7 +147,7 @@ function RangeTile({ label, value, currency, tone }: { label: string; value: num
   return (
     <div className={cn('rounded-[10px] border px-3 py-3', tone === 'danger' ? 'border-[#f2cad0] bg-[#fff8f8]' : tone === 'success' ? 'border-[#cdebe4] bg-[#f3fbf9]' : 'border-[#dbe3f8] bg-[#f4f7ff]')}>
       <div className="text-[11px] font-bold uppercase tracking-[0.05em] text-[#8a98aa]">{label}</div>
-      <div className="num mt-1 text-[16px] font-extrabold">{value !== null && value !== undefined ? formatMoney(value, currency, { native: true }) : '—'}</div>
+      <div className="num mt-1 text-[16px] font-extrabold">{value !== null && value !== undefined ? formatMoney(value, currency, { native: true, decimals: priceDecimals(value) }) : '—'}</div>
     </div>
   );
 }

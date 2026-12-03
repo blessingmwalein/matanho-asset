@@ -161,7 +161,8 @@ export interface RiskOverview {
   forward: { floor: number; floorRef?: string | null; points: Array<{ day: number; date: string; label: string; current: number; stress: number }>; assumptions: Record<string, number>; basis?: string; stressScenario?: string };
   budget: Ind<{ rows: Array<{ key: string; label: string; pct: number; derived: boolean }>; utilisationPct: number; availablePct: number; note: string }>;
   factors: Ind<{ rows: Array<{ key: string; label: string; blurb: string; action: string; current: number; severe: number }> }>;
-  heatmap: Ind<{ rows: string[]; cols: Array<{ key: Sleeve['key']; label: string }>; scores: number[][] }>;
+  /** `basis[row][col]` says whether the cell's factor loading was computed from holdings and stored prices or is still an indicative constant */
+  heatmap: Ind<{ rows: string[]; cols: Array<{ key: Sleeve['key']; label: string }>; scores: number[][]; basis?: Array<Array<'computed' | 'indicative'>>; computedCells?: number; totalCells?: number; note?: string }>;
   sleeves: Sleeve[];
   scenario: { inputs: ScenarioExposure; model: Ind<RiskModel> };
   sources: {

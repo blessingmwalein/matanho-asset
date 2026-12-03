@@ -14,7 +14,7 @@ import { AnyPerm, Perms } from '../../common/auth/decorators';
 import { Ctx, RequestContext } from '../../common/auth/request-context';
 import { ApiListQuery, ApiZodBody, ZodPipe } from '../../common/zod/zod.pipe';
 import { HoldingListQuery, HoldingsService, holdingListSchema } from './holdings.service';
-import { PortfolioListQuery, PortfoliosService, SecurityListQuery, portfolioListSchema, securityListSchema } from './portfolios.service';
+import { PortfolioListQuery, PortfoliosService, SecurityCountsQuery, SecurityListQuery, portfolioListSchema, securityCountsSchema, securityListSchema } from './portfolios.service';
 import { TransactionListQuery, TransactionsService, transactionListSchema } from './transactions.service';
 
 @ApiTags('Portfolios')
@@ -67,10 +67,24 @@ export class SecuritiesController {
 
   @Get()
   @AnyPerm(P.PORTFOLIOS_READ, P.TRANSACTIONS_READ)
-  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'q', required: false, description: 'Ticker, name or ISIN' })
   @ApiQuery({ name: 'assetClass', required: false })
+  @ApiQuery({ name: 'exchange', required: false, enum: ['ZSE', 'VFEX', 'local', 'other', 'all'], description: 'Omitted = all exchanges, ZSE and VFEX equities first' })
+  @ApiQuery({ name: 'tradable', required: false, description: 'true leaves out cash lines' })
+  @ApiQuery({ name: 'limit', required: false })
+  @ApiQuery({ name: 'offset', required: false })
   list(@Query(new ZodPipe(securityListSchema)) q: SecurityListQuery) {
     return this.svc.listSecurities(q);
+  }
+
+  /** Active securities per exchange group for the same search (`{ ZSE, VFEX, local, other, total }`); declared before nothing that clashes (no `:id` route). */
+  @Get('counts')
+  @AnyPerm(P.PORTFOLIOS_READ, P.TRANSACTIONS_READ)
+  @ApiQuery({ name: 'q', required: false })
+  @ApiQuery({ name: 'assetClass', required: false })
+  @ApiQuery({ name: 'tradable', required: false })
+  counts(@Query(new ZodPipe(securityCountsSchema)) q: SecurityCountsQuery) {
+    return this.svc.securityCounts(q);
   }
 
   @Post()

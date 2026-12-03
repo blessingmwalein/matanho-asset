@@ -48,5 +48,7 @@ import { AccessInsightsService } from './access.service';
     PerformanceInsightsService,
     AccessInsightsService,
   ],
+  // read by the exports module (the performance attribution table, the operations runbook and the report register)
+  exports: [PerformanceInsightsService, OperationsInsightsService, ReportsBiInsightsService],
 })
 export class InsightsModule {}

@@ -230,11 +230,17 @@ export class RiskCalcService {
     private readonly settings: SettingsService,
   ) {}
 
-  async varFor(books: VarBook[]): Promise<Map<string, VarOutcome>> {
+  /** The stored return series for the given securities (window from the `risk.params` setting), loaded once so VaR and the factor loadings share one query. */
+  async loadReturns(securityIds: string[]): Promise<{ series: Map<string, ReturnSeries>; opts: { confidence: number; windowDays: number } }> {
     const params = await this.settings.get('risk.params');
     const opts = { confidence: params.varConfidence, windowDays: params.varWindowDays };
+    const ids = Array.from(new Set(securityIds));
+    return { series: await this.prices.returnsMany(ids, opts.windowDays), opts };
+  }
+
+  async varFor(books: VarBook[], loaded?: Awaited<ReturnType<RiskCalcService['loadReturns']>>): Promise<Map<string, VarOutcome>> {
     const ids = Array.from(new Set(books.flatMap((b) => b.positions.map((p) => p.securityId).filter((x): x is string => !!x))));
-    const series = await this.prices.returnsMany(ids, opts.windowDays);
+    const { series, opts } = loaded ?? (await this.loadReturns(ids));
     return new Map(books.map((b) => [b.key, historicalVar(b, series, opts)]));
   }
 }
