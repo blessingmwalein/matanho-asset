@@ -133,6 +133,7 @@ jobs:
       - name: Set the new tags in matanho-infrastructure
         env:
           INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY || secrets.INFRA }}
+          GH_TOKEN: ${{ github.token }}
           IMAGES: ${{ needs.plan.outputs.images }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
@@ -140,8 +141,11 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "${INFRA_DEPLOY_KEY}" > ~/.ssh/infra_ci
           chmod 600 ~/.ssh/infra_ci
-          # trust GitHub's published SSH host keys (fetched over HTTPS), not whatever answers first
-          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          # trust GitHub's published SSH host keys (fetched over HTTPS), not whatever answers first. The call is AUTHENTICATED with the
+          # workflow's own token and retried: unauthenticated calls are limited to 60/hour per IP and the runners share IPs, which made
+          # an earlier run fail with "curl: (22) The requested URL returned error: 403".
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          [ -s ~/.ssh/known_hosts ] || { echo "::error::could not obtain GitHub's SSH host keys"; exit 1; }
           export GIT_SSH_COMMAND="ssh -i ${HOME}/.ssh/infra_ci -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
           git clone --depth 1 "git@github.com:${INFRA_REPO}.git" infra
