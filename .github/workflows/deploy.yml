@@ -6,7 +6,7 @@ name: Build and deploy (Kubernetes)
 # Kubernetes server (namespace matanho-asset). Nothing in this workflow touches the cluster. The first run (or a manual run) builds both.
 #
 # Required repository secret (Settings -> Secrets and variables -> Actions); the first job fails fast and says so if it is missing:
-#   INFRA_DEPLOY_KEY   PRIVATE half of an SSH deploy key WITH WRITE ACCESS on blessingmwalein/matanho-infrastructure
+#   INFRA_DEPLOY_KEY   (a secret named INFRA is accepted too) PRIVATE half of an SSH deploy key WITH WRITE ACCESS on blessingmwalein/matanho-infrastructure
 #                      (ssh-keygen -t ed25519 -N "" -C "ci-matanho-asset" -f key ; add key.pub under that repo's Settings -> Deploy keys with
 #                      "Allow write access" ON ; paste the private file `key` into this secret ; delete both local files).
 # Images are pushed with this repository's own GITHUB_TOKEN: the repository owner is also the registry owner, so no personal token is stored.
@@ -41,10 +41,10 @@ jobs:
     steps:
       - name: Check the required secret exists
         env:
-          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY }}
+          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY || secrets.INFRA }}
         run: |
           if [ -z "${INFRA_DEPLOY_KEY}" ]; then
-            echo "::error::Repository secret INFRA_DEPLOY_KEY is missing (write deploy key for ${INFRA_REPO}); see the header of .github/workflows/deploy.yml"
+            echo "::error::No secret named INFRA_DEPLOY_KEY (or INFRA) is visible to this repository. It must be a REPOSITORY secret of blessingmwalein/matanho-asset: Settings -> Secrets and variables -> Actions -> Repository secrets (not Environment secrets, not Dependabot secrets, and not a secret of the infrastructure repo). Its value is the PRIVATE key whose PUBLIC half is a deploy key WITH WRITE ACCESS on ${INFRA_REPO}."
             exit 1
           fi
 
@@ -132,7 +132,8 @@ jobs:
     steps:
       - name: Set the new tags in matanho-infrastructure
         env:
-          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY }}
+          INFRA_DEPLOY_KEY: ${{ secrets.INFRA_DEPLOY_KEY || secrets.INFRA }}
+          GH_TOKEN: ${{ github.token }}
           IMAGES: ${{ needs.plan.outputs.images }}
           TAG: ${{ needs.plan.outputs.tag }}
         run: |
@@ -140,8 +141,11 @@ jobs:
           install -m 700 -d ~/.ssh
           printf '%s\n' "${INFRA_DEPLOY_KEY}" > ~/.ssh/infra_ci
           chmod 600 ~/.ssh/infra_ci
-          # trust GitHub's published SSH host keys (fetched over HTTPS), not whatever answers first
-          curl -fsSL https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          # trust GitHub's published SSH host keys (fetched over HTTPS), not whatever answers first. The call is AUTHENTICATED with the
+          # workflow's own token and retried: unauthenticated calls are limited to 60/hour per IP and the runners share IPs, which made
+          # an earlier run fail with "curl: (22) The requested URL returned error: 403".
+          curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' >> ~/.ssh/known_hosts
+          [ -s ~/.ssh/known_hosts ] || { echo "::error::could not obtain GitHub's SSH host keys"; exit 1; }
           export GIT_SSH_COMMAND="ssh -i ${HOME}/.ssh/infra_ci -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
 
           git clone --depth 1 "git@github.com:${INFRA_REPO}.git" infra
