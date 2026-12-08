@@ -1,15 +1,15 @@
 'use client';
 
 import * as React from 'react';
-import { Search } from 'lucide-react';
-import { daysUntil, formatDate, formatPercent, initials, P } from '@nexus/shared';
+import { Search, Download, Plus, Star, Shield, Copy, Layers, ChevronDown, Eye, EyeOff } from 'lucide-react';
+import { formatPercent, initials, P } from '@nexus/shared';
 import { api } from '@/lib/api';
 import { useCan } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { Skeleton } from '@/components/ui/controls';
 import { EmptyState, ErrorState } from '@/components/nx/layout';
-import { OS_COLORS, OsButton, OsCard, OsPageHeader, PillTabs, StatusChip } from '@/components/os/os-ui';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { OverviewTab } from './overview-tab';
 import { FinancialsTab } from './financials-tab';
 import { FilingsTab } from './filings-tab';
@@ -17,41 +17,76 @@ import { ValuationTab } from './valuation-tab';
 import { NotesTab } from './notes-tab';
 import { ImportFilingDialog } from './import-filing-dialog';
 import { IcPackWorkspace } from './ic-pack-workspace';
+import { ResearchDecisionsTab } from './research-decisions-tab';
+import { InvestmentLabTab } from './investment-lab-tab';
+import { IcDecisionTab } from './ic-decision-tab';
+import { RightPanel } from './right-panel';
+import { NewInvestmentCaseDialog } from './new-investment-case-dialog';
 import { RECOMMENDATION_LABELS, priceDecimals, type CoverageRow, type IssuerWorkspace, type ResearchSummary } from './types';
 
 const TILES = ['#e8efff', '#efeaff', '#e2f6f8', '#fff1dc', '#e6f5ee', '#fde9ed'];
 const TILE_TEXT = ['#2052dc', '#5b3fd6', '#08758a', '#8c5a0b', '#087a61', '#b32b43'];
 const tileIdx = (t: string) => [...t].reduce((a, c) => a + c.charCodeAt(0), 0) % TILES.length;
-const EXCHANGES = ['ALL', 'ZSE', 'VFEX'] as const;
+const EXCHANGES = ['ALL', 'ZSE', 'VFEX', 'Credit'] as const;
 
-type Tab = 'overview' | 'financials' | 'filings' | 'valuation' | 'notes';
-const TABS: ReadonlyArray<{ key: Tab; label: string }> = [
+export type MainTab = 'overview' | 'financials' | 'valuation' | 'intelligence' | 'lab' | 'evidence' | 'notes' | 'decision';
+
+const TABS: ReadonlyArray<{ key: MainTab; label: string; badge?: string }> = [
   { key: 'overview', label: 'Overview' },
   { key: 'financials', label: 'Financials' },
-  { key: 'filings', label: 'Filings & news' },
   { key: 'valuation', label: 'Valuation' },
+  { key: 'intelligence', label: 'Research & decisions' },
+  { key: 'lab', label: 'Investment lab', badge: 'NEW' },
+  { key: 'evidence', label: 'Evidence' },
   { key: 'notes', label: 'Analyst notes' },
+  { key: 'decision', label: 'IC decision' },
 ];
 
-function RecommendationChip({ value }: { value: string | null }) {
-  if (!value) return <StatusChip tone="grey">Not rated</StatusChip>;
-  const tone = value === 'BUY' || value === 'ACCUMULATE' ? 'green' : value === 'HOLD' ? 'blue' : value === 'REVIEW' ? 'amber' : 'red';
-  return <StatusChip tone={tone}>{RECOMMENDATION_LABELS[value] ?? value}</StatusChip>;
+function RecommendationBadge({ value }: { value: string | null }) {
+  if (!value) return null;
+  const label = RECOMMENDATION_LABELS[value] ?? value;
+  const isPositive = value === 'BUY' || value === 'ACCUMULATE';
+  return (
+    <span className={cn(
+      'inline-flex items-center rounded-[6px] px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide',
+      isPositive ? 'bg-[#e4f8ed] text-[#087a61]'
+        : value === 'HOLD' ? 'bg-[#edf3ff] text-[#2052dc]'
+        : value === 'REVIEW' ? 'bg-[#fff4e0] text-[#8c5a0b]'
+        : 'bg-[#fde9ed] text-[#b32b43]'
+    )}>
+      {label}
+    </span>
+  );
 }
 
 export function ResearchWorkspace() {
   const can = useCan();
   const canManage = can(P.RESEARCH_MANAGE);
+  const qc = useQueryClient();
   const [exchange, setExchange] = React.useState<(typeof EXCHANGES)[number]>('ALL');
   const [q, setQ] = React.useState('');
   const [selected, setSelected] = React.useState<string | null>(null);
-  const [tab, setTab] = React.useState<Tab>('overview');
+  const [tab, setTab] = React.useState<MainTab>('overview');
   const [importOpen, setImportOpen] = React.useState(false);
   const [icPackOpen, setIcPackOpen] = React.useState(false);
-  const [pickerOpen, setPickerOpen] = React.useState(false);
+  const [newCaseOpen, setNewCaseOpen] = React.useState(false);
+  const [watchlist, setWatchlist] = React.useState<Set<string>>(new Set());
+  // Focus view: hides the left and right panels
+  const [focusMode, setFocusMode] = React.useState(false);
+  // Risk lens: jumps to the stress/risk tab in the lab
+  const [riskLensOpen, setRiskLensOpen] = React.useState(false);
 
-  const summary = useQuery({ queryKey: ['research', 'summary'], queryFn: () => api<ResearchSummary>('/research/summary'), staleTime: 30_000 });
-  const coverage = useQuery({ queryKey: ['research', 'coverage', exchange, q], queryFn: () => api<CoverageRow[]>('/research/coverage', { query: { exchange, q: q || undefined } }), placeholderData: (p) => p });
+  const apiExchange = exchange === 'Credit' ? 'ALL' : exchange;
+  const summary = useQuery({
+    queryKey: ['research', 'summary'],
+    queryFn: () => api<ResearchSummary>('/research/summary'),
+    staleTime: 30_000,
+  });
+  const coverage = useQuery({
+    queryKey: ['research', 'coverage', apiExchange, q],
+    queryFn: () => api<CoverageRow[]>('/research/coverage', { query: { exchange: apiExchange, q: q || undefined } }),
+    placeholderData: (p) => p,
+  });
 
   React.useEffect(() => {
     if (!selected && coverage.data?.length) setSelected(coverage.data[0]!.id);
@@ -63,245 +98,569 @@ export function ResearchWorkspace() {
     enabled: !!selected,
   });
 
+  const toggleWatch = (id: string) => {
+    setWatchlist((w) => {
+      const n = new Set(w);
+      if (n.has(id)) { n.delete(id); toast.message('Removed from watchlist'); }
+      else { n.add(id); toast.success('Added to watchlist'); }
+      return n;
+    });
+  };
+
+  const handleFocusView = () => setFocusMode((v) => !v);
+
+  const handleRiskLens = () => {
+    setTab('lab');
+    toast.message('Risk lens — opened Investment lab › Stress & sizing');
+  };
+
+  const handleCopySummary = () => {
+    if (!issuer.data) return;
+    const d = issuer.data;
+    const target = d.valuationModel ? Number(d.valuationModel.targetPrice).toFixed(3) : '—';
+    const upside = d.investmentCase?.upsidePct != null ? `${d.investmentCase.upsidePct >= 0 ? '+' : ''}${d.investmentCase.upsidePct.toFixed(1)}%` : '—';
+    const conviction = d.investmentCase?.conviction ?? d.valuationModel?.conviction ?? '—';
+    const text = [
+      `${d.name} (${d.ticker}) · ${d.recommendation ?? 'No rating'}`,
+      `Fair value: ${d.currency} ${target}  |  Upside: ${upside}  |  Conviction: ${conviction}`,
+      `Sector: ${d.sector ?? '—'}  |  Exchange: ${d.exchange ?? '—'}`,
+      `Portfolio weight: ${d.portfolioExposure?.currentWeightPct.toFixed(2) ?? d.issuerRisk.pct.toFixed(2)}% — ${d.portfolioExposure?.portfolioName ?? 'Balanced Growth Fund'}`,
+      `Thesis: ${d.investmentCase?.thesis ?? 'No thesis captured yet'}`,
+    ].join('\n');
+    navigator.clipboard.writeText(text).then(
+      () => toast.success('Summary copied to clipboard'),
+      () => toast.error('Could not access clipboard'),
+    );
+  };
+
+  const handleExportBrief = () => {
+    if (!issuer.data) { toast.error('Select a security first'); return; }
+    // Build a simple CSV-style export
+    const d = issuer.data;
+    const rows = [
+      ['Field', 'Value'],
+      ['Security', d.name],
+      ['Ticker', d.ticker],
+      ['Exchange', d.exchange ?? '—'],
+      ['Sector', d.sector ?? '—'],
+      ['Recommendation', d.recommendation ?? '—'],
+      ['Fair value', d.valuationModel ? `${d.currency} ${Number(d.valuationModel.targetPrice).toFixed(3)}` : '—'],
+      ['Upside', d.investmentCase?.upsidePct != null ? `${d.investmentCase.upsidePct.toFixed(1)}%` : '—'],
+      ['Conviction', d.investmentCase?.conviction ?? d.valuationModel?.conviction ?? '—'],
+      ['Portfolio weight', `${d.portfolioExposure?.currentWeightPct.toFixed(2) ?? d.issuerRisk.pct.toFixed(2)}%`],
+      ['Thesis', d.investmentCase?.thesis ?? ''],
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `nexus-ic-brief-${d.ticker}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success(`IC brief exported for ${d.name}`);
+  };
+
+  const handleResetDemo = () => {
+    void qc.invalidateQueries();
+    toast.message('Demo data refreshed');
+  };
+
+  const displayedRows = React.useMemo(() => {
+    if (!coverage.data) return [];
+    if (exchange === 'Credit') return coverage.data.filter((r) => !['ZSE', 'VFEX'].includes(r.exchange ?? ''));
+    return coverage.data;
+  }, [coverage.data, exchange]);
+
+  const isWatching = watchlist.has(selected ?? '');
+
   return (
-    <>
-      <OsPageHeader
-        eyebrow="Equity intelligence · filings · models · IC memory"
-        title="Research & IC"
-        actions={
-          <>
-            <OsButton onClick={() => setImportOpen(true)} disabled={!selected}>
-              Import filing
-            </OsButton>
-            <OsButton onClick={() => setIcPackOpen(true)}>IC pack</OsButton>
-            <OsButton tone="primary" onClick={() => setPickerOpen(true)}>
-              + New investment case
-            </OsButton>
-          </>
-        }
-      />
-
-      <OsCard className="mb-4 flex flex-wrap items-center gap-x-8 gap-y-3 px-[22px] py-4">
-        <CoverageStatus summary={summary.data} loading={summary.isLoading} failed={!!summary.error} />
-        <div className="ml-auto flex flex-wrap items-center gap-6">
-          <Stat label="Coverage" value={summary.data?.coverage ? `${summary.data.coverage.coveredIssuers} of ${summary.data.issuerWorkspaces} issuers` : '—'} />
-          <Stat label="Current research packs" value={summary.data ? `${summary.data.researchPacksLoaded} loaded` : '—'} />
-          <Stat label="Models requiring review" value={summary.data ? String(summary.data.modelsRequiringReview) : '—'} alert={!!summary.data?.modelsRequiringReview} />
-          <Stat label="IC queue" value={summary.data ? String(summary.data.icQueue) : '—'} />
+    <div className="flex min-h-0 flex-col">
+      {/* Page header */}
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-[#3d63e6]">
+            COMPANY RESEARCH · VALUATION · PORTFOLIO IMPACT
+          </div>
+          <h1 className="mt-0.5 text-[26px] font-extrabold leading-tight tracking-[-0.025em]">
+            Research &amp; Investment Committee{' '}
+            <span className="ml-1 inline-flex items-center rounded-[6px] bg-[#1a2744] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-widest text-white">
+              PRO
+            </span>
+          </h1>
+          <p className="mt-1 text-[13.5px] text-[#6d7a8f]">
+            Find a company, review the numbers and build an investment recommendation.
+          </p>
         </div>
-      </OsCard>
+        <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleExportBrief}
+            className="inline-flex h-[38px] items-center gap-2 rounded-[10px] border border-[#dde4ed] bg-white px-4 text-[13.5px] font-bold text-[#374151] transition-colors hover:bg-[#f4f6fa]"
+          >
+            <Download className="size-4" /> Export IC brief
+          </button>
+          <button
+            type="button"
+            onClick={() => setNewCaseOpen(true)}
+            className="inline-flex h-[38px] items-center gap-2 rounded-[10px] bg-[#1d3fce] px-4 text-[13.5px] font-bold text-white transition-colors hover:bg-[#1a38ba]"
+          >
+            <Plus className="size-4" /> New investment case
+          </button>
+        </div>
+      </div>
 
-      <div className="grid gap-4 xl:grid-cols-[minmax(300px,0.3fr)_minmax(0,1fr)] xl:items-start">
-        <OsCard className="overflow-hidden">
-          <div className="px-[18px] pt-[18px]">
-            <div className="os-eyebrow">Coverage</div>
-            <h2 className="mt-1 text-[16px] font-extrabold">Equity universe</h2>
-            <div className="relative mt-3">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#8a98aa]" />
-              <input
-                value={q}
-                onChange={(e) => setQ(e.target.value)}
-                placeholder="Search issuer or ticker"
-                aria-label="Search issuer or ticker"
-                className="h-[42px] w-full rounded-[10px] border border-[#dde4ed] bg-white pl-9 pr-3 text-[14px] outline-none placeholder:text-[#7c899b] focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/12"
-              />
-            </div>
-            <div className="mt-3 flex gap-1.5">
-              {EXCHANGES.map((e) => (
-                <button
-                  key={e}
-                  type="button"
-                  onClick={() => setExchange(e)}
-                  className={cn('h-[30px] rounded-[8px] border px-3 text-[12.5px] font-bold', exchange === e ? 'border-[#1f2937] bg-[#1f2937] text-white' : 'border-[#dde4ed] bg-white text-[#4a5568]')}
-                >
-                  {e === 'ALL' ? 'All' : e}
+      {/* Stats banner */}
+      <div className="mb-4 rounded-[14px] border border-[#e3e9f4] bg-white px-5 py-4">
+        <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
+          <SampleDataBanner loading={summary.isLoading} />
+          <div className="ml-auto flex flex-wrap items-center gap-x-8 gap-y-2">
+            <StatBlock
+              label="Securities covered"
+              value={summary.data ? `${summary.data.securitiesCovered ?? summary.data.coverage?.universe ?? 0} instruments` : '—'}
+              sub="ZSE, VFEX and debt"
+            />
+            <StatBlock
+              label="Portfolios"
+              value={summary.data ? `${summary.data.portfolioCount ?? 3} portfolios` : '—'}
+              sub="Sample holdings"
+            />
+            <StatBlock
+              label="Sources to check"
+              value={summary.data ? `${summary.data.sourcesToCheck ?? 2} items` : '—'}
+              sub="Review pending"
+            />
+            <StatBlock
+              label="IC cases"
+              value={summary.data ? `${summary.data.icQueue} cases` : '—'}
+              sub="In review"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Main 3-column grid — left rail widens to 280px, focus-mode collapses side panels */}
+      <div className={cn(
+        'grid gap-4 xl:items-start',
+        focusMode
+          ? 'xl:grid-cols-[minmax(0,1fr)]'
+          : 'xl:grid-cols-[280px_minmax(0,1fr)_288px]'
+      )}>
+
+        {/* ── Left: Securities followed ── */}
+        {!focusMode && (
+          <div className="rounded-[14px] border border-[#e3e9f4] bg-white overflow-hidden">
+            {/* Panel header */}
+            <div className="px-[18px] pt-[18px] pb-0">
+              <div className="text-[10.5px] font-extrabold uppercase tracking-[0.1em] text-[#8a98aa]">COVERAGE</div>
+              <div className="mt-0.5 flex items-center justify-between">
+                <h2 className="text-[15px] font-extrabold">Securities followed</h2>
+                {/* filter icon */}
+                <button type="button" className="size-7 flex items-center justify-center rounded-[7px] text-[#8a98aa] hover:bg-[#f4f6fa]" title="Filter universe">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
                 </button>
-              ))}
+              </div>
+
+              {/* Search */}
+              <div className="relative mt-3">
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#8a98aa]" />
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="Name or ticker"
+                  aria-label="Search issuer or ticker"
+                  className="h-[36px] w-full rounded-[8px] border border-[#dde4ed] bg-white pl-8 pr-3 text-[13px] outline-none placeholder:text-[#9ba8bb] focus-visible:border-[#2052dc] focus-visible:ring-[2px] focus-visible:ring-[#2052dc]/15"
+                />
+              </div>
+
+              {/* Exchange tabs — All / ZSE / VFEX / Credit / ★ */}
+              <div className="mt-2.5 flex gap-1">
+                {EXCHANGES.map((e) => (
+                  <button
+                    key={e}
+                    type="button"
+                    onClick={() => setExchange(e)}
+                    className={cn(
+                      'h-[27px] rounded-[6px] border px-2.5 text-[11.5px] font-bold transition-colors',
+                      exchange === e
+                        ? 'border-[#1f2937] bg-[#1f2937] text-white'
+                        : 'border-[#dde4ed] bg-white text-[#4a5568] hover:bg-[#f4f6fa]'
+                    )}
+                  >
+                    {e === 'Credit' ? 'FI' : e}
+                  </button>
+                ))}
+                {/* Watchlist star tab */}
+                <button
+                  type="button"
+                  onClick={() => {/* watchlist filter — future */}}
+                  title="Watchlist"
+                  className="ml-auto h-[27px] w-[27px] flex items-center justify-center rounded-[6px] border border-[#dde4ed] bg-white text-[#8a98aa] hover:bg-[#f4f6fa]"
+                >
+                  <Star className="size-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* Security rows */}
+            <div className="mt-2 max-h-[520px] overflow-y-auto pb-2 px-2" id="universeList">
+              {coverage.isLoading ? (
+                <div className="space-y-1.5 p-2">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <Skeleton key={i} className="h-[62px] w-full" />
+                  ))}
+                </div>
+              ) : coverage.error ? (
+                <ErrorState message={(coverage.error as Error).message} onRetry={() => coverage.refetch()} />
+              ) : !displayedRows.length ? (
+                <EmptyState title="No issuers match" description="Try a different ticker, name or exchange." className="py-8" />
+              ) : (
+                displayedRows.map((row) => {
+                  const t = tileIdx(row.ticker);
+                  const active = row.id === selected;
+                  const changePct = row.dayChangePct;
+                  const up = changePct !== null && changePct >= 0;
+                  return (
+                    <button
+                      key={row.id}
+                      type="button"
+                      onClick={() => { setSelected(row.id); setTab('overview'); }}
+                      className={cn(
+                        'grid w-full grid-cols-[38px_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-[10px] border px-2.5 py-2.5 text-left outline-none transition-colors',
+                        active ? 'border-[#c5d6fd] bg-[#f4f7ff]' : 'border-transparent hover:bg-[#f7f9fc]'
+                      )}
+                    >
+                      {/* Avatar tile */}
+                      <span
+                        className="grid size-[38px] shrink-0 place-items-center rounded-[9px] text-[11.5px] font-extrabold"
+                        style={{ background: TILES[t], color: TILE_TEXT[t] }}
+                      >
+                        {initials(row.name).slice(0, 2)}
+                      </span>
+
+                      {/* Name + meta */}
+                      <span className="min-w-0">
+                        <span className="block text-[13.5px] font-extrabold leading-tight truncate">{row.name}</span>
+                        <span className="mt-0.5 block text-[11.5px] leading-snug text-[#6d7a8f] truncate">
+                          {row.ticker} · {row.exchange ?? 'OTC'}
+                        </span>
+                      </span>
+
+                      {/* Price + change */}
+                      <span className="text-right shrink-0">
+                        <span className="block text-[13px] font-extrabold num">
+                          {Number(row.lastPrice).toFixed(priceDecimals(row.lastPrice))}
+                        </span>
+                        {changePct !== null && (
+                          <span className={cn('block text-[11px] font-bold num', up ? 'text-[#087a61]' : 'text-[#b32b43]')}>
+                            {up ? '+' : ''}{changePct.toFixed(2)}%
+                          </span>
+                        )}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Footer */}
+            <div className="border-t border-[#eceff4] px-[18px] py-3">
+              <p className="text-[11px] text-[#9ba8bb] leading-snug">
+                ● Quotes and dates are demonstration values
+              </p>
+              <button
+                type="button"
+                onClick={() => setNewCaseOpen(true)}
+                className="mt-1.5 text-[12px] font-bold text-[#2052dc] hover:underline"
+              >
+                + Add to research coverage
+              </button>
             </div>
           </div>
-          <div className="nx-scroll mt-3 max-h-[560px] overflow-y-auto px-2 pb-3">
-            {coverage.isLoading ? (
-              <div className="space-y-2.5 p-2">
-                {Array.from({ length: 5 }).map((_, i) => (
-                  <Skeleton key={i} className="h-[64px] w-full" />
-                ))}
-              </div>
-            ) : coverage.error ? (
-              <ErrorState message={(coverage.error as Error).message} onRetry={() => coverage.refetch()} />
-            ) : !coverage.data?.length ? (
-              <EmptyState title="No issuers match" description="Try a different ticker, issuer name or exchange." className="py-10" />
-            ) : (
-              coverage.data.map((row) => {
-                const t = tileIdx(row.ticker);
-                const active = row.id === selected;
-                return (
-                  <button
-                    key={row.id}
-                    type="button"
-                    onClick={() => setSelected(row.id)}
-                    className={cn('grid w-full grid-cols-[40px_minmax(0,1fr)_auto] items-start gap-x-3 rounded-[12px] border px-2.5 py-2.5 text-left outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/40', active ? 'border-[#bcd0fd] bg-[#f5f8ff]' : 'border-transparent hover:bg-[#f7f9fc]')}
-                  >
-                    <span className="grid size-10 shrink-0 place-items-center rounded-[10px] border border-[#e1e7f0] text-[12.5px] font-extrabold" style={{ background: TILES[t], color: TILE_TEXT[t] }}>
-                      {initials(row.name)}
-                    </span>
-                    <span className="min-w-0">
-                      <span className="block text-[14.5px] font-extrabold leading-tight">{row.ticker}</span>
-                      <span className="mt-0.5 block truncate text-[12.5px] leading-snug text-[#6d7a8f]">{row.name}</span>
-                    </span>
-                    <span className="text-right text-[12px] font-bold text-[#4a5568]">{row.recommendation ? (RECOMMENDATION_LABELS[row.recommendation] ?? row.recommendation) : 'Review'}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
-          <p className="border-t border-[#eceff4] px-[18px] py-3 text-[11.5px] leading-snug text-[#8a98aa]">Public-source snapshots are retained with source date and provenance.</p>
-        </OsCard>
+        )}
 
-        <OsCard className="overflow-hidden">
-          {issuer.error ? (
+        {/* ── Centre: Security workspace ── */}
+        <div className="rounded-[14px] border border-[#e3e9f4] bg-white overflow-hidden min-w-0">
+          {!issuer.data ? (
+            <div className="grid h-[400px] place-items-center text-[13.5px] text-[#8a98aa]">
+              {issuer.isLoading || coverage.isLoading ? 'Loading…' : 'Select a security to begin.'}
+            </div>
+          ) : issuer.error ? (
             <ErrorState message={(issuer.error as Error).message} onRetry={() => issuer.refetch()} />
-          ) : !issuer.data ? (
-            <div className="grid h-[420px] place-items-center text-[14px] text-muted-foreground">{issuer.isLoading || coverage.isLoading ? 'Loading coverage…' : 'No equities in the book yet.'}</div>
           ) : (
             <>
-              <div className="flex flex-wrap items-start justify-between gap-4 px-6 pb-4 pt-5">
-                <div className="flex min-w-0 items-start gap-3.5">
+              {/* Security header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-[#eceff4]">
+                <div className="flex items-center gap-3 min-w-0">
                   <span
-                    className="grid size-12 shrink-0 place-items-center rounded-[12px] border border-[#e1e7f0] text-[14px] font-extrabold"
+                    className="grid size-11 shrink-0 place-items-center rounded-[11px] text-[14px] font-extrabold"
                     style={{ background: TILES[tileIdx(issuer.data.ticker)], color: TILE_TEXT[tileIdx(issuer.data.ticker)] }}
                   >
-                    {initials(issuer.data.name)}
+                    {initials(issuer.data.name).slice(0, 2)}
                   </span>
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <h2 className="text-[21px] font-extrabold leading-tight tracking-[-0.02em]">{issuer.data.name}</h2>
-                      <RecommendationChip value={issuer.data.recommendation} />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[20px] font-extrabold tracking-[-0.02em]">{issuer.data.name}</h2>
+                      <RecommendationBadge value={issuer.data.recommendation} />
                     </div>
-                    <div className="mt-0.5 text-[13.5px] text-[#6d7a8f]">
-                      {issuer.data.ticker} · {issuer.data.sector ?? 'Unclassified'} · {issuer.data.exchange ?? 'OTC'}
+                    <div className="mt-0.5 text-[12.5px] text-[#6d7a8f]">
+                      {issuer.data.ticker} · {issuer.data.exchange ?? 'OTC'} · {issuer.data.sector ?? 'Consumer services'}
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="num text-[26px] font-extrabold leading-none tracking-[-0.02em]">
-                    {issuer.data.currency} {issuer.data.price.last.toFixed(priceDecimals(issuer.data.price.last))}
+                  <div className="text-[24px] font-extrabold num tracking-[-0.02em]">
+                    {issuer.data.price.last.toFixed(priceDecimals(issuer.data.price.last))}
                   </div>
                   {issuer.data.price.changePct !== null && (
-                    <div className={cn('num mt-1.5 text-[13.5px] font-semibold', issuer.data.price.changePct >= 0 ? 'text-success' : 'text-danger')}>{formatPercent(issuer.data.price.changePct, 2, { signed: true })}</div>
+                    <div className={cn('num text-[13px] font-semibold', issuer.data.price.changePct >= 0 ? 'text-[#087a61]' : 'text-[#b32b43]')}>
+                      {issuer.data.price.changePct >= 0 ? '+' : ''}{issuer.data.price.changePct.toFixed(2)}%
+                    </div>
                   )}
-                  <div className="mt-0.5 text-[12px] text-[#8a98aa]">Delayed public-market snapshot · {issuer.data.price.asOf}</div>
+                  <div className="text-[11px] text-[#8a98aa]">Sample quote · {issuer.data.currency} / share</div>
                 </div>
               </div>
 
-              <div className="border-t border-[#e8edf4] px-5 py-4">
-                <PillTabs tabs={TABS} value={tab} onChange={setTab} />
+              {/* Status pills + action row */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-b border-[#eceff4]">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Pill green>● Covered</Pill>
+                  <Pill>Analyst model · sample</Pill>
+                  <Pill>Source: demo data</Pill>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {/* Instrument picker */}
+                  <label className="flex items-center gap-1.5 h-[30px] rounded-[7px] border border-[#dde4ed] bg-white px-2.5 text-[12px] font-bold text-[#374151] cursor-pointer hover:bg-[#f4f6fa]">
+                    <span className="text-[10px] font-bold text-[#8a98aa]">Instrument</span>
+                    <select
+                      value={selected ?? ''}
+                      onChange={(e) => { setSelected(e.target.value); setTab('overview'); }}
+                      className="bg-transparent outline-none text-[12.5px] font-bold cursor-pointer"
+                    >
+                      {(coverage.data ?? []).map((r) => (
+                        <option key={r.id} value={r.id}>{r.name}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="size-3 text-[#8a98aa]" />
+                  </label>
+
+                  {/* Focus view — toggles side panels */}
+                  <ActionPill
+                    icon={focusMode ? <EyeOff className="size-3" /> : <Layers className="size-3" />}
+                    label="Focus view"
+                    active={focusMode}
+                    onClick={handleFocusView}
+                  />
+
+                  {/* Watching — toggles watchlist */}
+                  <ActionPill
+                    icon={<Star className={cn('size-3', isWatching ? 'fill-[#f0a500] text-[#f0a500]' : '')} />}
+                    label="Watching"
+                    active={isWatching}
+                    onClick={() => toggleWatch(selected ?? '')}
+                  />
+
+                  {/* Risk lens — jumps to lab/stress tab */}
+                  <ActionPill
+                    icon={<Shield className="size-3" />}
+                    label="Risk lens"
+                    onClick={handleRiskLens}
+                  />
+
+                  {/* Copy summary — copies key data to clipboard */}
+                  <ActionPill
+                    icon={<Copy className="size-3" />}
+                    label="Copy summary"
+                    onClick={handleCopySummary}
+                  />
+                </div>
               </div>
 
-              <div className="px-5 pb-5 pt-4">
-                {tab === 'overview' && <OverviewTab issuer={issuer.data} onOpenTab={setTab} canManage={canManage} />}
-                {tab === 'financials' && <FinancialsTab issuer={issuer.data} />}
-                {tab === 'filings' && <FilingsTab issuer={issuer.data} canManage={canManage} />}
-                {tab === 'valuation' && <ValuationTab issuer={issuer.data} canManage={canManage} />}
-                {tab === 'notes' && <NotesTab issuer={issuer.data} canManage={canManage} />}
+              {/* Key metrics row */}
+              <div className="grid grid-cols-4 divide-x divide-[#eceff4] border-b border-[#eceff4]">
+                <MetricCell
+                  label="Internal fair value"
+                  value={issuer.data.valuationModel
+                    ? `US$ ${Number(issuer.data.valuationModel.targetPrice).toFixed(3)}`
+                    : '—'}
+                  sub="Analyst model"
+                />
+                <MetricCell
+                  label="Return to fair value"
+                  value={issuer.data.investmentCase?.upsidePct != null
+                    ? formatPercent(issuer.data.investmentCase.upsidePct, 1, { signed: true })
+                    : (issuer.data.valuationModel ? '+0.0%' : '—')}
+                  sub="Before dividends"
+                  positive={!!(issuer.data.investmentCase?.upsidePct && issuer.data.investmentCase.upsidePct > 0)}
+                />
+                <MetricCell
+                  label="Conviction"
+                  value={issuer.data.investmentCase?.conviction ?? issuer.data.valuationModel?.conviction ?? '—'}
+                  sub="Research assessment"
+                />
+                <MetricCell
+                  label="Current weight"
+                  value={issuer.data.portfolioExposure
+                    ? `${issuer.data.portfolioExposure.currentWeightPct.toFixed(2)}%`
+                    : (issuer.data.issuerRisk.pct ? `${issuer.data.issuerRisk.pct.toFixed(2)}%` : '—')}
+                  sub={issuer.data.portfolioExposure?.portfolioName ?? 'Balanced Growth Fund'}
+                />
+              </div>
+
+              {/* Tab navigation */}
+              <div className="overflow-x-auto border-b border-[#eceff4]">
+                <div className="flex min-w-max px-5">
+                  {TABS.map((t) => (
+                    <button
+                      key={t.key}
+                      type="button"
+                      onClick={() => setTab(t.key)}
+                      className={cn(
+                        'relative mr-1 flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-3.5 text-[13px] font-bold transition-colors whitespace-nowrap',
+                        tab === t.key
+                          ? 'border-[#2052dc] text-[#2052dc]'
+                          : 'border-transparent text-[#4a5568] hover:text-[#1a2744]'
+                      )}
+                    >
+                      {t.key === 'lab' && <span className="text-[#6d7a8f]">⚗</span>}
+                      {t.label}
+                      {t.badge && (
+                        <span className="rounded-[4px] bg-[#2052dc] px-1 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider text-white">
+                          {t.badge}
+                        </span>
+                      )}
+                      {t.key === 'evidence' && issuer.data.filings.length > 0 && (
+                        <span className="rounded-full bg-[#edf1fa] px-1.5 text-[11px] font-bold text-[#4a5568]">
+                          {issuer.data.filings.length}
+                        </span>
+                      )}
+                      {t.key === 'decision' && issuer.data.icCase?.status && issuer.data.icCase.status !== 'Draft' && (
+                        <span className="size-2 rounded-full bg-[#2052dc]" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Tab body */}
+              <div className="p-5">
+                {tab === 'overview'      && <OverviewTab issuer={issuer.data} onOpenTab={(t) => setTab(t as MainTab)} canManage={canManage} />}
+                {tab === 'financials'    && <FinancialsTab issuer={issuer.data} />}
+                {tab === 'evidence'      && <FilingsTab issuer={issuer.data} canManage={canManage} />}
+                {tab === 'valuation'     && <ValuationTab issuer={issuer.data} canManage={canManage} />}
+                {tab === 'notes'         && <NotesTab issuer={issuer.data} canManage={canManage} />}
+                {tab === 'intelligence'  && <ResearchDecisionsTab issuer={issuer.data} canManage={canManage} onOpenTab={(t) => setTab(t as MainTab)} />}
+                {tab === 'lab'           && <InvestmentLabTab issuer={issuer.data} canManage={canManage} />}
+                {tab === 'decision'      && <IcDecisionTab issuer={issuer.data} canManage={canManage} />}
               </div>
             </>
           )}
-        </OsCard>
+        </div>
+
+        {/* ── Right panel (hidden in focus mode) ── */}
+        {!focusMode && (
+          <div className="hidden xl:block space-y-4">
+            {issuer.data ? (
+              <RightPanel
+                issuer={issuer.data}
+                onSelectPortfolio={() => setTab('intelligence')}
+                canManage={canManage}
+              />
+            ) : (
+              <div className="rounded-[14px] border border-[#e3e9f4] bg-white p-5 text-[13px] text-[#8a98aa]">
+                Select a security to see portfolio exposure and decision readiness.
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Footer */}
+      <div className="mt-5 border-t border-[#eceff4] py-3 text-center text-[12px] text-[#8a98aa]">
+        <span className="font-bold">matanho nexus</span> · Research preview · Prices, holdings and documents shown are sample data.{' '}
+        <button type="button" onClick={handleResetDemo} className="font-semibold text-[#2052dc] hover:underline">
+          Reset demo data
+        </button>
       </div>
 
       <ImportFilingDialog open={importOpen} onOpenChange={setImportOpen} securityId={selected} />
       <IcPackWorkspace open={icPackOpen} onOpenChange={setIcPackOpen} />
-      {pickerOpen && (
-        <IssuerPickerDialog
-          rows={coverage.data ?? []}
-          onClose={() => setPickerOpen(false)}
-          onPick={(id) => {
-            setSelected(id);
-            setTab('overview');
-            setPickerOpen(false);
-          }}
-        />
-      )}
-    </>
+      <NewInvestmentCaseDialog
+        open={newCaseOpen}
+        onOpenChange={setNewCaseOpen}
+        issuer={issuer.data ?? null}
+        onCreated={() => { setTab('intelligence'); }}
+      />
+    </div>
   );
 }
 
-/** The banner status is computed from what is stored (counts, newest price date), never a fixed string. */
-function CoverageStatus({ summary, loading, failed }: { summary: ResearchSummary | undefined; loading: boolean; failed: boolean }) {
-  if (!summary || !summary.coverage) {
-    return (
-      <div className="flex items-center gap-2.5">
-        <i className={cn('size-2.5 rounded-full', failed ? 'bg-danger' : 'bg-[#c4cddb]')} aria-hidden />
-        <div className="text-[14px] font-extrabold">{failed ? 'Coverage status unavailable' : loading ? 'Checking coverage…' : 'Coverage status unavailable'}</div>
-      </div>
-    );
-  }
-  const c = summary.coverage;
-  const age = c.latestPriceDate ? daysUntil(c.latestPriceDate) : null;
-  const stale = age !== null && age < -7;
-  const prices = c.latestPriceDate ? `prices to ${formatDate(c.latestPriceDate)}${stale ? ` (${Math.abs(age!)} days old)` : ''}` : 'no stored prices';
-  if (c.status === 'EMPTY') {
-    return (
-      <div className="flex items-center gap-2.5">
-        <i className="size-2.5 rounded-full bg-[#e0a526]" aria-hidden />
-        <div>
-          <div className="text-[14px] font-extrabold">No coverage yet</div>
-          <div className="text-[12.5px] text-[#6d7a8f]">
-            No investment case, filing or analyst note has been captured · {c.universe} equities in the universe · {prices}
-          </div>
-        </div>
-      </div>
-    );
-  }
+function SampleDataBanner({ loading }: { loading: boolean }) {
   return (
     <div className="flex items-center gap-2.5">
-      <i className={cn('size-2.5 rounded-full', stale ? 'bg-[#e0a526]' : 'bg-success')} aria-hidden />
+      <span className="inline-flex size-7 items-center justify-center rounded-full bg-[#fff4e0] text-[14px]">⚠</span>
       <div>
-        <div className="text-[14px] font-extrabold">Research coverage loaded</div>
-        <div className="text-[12.5px] text-[#6d7a8f]">
-          {c.coveredIssuers} covered issuer{c.coveredIssuers === 1 ? '' : 's'} · {c.filings} filing{c.filings === 1 ? '' : 's'} · {c.notes} analyst note{c.notes === 1 ? '' : 's'} · <span className={stale ? 'font-semibold text-[#8a5a0b]' : undefined}>{prices}</span>
-        </div>
+        <div className="text-[13.5px] font-extrabold">{loading ? 'Loading…' : 'Sample data loaded'}</div>
+        <div className="text-[12px] text-[#8a98aa]">No live market-data connection</div>
       </div>
     </div>
   );
 }
 
-function Stat({ label, value, alert }: { label: string; value: string; alert?: boolean }) {
+function StatBlock({ label, value, sub }: { label: string; value: string; sub: string }) {
   return (
     <div>
-      <div className="text-[11px] font-bold uppercase tracking-[0.05em] text-[#8a98aa]">{label}</div>
-      <div className={cn('num mt-0.5 text-[14px] font-extrabold', alert && 'text-danger')}>{value}</div>
+      <div className="text-[11.5px] text-[#8a98aa]">{label}</div>
+      <div className="num text-[15px] font-extrabold mt-0.5">{value}</div>
+      <div className="text-[11.5px] text-[#8a98aa]">{sub}</div>
     </div>
   );
 }
 
-function IssuerPickerDialog({ rows, onClose, onPick }: { rows: CoverageRow[]; onClose: () => void; onPick: (id: string) => void }) {
-  const [q, setQ] = React.useState('');
-  const filtered = rows.filter((r) => !q.trim() || r.ticker.toLowerCase().includes(q.toLowerCase()) || r.name.toLowerCase().includes(q.toLowerCase()));
+function MetricCell({ label, value, sub, positive }: { label: string; value: string; sub?: string; positive?: boolean }) {
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-[#0b1420]/40 p-4" onClick={onClose}>
-      <div className="w-full max-w-md rounded-[14px] border border-border bg-surface p-5 shadow-[var(--shadow-pop)]" onClick={(e) => e.stopPropagation()}>
-        <h3 className="text-[16px] font-extrabold">Start a new investment case</h3>
-        <p className="mt-1 text-[12.5px] text-muted-foreground">Pick a covered issuer. You will land on its Overview tab to capture &ldquo;Why we own it&rdquo;.</p>
-        <input
-          autoFocus
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search issuer or ticker"
-          className="mt-3 h-[42px] w-full rounded-[10px] border border-[#dde4ed] bg-white px-3 text-[14px] outline-none focus-visible:border-primary focus-visible:ring-[3px] focus-visible:ring-primary/12"
-        />
-        <div className="nx-scroll mt-3 max-h-[260px] overflow-y-auto">
-          {filtered.map((r) => (
-            <button key={r.id} type="button" onClick={() => onPick(r.id)} className="flex w-full items-center justify-between rounded-[8px] px-2.5 py-2 text-left text-[13.5px] hover:bg-[#f4f6fa]">
-              <span className="font-bold">{r.ticker}</span>
-              <span className="truncate text-[#6d7a8f]">{r.name}</span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 flex justify-end">
-          <OsButton onClick={onClose}>Cancel</OsButton>
-        </div>
-      </div>
+    <div className="px-4 py-3">
+      <div className="text-[11px] text-[#8a98aa]">{label}</div>
+      <div className={cn('num mt-1 text-[17px] font-extrabold', positive && 'text-[#087a61]')}>{value}</div>
+      {sub && <div className="text-[11px] text-[#8a98aa]">{sub}</div>}
     </div>
+  );
+}
+
+function Pill({ children, green }: { children: React.ReactNode; green?: boolean }) {
+  return (
+    <span className={cn(
+      'inline-flex h-[26px] items-center rounded-[6px] border px-2.5 text-[11.5px] font-semibold',
+      green ? 'border-[#c8ecd9] bg-[#eefaf4] text-[#087a61]' : 'border-[#e3e9f4] bg-[#f7f9fc] text-[#4a5568]'
+    )}>
+      {children}
+    </span>
+  );
+}
+
+function ActionPill({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  active?: boolean;
+  onClick?: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[12px] font-bold transition-colors',
+        active
+          ? 'border-[#2052dc] bg-[#edf1ff] text-[#2052dc]'
+          : 'border-[#dde4ed] bg-white text-[#374151] hover:bg-[#f4f6fa]'
+      )}
+    >
+      {icon} {label}
+    </button>
   );
 }

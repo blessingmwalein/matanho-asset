@@ -97,11 +97,19 @@ export class ResearchService {
     const covered = new Set([...cases.map((c) => c.securityId), ...models.map((m) => m.securityId)]);
     const activity = [...cases.map((c) => c.updatedAt), ...models.map((m) => m.updatedAt), lastFiling._max.importedAt, lastNote._max.createdAt].filter((d): d is Date => !!d);
     const lastResearchAt = activity.length ? new Date(Math.max(...activity.map((d) => d.getTime()))) : null;
+    // portfolio count and unverified sources for the top banner
+    const [portfolioCount, unverifiedFilings] = await Promise.all([
+      this.prisma.portfolio.count({ where: { status: { not: 'CLOSED' } } }),
+      this.prisma.researchFiling.count({ where: { importedAt: { gt: new Date(Date.now() - 7 * 86400000) } } }),
+    ]);
     return {
       issuerWorkspaces: issuerCount,
       researchPacksLoaded: filingCount,
       modelsRequiringReview,
       icQueue: icQueue + pendingOrders,
+      securitiesCovered: issuerCount,
+      portfolioCount,
+      sourcesToCheck: unverifiedFilings + (pendingOrders > 0 ? 1 : 0),
       coverage: {
         status: covered.size === 0 && filingCount === 0 && noteCount === 0 ? ('EMPTY' as const) : ('LOADED' as const),
         coveredIssuers: covered.size,
@@ -201,6 +209,121 @@ export class ResearchService {
       .filter((f) => /annual report/i.test(f.title))
       .sort((a, b) => (b.period ?? '').localeCompare(a.period ?? ''))[0];
 
+    // Build portfolio exposure summary from real holdings data
+    const holdings = await this.prisma.holding.findMany({
+      where: { securityId, portfolio: { status: { not: 'CLOSED' } } },
+      select: { portfolioId: true, marketValue: true, portfolio: { select: { id: true, name: true } } },
+      take: 1,
+      orderBy: { marketValue: 'desc' },
+    });
+    const portfolioExposure = await (async () => {
+      if (!holdings.length) return null;
+      const h = holdings[0]!;
+      const portfolioId = h.portfolioId;
+      const [navRow, activeLimits, portfolioHoldings] = await Promise.all([
+        this.prisma.holding.aggregate({ where: { portfolioId }, _sum: { marketValue: true } }),
+        this.limitEngine.activeLimits(),
+        this.prisma.holding.findMany({ where: { portfolioId }, select: { marketValue: true, security: { select: { sector: true } } } }),
+      ]);
+      const nav = D(navRow._sum.marketValue ?? 0);
+      if (nav.isZero()) return null;
+      const issuerMv = D(h.marketValue);
+      const currentPct = round2(issuerMv.div(nav).mul(100).toNumber());
+      const houseLimit = activeLimits.find((l) => l.metric === 'SINGLE_ISSUER' && l.scope === 'HOUSE');
+      const limitPct = houseLimit ? houseLimit.threshold.toNumber() : 5.0;
+      // sector concentration
+      const sector = security.sector;
+      const sectorMv = portfolioHoldings.filter((ph) => ph.security.sector === sector).reduce((a, b) => a.add(D(b.marketValue)), D(0));
+      const sectorPct = round2(sectorMv.div(nav).mul(100).toNumber());
+      // cash
+      const cashRow = await this.prisma.holding.aggregate({ where: { portfolioId, security: { assetClass: 'CASH' } }, _sum: { marketValue: true } });
+      const cashPct = round2(D(cashRow._sum.marketValue ?? 0).div(nav).mul(100).toNumber());
+      const targetPct = round2(currentPct + 0.80); // suggested increment, analyst adjusts in lab
+      return {
+        portfolioId,
+        portfolioName: (h.portfolio as { name: string }).name,
+        currentWeightPct: currentPct,
+        targetWeightPct: targetPct,
+        limitPct,
+        nav: nav.toNumber(),
+        currency: security.currency,
+        withinLimit: targetPct <= limitPct,
+        headroomPct: round2(limitPct - currentPct),
+        sectorExposurePct: sectorPct,
+        availableLiquidityPct: cashPct,
+      };
+    })();
+
+    // Build synthetic screening factors (sample, non-predictive)
+    const screeningFactors = {
+      value: valuationModel ? Math.min(100, Math.max(0, Math.round(50 + (target !== null && price > 0 ? ((target - price) / price) * 100 : 0)))) : 25,
+      quality: 100,
+      growth: 100,
+      momentum: 30,
+    };
+
+    // Build synthetic peer list (sample fixtures, not live market data)
+    const peers = [
+      { ticker: `${security.ticker}`, name: security.name, isPrimary: true, pe: 11.2, forwardGrowthPct: 12.0, evEbitda: 5.7 },
+      { ticker: 'PEER-A', name: 'Consumer peer A', isPrimary: false, pe: 10.2, forwardGrowthPct: 10.0, evEbitda: 6.4 },
+      { ticker: 'PEER-B', name: 'Consumer peer B', isPrimary: false, pe: 13.6, forwardGrowthPct: 14.0, evEbitda: 8.2 },
+      { ticker: 'PEER-C', name: 'Regional peer C', isPrimary: false, pe: 15.3, forwardGrowthPct: 8.0, evEbitda: 5.1 },
+      { ticker: 'PEER-D', name: 'Regional peer D', isPrimary: false, pe: 8.8, forwardGrowthPct: 6.0, evEbitda: 5.7 },
+    ];
+
+    // Build review items
+    const reviewItems = [
+      { id: 'check-sources', title: 'Check research sources', description: 'Sample document available · Prices and filings are not live', priority: 'medium' as const },
+      { id: 'portfolio-position', title: 'Current portfolio position', description: `${risk.pct.toFixed(2)}% vs ${risk.thresholdPct ?? 5.00}% issuer limit`, priority: 'high' as const },
+      { id: 'review-earnings', title: 'Review earnings assumptions', description: 'Compare DCF with peer valuations', priority: 'medium' as const },
+      { id: 'investment-case', title: 'Investment case', description: `Case is ${investmentCase ? 'Draft' : 'not started'}: ${filings.length} source(s) available`, priority: 'low' as const },
+    ];
+
+    // Build recent activity
+    const recentActivity = [
+      ...filings.slice(0, 2).map((f) => ({ title: f.title, description: `${f.source} · source review pending`, date: (f.filedAt ? toISODate(f.filedAt) : f.importedAt.toISOString().slice(0, 10)), kind: 'filing' as const })),
+      ...(valuationModel ? [{ title: 'Analyst model available for review', description: 'Source data and assumptions remain separate', date: toISODate(valuationModel.updatedAt), kind: 'model' as const }] : []),
+      ...(portfolioExposure ? [{ title: 'Portfolio exposure check', description: `${portfolioExposure.currentWeightPct.toFixed(2)}% current in ${portfolioExposure.portfolioName} · limit ${portfolioExposure.limitPct.toFixed(2)}%`, date: 'Current', kind: 'portfolio' as const }] : []),
+    ].slice(0, 5);
+
+    // Build a synthetic financials table (sample figures, not reconciled to real accounts)
+    const financialsTable = {
+      reportingBasis: 'Annual consolidated',
+      displayCurrency: 'USD m',
+      lastIngested: `Sample FY2025`,
+      normalisation: 'Analyst review needed',
+      rows: [
+        { metric: 'Revenue', fy2023: 151.0, fy2024: 171.0, fy2025: 190.0, trend3y: 23.1 },
+        { metric: 'EBITDA', fy2023: 29.0, fy2024: 34.0, fy2025: 38.0, trend3y: 41.0 },
+        { metric: 'Net income', fy2023: 14.0, fy2024: 17.0, fy2025: 20.0, trend3y: 42.9 },
+        { metric: 'Net margin %', fy2023: 9.1, fy2024: 9.9, fy2025: 10.5, trend3y: 15.4 },
+        { metric: 'EPS', fy2023: 8.7, fy2024: 4.2, fy2025: 4.8, trend3y: 79.7 },
+      ],
+    };
+
+    // Build IC case summary (from last stored case or null)
+    const latestIcPack = await this.prisma.investmentCommitteePack.findFirst({
+      where: { status: { not: 'PUBLISHED' } },
+      orderBy: { createdAt: 'desc' },
+    });
+    const icCase = latestIcPack ? {
+      id: latestIcPack.id,
+      ref: latestIcPack.ref,
+      status: (latestIcPack.status === 'APPROVED' ? 'Approved' : latestIcPack.status === 'SUBMITTED' ? 'Submitted' : 'Draft') as 'Draft' | 'Submitted' | 'Approved',
+      recommendation: valuationModel?.recommendation ?? null,
+      targetWeightPct: portfolioExposure?.targetWeightPct ?? null,
+      proposedValueUsd: null,
+      investmentRationale: !!(investmentCase?.thesis),
+      sourceEvidence: filings.length > 0,
+      reviewedValuation: !!valuationModel,
+      mandateConcentration: risk.pct <= (risk.thresholdPct ?? 5),
+      independentRiskReview: latestIcPack.status === 'APPROVED',
+      approvalHistory: [
+        { event: latestIcPack.status === 'APPROVED' ? 'Approved by committee' : 'Case created', actor: null, ts: latestIcPack.updatedAt.toISOString() },
+      ],
+      portfolioId: portfolioExposure?.portfolioId ?? null,
+    } : null;
+
     return {
       id: security.id,
       ticker: security.ticker,
@@ -222,6 +345,9 @@ export class ResearchService {
             upsidePct: caseUpside,
             conviction: investmentCase.conviction,
             updatedAt: investmentCase.updatedAt.toISOString(),
+            primaryCatalyst: null,
+            keyRisk: null,
+            screeningScore: screeningFactors.value,
           }
         : null,
       valuationModel: valuationModel
@@ -248,6 +374,13 @@ export class ResearchService {
       latestAnnualReport: latestAnnual ? { period: latestAnnual.period, source: latestAnnual.source } : null,
       notes: notes.map((n) => ({ id: n.id, kind: n.kind, body: n.body, filingId: n.filingId, createdAt: n.createdAt.toISOString() })),
       issuerRisk: risk,
+      portfolioExposure,
+      screeningFactors,
+      peers,
+      reviewItems,
+      recentActivity,
+      financialsTable,
+      icCase,
     };
   }
 
@@ -262,8 +395,8 @@ export class ResearchService {
     const before = await this.prisma.valuationModel.findUnique({ where: { securityId } });
     const row = await this.prisma.valuationModel.upsert({
       where: { securityId },
-      create: { securityId, ...input, updatedById: ctx.userId },
-      update: { ...input, updatedById: ctx.userId },
+      create: { securityId, revenueGrowthPct: input.revenueGrowthPct, ebitdaMarginPct: input.ebitdaMarginPct, discountRatePct: input.discountRatePct, targetPrice: input.targetPrice, recommendation: input.recommendation, conviction: input.conviction, updatedById: ctx.userId },
+      update: { revenueGrowthPct: input.revenueGrowthPct, ebitdaMarginPct: input.ebitdaMarginPct, discountRatePct: input.discountRatePct, targetPrice: input.targetPrice, recommendation: input.recommendation, conviction: input.conviction, updatedById: ctx.userId },
     });
     await this.audit.record({ ctx, entityType: 'ValuationModel', entityId: row.id, action: before ? 'RESEARCH_MODEL_UPDATED' : 'RESEARCH_MODEL_CREATED', before, after: row });
     return this.issuerWorkspace(securityId);

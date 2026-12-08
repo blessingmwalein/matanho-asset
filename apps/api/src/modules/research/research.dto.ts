@@ -24,6 +24,12 @@ export const saveValuationModelSchema = z.object({
   targetPrice: z.coerce.number().positive(),
   recommendation: z.enum(RESEARCH_RECOMMENDATIONS),
   conviction: z.enum(CONVICTIONS),
+  /** Investment Lab: EPS-based model inputs (optional) */
+  baseEps: z.coerce.number().optional(),
+  epsGrowthPct: z.coerce.number().min(-80).max(200).optional(),
+  exitMultiple: z.coerce.number().min(1).max(100).optional(),
+  projectionHorizonYears: z.coerce.number().int().min(1).max(20).optional(),
+  investmentRating: z.string().trim().max(60).optional(),
 });
 export type SaveValuationModelInput = z.infer<typeof saveValuationModelSchema>;
 
@@ -31,6 +37,8 @@ export const saveInvestmentCaseSchema = z.object({
   thesis: z.string().trim().max(4000).optional(),
   internalTarget: z.coerce.number().positive().optional(),
   conviction: z.enum(CONVICTIONS).optional(),
+  primaryCatalyst: z.string().trim().max(500).optional(),
+  keyRisk: z.string().trim().max(500).optional(),
 });
 export type SaveInvestmentCaseInput = z.infer<typeof saveInvestmentCaseSchema>;
 
