@@ -32,14 +32,14 @@ const EXCHANGES = ['ALL', 'ZSE', 'VFEX', 'Credit'] as const;
 export type MainTab = 'overview' | 'financials' | 'valuation' | 'intelligence' | 'lab' | 'evidence' | 'notes' | 'decision';
 
 const TABS: ReadonlyArray<{ key: MainTab; label: string; badge?: string }> = [
-  { key: 'overview', label: 'Overview' },
-  { key: 'financials', label: 'Financials' },
-  { key: 'valuation', label: 'Valuation' },
+  { key: 'overview',     label: 'Overview' },
+  { key: 'financials',   label: 'Financials' },
+  { key: 'valuation',    label: 'Valuation' },
   { key: 'intelligence', label: 'Research & decisions' },
-  { key: 'lab', label: 'Investment lab', badge: 'NEW' },
-  { key: 'evidence', label: 'Evidence' },
-  { key: 'notes', label: 'Analyst notes' },
-  { key: 'decision', label: 'IC decision' },
+  { key: 'lab',          label: 'Investment lab', badge: 'NEW' },
+  { key: 'evidence',     label: 'Evidence' },
+  { key: 'notes',        label: 'Analyst notes' },
+  { key: 'decision',     label: 'IC decision' },
 ];
 
 function RecommendationBadge({ value }: { value: string | null }) {
@@ -48,9 +48,9 @@ function RecommendationBadge({ value }: { value: string | null }) {
   const isPositive = value === 'BUY' || value === 'ACCUMULATE';
   return (
     <span className={cn(
-      'inline-flex items-center rounded-[6px] px-2 py-0.5 text-[11px] font-extrabold uppercase tracking-wide',
+      'inline-flex items-center rounded-[6px] px-2.5 py-1 text-[13px] font-extrabold uppercase tracking-wide',
       isPositive ? 'bg-[#e4f8ed] text-[#087a61]'
-        : value === 'HOLD' ? 'bg-[#edf3ff] text-[#2052dc]'
+        : value === 'HOLD'   ? 'bg-[#edf3ff] text-[#2052dc]'
         : value === 'REVIEW' ? 'bg-[#fff4e0] text-[#8c5a0b]'
         : 'bg-[#fde9ed] text-[#b32b43]'
     )}>
@@ -60,23 +60,22 @@ function RecommendationBadge({ value }: { value: string | null }) {
 }
 
 export function ResearchWorkspace() {
-  const can = useCan();
+  const can      = useCan();
   const canManage = can(P.RESEARCH_MANAGE);
-  const qc = useQueryClient();
-  const [exchange, setExchange] = React.useState<(typeof EXCHANGES)[number]>('ALL');
-  const [q, setQ] = React.useState('');
-  const [selected, setSelected] = React.useState<string | null>(null);
-  const [tab, setTab] = React.useState<MainTab>('overview');
-  const [importOpen, setImportOpen] = React.useState(false);
-  const [icPackOpen, setIcPackOpen] = React.useState(false);
+  const qc       = useQueryClient();
+
+  const [exchange,    setExchange]    = React.useState<(typeof EXCHANGES)[number]>('ALL');
+  const [q,           setQ]           = React.useState('');
+  const [selected,    setSelected]    = React.useState<string | null>(null);
+  const [tab,         setTab]         = React.useState<MainTab>('overview');
+  const [importOpen,  setImportOpen]  = React.useState(false);
+  const [icPackOpen,  setIcPackOpen]  = React.useState(false);
   const [newCaseOpen, setNewCaseOpen] = React.useState(false);
-  const [watchlist, setWatchlist] = React.useState<Set<string>>(new Set());
-  // Focus view: hides the left and right panels
-  const [focusMode, setFocusMode] = React.useState(false);
-  // Risk lens: jumps to the stress/risk tab in the lab
-  const [riskLensOpen, setRiskLensOpen] = React.useState(false);
+  const [watchlist,   setWatchlist]   = React.useState<Set<string>>(new Set());
+  const [focusMode,   setFocusMode]   = React.useState(false);
 
   const apiExchange = exchange === 'Credit' ? 'ALL' : exchange;
+
   const summary = useQuery({
     queryKey: ['research', 'summary'],
     queryFn: () => api<ResearchSummary>('/research/summary'),
@@ -94,18 +93,17 @@ export function ResearchWorkspace() {
 
   const issuer = useQuery({
     queryKey: ['research', 'issuer', selected],
-    queryFn: () => api<IssuerWorkspace>(`/research/issuers/${selected}`),
-    enabled: !!selected,
+    queryFn:  () => api<IssuerWorkspace>(`/research/issuers/${selected}`),
+    enabled:  !!selected,
   });
 
-  const toggleWatch = (id: string) => {
+  const toggleWatch = (id: string) =>
     setWatchlist((w) => {
       const n = new Set(w);
       if (n.has(id)) { n.delete(id); toast.message('Removed from watchlist'); }
       else { n.add(id); toast.success('Added to watchlist'); }
       return n;
     });
-  };
 
   const handleFocusView = () => setFocusMode((v) => !v);
 
@@ -117,8 +115,9 @@ export function ResearchWorkspace() {
   const handleCopySummary = () => {
     if (!issuer.data) return;
     const d = issuer.data;
-    const target = d.valuationModel ? Number(d.valuationModel.targetPrice).toFixed(3) : '—';
-    const upside = d.investmentCase?.upsidePct != null ? `${d.investmentCase.upsidePct >= 0 ? '+' : ''}${d.investmentCase.upsidePct.toFixed(1)}%` : '—';
+    const target    = d.valuationModel ? Number(d.valuationModel.targetPrice).toFixed(3) : '—';
+    const upside    = d.investmentCase?.upsidePct != null
+      ? `${d.investmentCase.upsidePct >= 0 ? '+' : ''}${d.investmentCase.upsidePct.toFixed(1)}%` : '—';
     const conviction = d.investmentCase?.conviction ?? d.valuationModel?.conviction ?? '—';
     const text = [
       `${d.name} (${d.ticker}) · ${d.recommendation ?? 'No rating'}`,
@@ -135,7 +134,6 @@ export function ResearchWorkspace() {
 
   const handleExportBrief = () => {
     if (!issuer.data) { toast.error('Select a security first'); return; }
-    // Build a simple CSV-style export
     const d = issuer.data;
     const rows = [
       ['Field', 'Value'],
@@ -150,10 +148,10 @@ export function ResearchWorkspace() {
       ['Portfolio weight', `${d.portfolioExposure?.currentWeightPct.toFixed(2) ?? d.issuerRisk.pct.toFixed(2)}%`],
       ['Thesis', d.investmentCase?.thesis ?? ''],
     ];
-    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const csv  = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement('a');
     a.href = url;
     a.download = `nexus-ic-brief-${d.ticker}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
@@ -176,45 +174,47 @@ export function ResearchWorkspace() {
 
   return (
     <div className="flex min-h-0 flex-col">
-      {/* Page header */}
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
+
+      {/* ── Page header ──────────────────────────────────────────────────────── */}
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
         <div>
-          <div className="text-[11.5px] font-bold uppercase tracking-[0.08em] text-[#3d63e6]">
+          {/* eyebrow — same os-eyebrow style used on dashboard */}
+          <div className="os-eyebrow mb-1.5">
             COMPANY RESEARCH · VALUATION · PORTFOLIO IMPACT
           </div>
-          <h1 className="mt-0.5 text-[26px] font-extrabold leading-tight tracking-[-0.025em]">
-            Research &amp; Investment Committee{' '}
-            <span className="ml-1 inline-flex items-center rounded-[6px] bg-[#1a2744] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-widest text-white">
+          <h1 className="text-[30px] font-extrabold leading-[1.1] tracking-[-0.03em] text-black">
+            Research &amp; Investment Committee
+            <span className="ml-2 inline-flex items-center rounded-[7px] bg-[#1a2744] px-2.5 py-1 text-[11px] font-extrabold uppercase tracking-widest text-white align-middle">
               PRO
             </span>
           </h1>
-          <p className="mt-1 text-[13.5px] text-[#6d7a8f]">
+          <p className="mt-2 text-[14.5px] leading-relaxed text-[#5a677c]">
             Find a company, review the numbers and build an investment recommendation.
           </p>
         </div>
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handleExportBrief}
-            className="inline-flex h-[38px] items-center gap-2 rounded-[10px] border border-[#dde4ed] bg-white px-4 text-[13.5px] font-bold text-[#374151] transition-colors hover:bg-[#f4f6fa]"
+            className="inline-flex h-[42px] items-center gap-2 rounded-[10px] border border-[#dde4ed] bg-white px-5 text-[14px] font-bold text-[#374151] transition-colors hover:bg-[#f4f6fa]"
           >
-            <Download className="size-4" /> Export IC brief
+            <Download className="size-[18px]" /> Export IC brief
           </button>
           <button
             type="button"
             onClick={() => setNewCaseOpen(true)}
-            className="inline-flex h-[38px] items-center gap-2 rounded-[10px] bg-[#1d3fce] px-4 text-[13.5px] font-bold text-white transition-colors hover:bg-[#1a38ba]"
+            className="inline-flex h-[42px] items-center gap-2 rounded-[10px] bg-[#1d3fce] px-5 text-[14px] font-bold text-white transition-colors hover:bg-[#1a38ba]"
           >
-            <Plus className="size-4" /> New investment case
+            <Plus className="size-[18px]" /> New investment case
           </button>
         </div>
       </div>
 
-      {/* Stats banner */}
-      <div className="mb-4 rounded-[14px] border border-[#e3e9f4] bg-white px-5 py-4">
-        <div className="flex flex-wrap items-center gap-x-8 gap-y-3">
+      {/* ── Stats banner ─────────────────────────────────────────────────────── */}
+      <div className="mb-5 os-card px-6 py-4">
+        <div className="flex flex-wrap items-center gap-x-10 gap-y-3">
           <SampleDataBanner loading={summary.isLoading} />
-          <div className="ml-auto flex flex-wrap items-center gap-x-8 gap-y-2">
+          <div className="ml-auto flex flex-wrap items-center gap-x-10 gap-y-3">
             <StatBlock
               label="Securities covered"
               value={summary.data ? `${summary.data.securitiesCovered ?? summary.data.coverage?.universe ?? 0} instruments` : '—'}
@@ -239,100 +239,103 @@ export function ResearchWorkspace() {
         </div>
       </div>
 
-      {/* Main 3-column grid — left rail widens to 280px, focus-mode collapses side panels */}
+      {/* ── 3-column grid ────────────────────────────────────────────────────── */}
       <div className={cn(
-        'grid gap-4 xl:items-start',
+        'grid gap-5 xl:items-start',
         focusMode
           ? 'xl:grid-cols-[minmax(0,1fr)]'
-          : 'xl:grid-cols-[280px_minmax(0,1fr)_288px]'
+          : 'xl:grid-cols-[300px_minmax(0,1fr)_300px]'
       )}>
 
-        {/* ── Left: Securities followed ── */}
+        {/* ════ Left rail: Securities followed ════ */}
         {!focusMode && (
-          <div className="rounded-[14px] border border-[#e3e9f4] bg-white overflow-hidden">
-            {/* Panel header */}
-            <div className="px-[18px] pt-[18px] pb-0">
-              <div className="text-[10.5px] font-extrabold uppercase tracking-[0.1em] text-[#8a98aa]">COVERAGE</div>
-              <div className="mt-0.5 flex items-center justify-between">
-                <h2 className="text-[15px] font-extrabold">Securities followed</h2>
-                {/* filter icon */}
-                <button type="button" className="size-7 flex items-center justify-center rounded-[7px] text-[#8a98aa] hover:bg-[#f4f6fa]" title="Filter universe">
-                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+          <div className="os-card overflow-hidden">
+
+            <div className="px-5 pt-5 pb-0">
+              <div className="os-eyebrow">COVERAGE</div>
+              <div className="mt-1 flex items-center justify-between">
+                <h2 className="text-[18px] font-extrabold">Securities followed</h2>
+                <button
+                  type="button"
+                  className="size-8 flex items-center justify-center rounded-[8px] text-[#8a98aa] hover:bg-[#f4f6fa]"
+                  title="Filter universe"
+                >
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 6h16M7 12h10M10 18h4"/>
+                  </svg>
                 </button>
               </div>
 
               {/* Search */}
               <div className="relative mt-3">
-                <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#8a98aa]" />
+                <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-[#8a98aa]" />
                 <input
                   value={q}
                   onChange={(e) => setQ(e.target.value)}
                   placeholder="Name or ticker"
                   aria-label="Search issuer or ticker"
-                  className="h-[36px] w-full rounded-[8px] border border-[#dde4ed] bg-white pl-8 pr-3 text-[13px] outline-none placeholder:text-[#9ba8bb] focus-visible:border-[#2052dc] focus-visible:ring-[2px] focus-visible:ring-[#2052dc]/15"
+                  className="h-[40px] w-full rounded-[8px] border border-[#dde4ed] bg-white pl-9 pr-3 text-[14px] outline-none placeholder:text-[#9ba8bb] focus-visible:border-[#2052dc] focus-visible:ring-[2px] focus-visible:ring-[#2052dc]/15"
                 />
               </div>
 
-              {/* Exchange tabs — All / ZSE / VFEX / Credit / ★ */}
-              <div className="mt-2.5 flex gap-1">
+              {/* Exchange filter chips */}
+              <div className="mt-3 flex gap-1.5 flex-wrap">
                 {EXCHANGES.map((e) => (
                   <button
                     key={e}
                     type="button"
                     onClick={() => setExchange(e)}
                     className={cn(
-                      'h-[27px] rounded-[6px] border px-2.5 text-[11.5px] font-bold transition-colors',
+                      'h-[30px] rounded-[7px] border px-3 text-[13px] font-bold transition-colors',
                       exchange === e
-                        ? 'border-[#1f2937] bg-[#1f2937] text-white'
+                        ? 'border-[#1a2744] bg-[#1a2744] text-white'
                         : 'border-[#dde4ed] bg-white text-[#4a5568] hover:bg-[#f4f6fa]'
                     )}
                   >
                     {e === 'Credit' ? 'FI' : e}
                   </button>
                 ))}
-                {/* Watchlist star tab */}
                 <button
                   type="button"
-                  onClick={() => {/* watchlist filter — future */}}
                   title="Watchlist"
-                  className="ml-auto h-[27px] w-[27px] flex items-center justify-center rounded-[6px] border border-[#dde4ed] bg-white text-[#8a98aa] hover:bg-[#f4f6fa]"
+                  className="ml-auto h-[30px] w-[30px] flex items-center justify-center rounded-[7px] border border-[#dde4ed] bg-white text-[#8a98aa] hover:bg-[#f4f6fa]"
                 >
-                  <Star className="size-3" />
+                  <Star className="size-3.5" />
                 </button>
               </div>
             </div>
 
             {/* Security rows */}
-            <div className="mt-2 max-h-[520px] overflow-y-auto pb-2 px-2" id="universeList">
+            <div className="mt-3 max-h-[560px] overflow-y-auto nx-scroll pb-2 px-2.5" id="universeList">
               {coverage.isLoading ? (
-                <div className="space-y-1.5 p-2">
+                <div className="space-y-2 p-2">
                   {Array.from({ length: 6 }).map((_, i) => (
-                    <Skeleton key={i} className="h-[62px] w-full" />
+                    <Skeleton key={i} className="h-[70px] w-full" />
                   ))}
                 </div>
               ) : coverage.error ? (
                 <ErrorState message={(coverage.error as Error).message} onRetry={() => coverage.refetch()} />
               ) : !displayedRows.length ? (
-                <EmptyState title="No issuers match" description="Try a different ticker, name or exchange." className="py-8" />
+                <EmptyState title="No issuers match" description="Try a different ticker, name or exchange." className="py-10" />
               ) : (
                 displayedRows.map((row) => {
-                  const t = tileIdx(row.ticker);
+                  const t      = tileIdx(row.ticker);
                   const active = row.id === selected;
-                  const changePct = row.dayChangePct;
-                  const up = changePct !== null && changePct >= 0;
+                  const pct    = row.dayChangePct;
+                  const up     = pct !== null && pct >= 0;
                   return (
                     <button
                       key={row.id}
                       type="button"
                       onClick={() => { setSelected(row.id); setTab('overview'); }}
                       className={cn(
-                        'grid w-full grid-cols-[38px_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-[10px] border px-2.5 py-2.5 text-left outline-none transition-colors',
+                        'grid w-full grid-cols-[42px_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[10px] border px-3 py-3 text-left outline-none transition-colors',
                         active ? 'border-[#c5d6fd] bg-[#f4f7ff]' : 'border-transparent hover:bg-[#f7f9fc]'
                       )}
                     >
-                      {/* Avatar tile */}
+                      {/* Avatar */}
                       <span
-                        className="grid size-[38px] shrink-0 place-items-center rounded-[9px] text-[11.5px] font-extrabold"
+                        className="grid size-[42px] shrink-0 place-items-center rounded-[10px] text-[13px] font-extrabold"
                         style={{ background: TILES[t], color: TILE_TEXT[t] }}
                       >
                         {initials(row.name).slice(0, 2)}
@@ -340,20 +343,20 @@ export function ResearchWorkspace() {
 
                       {/* Name + meta */}
                       <span className="min-w-0">
-                        <span className="block text-[13.5px] font-extrabold leading-tight truncate">{row.name}</span>
-                        <span className="mt-0.5 block text-[11.5px] leading-snug text-[#6d7a8f] truncate">
+                        <span className="block text-[14.5px] font-extrabold leading-tight truncate">{row.name}</span>
+                        <span className="mt-0.5 block text-[13px] leading-snug text-[#6d7a8f] truncate">
                           {row.ticker} · {row.exchange ?? 'OTC'}
                         </span>
                       </span>
 
                       {/* Price + change */}
                       <span className="text-right shrink-0">
-                        <span className="block text-[13px] font-extrabold num">
+                        <span className="block text-[14px] font-extrabold num">
                           {Number(row.lastPrice).toFixed(priceDecimals(row.lastPrice))}
                         </span>
-                        {changePct !== null && (
-                          <span className={cn('block text-[11px] font-bold num', up ? 'text-[#087a61]' : 'text-[#b32b43]')}>
-                            {up ? '+' : ''}{changePct.toFixed(2)}%
+                        {pct !== null && (
+                          <span className={cn('block text-[12.5px] font-bold num', up ? 'text-[#087a61]' : 'text-[#b32b43]')}>
+                            {up ? '+' : ''}{pct.toFixed(2)}%
                           </span>
                         )}
                       </span>
@@ -364,14 +367,14 @@ export function ResearchWorkspace() {
             </div>
 
             {/* Footer */}
-            <div className="border-t border-[#eceff4] px-[18px] py-3">
-              <p className="text-[11px] text-[#9ba8bb] leading-snug">
+            <div className="border-t border-[#eceff4] px-5 py-3.5">
+              <p className="text-[12.5px] text-[#9ba8bb] leading-snug">
                 ● Quotes and dates are demonstration values
               </p>
               <button
                 type="button"
                 onClick={() => setNewCaseOpen(true)}
-                className="mt-1.5 text-[12px] font-bold text-[#2052dc] hover:underline"
+                className="mt-1.5 text-[13px] font-bold text-[#2052dc] hover:underline"
               >
                 + Add to research coverage
               </button>
@@ -379,104 +382,97 @@ export function ResearchWorkspace() {
           </div>
         )}
 
-        {/* ── Centre: Security workspace ── */}
-        <div className="rounded-[14px] border border-[#e3e9f4] bg-white overflow-hidden min-w-0">
+        {/* ════ Centre: Security workspace ════ */}
+        <div className="os-card overflow-hidden min-w-0">
           {!issuer.data ? (
-            <div className="grid h-[400px] place-items-center text-[13.5px] text-[#8a98aa]">
+            <div className="grid h-[420px] place-items-center text-[14px] text-[#8a98aa]">
               {issuer.isLoading || coverage.isLoading ? 'Loading…' : 'Select a security to begin.'}
             </div>
           ) : issuer.error ? (
             <ErrorState message={(issuer.error as Error).message} onRetry={() => issuer.refetch()} />
           ) : (
             <>
-              {/* Security header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4 border-b border-[#eceff4]">
-                <div className="flex items-center gap-3 min-w-0">
+              {/* ── Security header ── */}
+              <div className="flex flex-wrap items-center justify-between gap-4 px-6 py-5 border-b border-[#eceff4]">
+                <div className="flex items-center gap-4 min-w-0">
                   <span
-                    className="grid size-11 shrink-0 place-items-center rounded-[11px] text-[14px] font-extrabold"
+                    className="grid size-[52px] shrink-0 place-items-center rounded-[13px] text-[16px] font-extrabold"
                     style={{ background: TILES[tileIdx(issuer.data.ticker)], color: TILE_TEXT[tileIdx(issuer.data.ticker)] }}
                   >
                     {initials(issuer.data.name).slice(0, 2)}
                   </span>
                   <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[20px] font-extrabold tracking-[-0.02em]">{issuer.data.name}</h2>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <h2 className="text-[22px] font-extrabold tracking-[-0.025em]">{issuer.data.name}</h2>
                       <RecommendationBadge value={issuer.data.recommendation} />
                     </div>
-                    <div className="mt-0.5 text-[12.5px] text-[#6d7a8f]">
+                    <div className="mt-0.5 text-[14px] text-[#6d7a8f]">
                       {issuer.data.ticker} · {issuer.data.exchange ?? 'OTC'} · {issuer.data.sector ?? 'Consumer services'}
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <div className="text-[24px] font-extrabold num tracking-[-0.02em]">
+                  <div className="text-[28px] font-extrabold num tracking-[-0.025em]">
                     {issuer.data.price.last.toFixed(priceDecimals(issuer.data.price.last))}
                   </div>
                   {issuer.data.price.changePct !== null && (
-                    <div className={cn('num text-[13px] font-semibold', issuer.data.price.changePct >= 0 ? 'text-[#087a61]' : 'text-[#b32b43]')}>
+                    <div className={cn('num text-[14px] font-semibold', issuer.data.price.changePct >= 0 ? 'text-[#087a61]' : 'text-[#b32b43]')}>
                       {issuer.data.price.changePct >= 0 ? '+' : ''}{issuer.data.price.changePct.toFixed(2)}%
                     </div>
                   )}
-                  <div className="text-[11px] text-[#8a98aa]">Sample quote · {issuer.data.currency} / share</div>
+                  <div className="text-[12.5px] text-[#8a98aa]">Sample quote · {issuer.data.currency} / share</div>
                 </div>
               </div>
 
-              {/* Status pills + action row */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-2.5 border-b border-[#eceff4]">
-                <div className="flex flex-wrap items-center gap-1.5">
+              {/* ── Status pills + action row ── */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 px-6 py-3 border-b border-[#eceff4]">
+                <div className="flex flex-wrap items-center gap-2">
                   <Pill green>● Covered</Pill>
                   <Pill>Analyst model · sample</Pill>
                   <Pill>Source: demo data</Pill>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-2">
                   {/* Instrument picker */}
-                  <label className="flex items-center gap-1.5 h-[30px] rounded-[7px] border border-[#dde4ed] bg-white px-2.5 text-[12px] font-bold text-[#374151] cursor-pointer hover:bg-[#f4f6fa]">
-                    <span className="text-[10px] font-bold text-[#8a98aa]">Instrument</span>
+                  <label className="flex items-center gap-2 h-[34px] rounded-[8px] border border-[#dde4ed] bg-white px-3 text-[13px] font-bold text-[#374151] cursor-pointer hover:bg-[#f4f6fa]">
+                    <span className="text-[11.5px] font-bold text-[#8a98aa]">Instrument</span>
                     <select
                       value={selected ?? ''}
                       onChange={(e) => { setSelected(e.target.value); setTab('overview'); }}
-                      className="bg-transparent outline-none text-[12.5px] font-bold cursor-pointer"
+                      className="bg-transparent outline-none text-[14px] font-bold cursor-pointer"
                     >
                       {(coverage.data ?? []).map((r) => (
                         <option key={r.id} value={r.id}>{r.name}</option>
                       ))}
                     </select>
-                    <ChevronDown className="size-3 text-[#8a98aa]" />
+                    <ChevronDown className="size-3.5 text-[#8a98aa]" />
                   </label>
 
-                  {/* Focus view — toggles side panels */}
                   <ActionPill
-                    icon={focusMode ? <EyeOff className="size-3" /> : <Layers className="size-3" />}
+                    icon={focusMode ? <EyeOff className="size-3.5" /> : <Layers className="size-3.5" />}
                     label="Focus view"
                     active={focusMode}
                     onClick={handleFocusView}
                   />
-
-                  {/* Watching — toggles watchlist */}
                   <ActionPill
-                    icon={<Star className={cn('size-3', isWatching ? 'fill-[#f0a500] text-[#f0a500]' : '')} />}
+                    icon={<Star className={cn('size-3.5', isWatching ? 'fill-[#f0a500] text-[#f0a500]' : '')} />}
                     label="Watching"
                     active={isWatching}
                     onClick={() => toggleWatch(selected ?? '')}
                   />
-
-                  {/* Risk lens — jumps to lab/stress tab */}
                   <ActionPill
-                    icon={<Shield className="size-3" />}
+                    icon={<Shield className="size-3.5" />}
                     label="Risk lens"
                     onClick={handleRiskLens}
                   />
-
-                  {/* Copy summary — copies key data to clipboard */}
                   <ActionPill
-                    icon={<Copy className="size-3" />}
+                    icon={<Copy className="size-3.5" />}
                     label="Copy summary"
                     onClick={handleCopySummary}
                   />
                 </div>
               </div>
 
-              {/* Key metrics row */}
+              {/* ── Key metrics row ── */}
               <div className="grid grid-cols-4 divide-x divide-[#eceff4] border-b border-[#eceff4]">
                 <MetricCell
                   label="Internal fair value"
@@ -507,16 +503,16 @@ export function ResearchWorkspace() {
                 />
               </div>
 
-              {/* Tab navigation */}
+              {/* ── Tab navigation ── */}
               <div className="overflow-x-auto border-b border-[#eceff4]">
-                <div className="flex min-w-max px-5">
+                <div className="flex min-w-max px-6">
                   {TABS.map((t) => (
                     <button
                       key={t.key}
                       type="button"
                       onClick={() => setTab(t.key)}
                       className={cn(
-                        'relative mr-1 flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-3.5 text-[13px] font-bold transition-colors whitespace-nowrap',
+                        'relative mr-1 flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-4 text-[14px] font-bold transition-colors whitespace-nowrap',
                         tab === t.key
                           ? 'border-[#2052dc] text-[#2052dc]'
                           : 'border-transparent text-[#4a5568] hover:text-[#1a2744]'
@@ -525,16 +521,18 @@ export function ResearchWorkspace() {
                       {t.key === 'lab' && <span className="text-[#6d7a8f]">⚗</span>}
                       {t.label}
                       {t.badge && (
-                        <span className="rounded-[4px] bg-[#2052dc] px-1 py-0.5 text-[8.5px] font-extrabold uppercase tracking-wider text-white">
+                        <span className="rounded-[4px] bg-[#2052dc] px-1.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-white">
                           {t.badge}
                         </span>
                       )}
                       {t.key === 'evidence' && issuer.data.filings.length > 0 && (
-                        <span className="rounded-full bg-[#edf1fa] px-1.5 text-[11px] font-bold text-[#4a5568]">
+                        <span className="rounded-full bg-[#edf1fa] px-1.5 text-[12px] font-bold text-[#4a5568]">
                           {issuer.data.filings.length}
                         </span>
                       )}
-                      {t.key === 'decision' && issuer.data.icCase?.status && issuer.data.icCase.status !== 'Draft' && (
+                      {t.key === 'decision'
+                        && issuer.data.icCase?.status
+                        && issuer.data.icCase.status !== 'Draft' && (
                         <span className="size-2 rounded-full bg-[#2052dc]" />
                       )}
                     </button>
@@ -542,8 +540,8 @@ export function ResearchWorkspace() {
                 </div>
               </div>
 
-              {/* Tab body */}
-              <div className="p-5">
+              {/* ── Tab body ── */}
+              <div className="p-6">
                 {tab === 'overview'      && <OverviewTab issuer={issuer.data} onOpenTab={(t) => setTab(t as MainTab)} canManage={canManage} />}
                 {tab === 'financials'    && <FinancialsTab issuer={issuer.data} />}
                 {tab === 'evidence'      && <FilingsTab issuer={issuer.data} canManage={canManage} />}
@@ -557,9 +555,9 @@ export function ResearchWorkspace() {
           )}
         </div>
 
-        {/* ── Right panel (hidden in focus mode) ── */}
+        {/* ════ Right panel ════ */}
         {!focusMode && (
-          <div className="hidden xl:block space-y-4">
+          <div className="hidden xl:block space-y-5">
             {issuer.data ? (
               <RightPanel
                 issuer={issuer.data}
@@ -567,7 +565,7 @@ export function ResearchWorkspace() {
                 canManage={canManage}
               />
             ) : (
-              <div className="rounded-[14px] border border-[#e3e9f4] bg-white p-5 text-[13px] text-[#8a98aa]">
+              <div className="os-card p-6 text-[14px] text-[#8a98aa]">
                 Select a security to see portfolio exposure and decision readiness.
               </div>
             )}
@@ -575,8 +573,8 @@ export function ResearchWorkspace() {
         )}
       </div>
 
-      {/* Footer */}
-      <div className="mt-5 border-t border-[#eceff4] py-3 text-center text-[12px] text-[#8a98aa]">
+      {/* ── Footer ── */}
+      <div className="mt-6 border-t border-[#eceff4] py-3.5 text-center text-[13px] text-[#8a98aa]">
         <span className="font-bold">matanho nexus</span> · Research preview · Prices, holdings and documents shown are sample data.{' '}
         <button type="button" onClick={handleResetDemo} className="font-semibold text-[#2052dc] hover:underline">
           Reset demo data
@@ -595,13 +593,15 @@ export function ResearchWorkspace() {
   );
 }
 
+/* ── Sub-components ──────────────────────────────────────────────────────── */
+
 function SampleDataBanner({ loading }: { loading: boolean }) {
   return (
-    <div className="flex items-center gap-2.5">
-      <span className="inline-flex size-7 items-center justify-center rounded-full bg-[#fff4e0] text-[14px]">⚠</span>
+    <div className="flex items-center gap-3">
+      <span className="inline-flex size-8 items-center justify-center rounded-full bg-[#fff4e0] text-[16px]">⚠</span>
       <div>
-        <div className="text-[13.5px] font-extrabold">{loading ? 'Loading…' : 'Sample data loaded'}</div>
-        <div className="text-[12px] text-[#8a98aa]">No live market-data connection</div>
+        <div className="text-[14.5px] font-extrabold">{loading ? 'Loading…' : 'Sample data loaded'}</div>
+        <div className="text-[13px] text-[#8a98aa]">No live market-data connection</div>
       </div>
     </div>
   );
@@ -610,19 +610,21 @@ function SampleDataBanner({ loading }: { loading: boolean }) {
 function StatBlock({ label, value, sub }: { label: string; value: string; sub: string }) {
   return (
     <div>
-      <div className="text-[11.5px] text-[#8a98aa]">{label}</div>
-      <div className="num text-[15px] font-extrabold mt-0.5">{value}</div>
-      <div className="text-[11.5px] text-[#8a98aa]">{sub}</div>
+      <div className="os-label leading-snug">{label}</div>
+      <div className="num text-[18px] font-extrabold mt-1">{value}</div>
+      <div className="text-[13px] text-[#8a98aa]">{sub}</div>
     </div>
   );
 }
 
 function MetricCell({ label, value, sub, positive }: { label: string; value: string; sub?: string; positive?: boolean }) {
   return (
-    <div className="px-4 py-3">
-      <div className="text-[11px] text-[#8a98aa]">{label}</div>
-      <div className={cn('num mt-1 text-[17px] font-extrabold', positive && 'text-[#087a61]')}>{value}</div>
-      {sub && <div className="text-[11px] text-[#8a98aa]">{sub}</div>}
+    <div className="px-5 py-4">
+      <div className="os-label leading-snug">{label}</div>
+      <div className={cn('num mt-2 text-[20px] font-extrabold tracking-[-0.02em]', positive && 'text-[#087a61]')}>
+        {value}
+      </div>
+      {sub && <div className="mt-0.5 text-[12.5px] text-[#8a98aa]">{sub}</div>}
     </div>
   );
 }
@@ -630,8 +632,10 @@ function MetricCell({ label, value, sub, positive }: { label: string; value: str
 function Pill({ children, green }: { children: React.ReactNode; green?: boolean }) {
   return (
     <span className={cn(
-      'inline-flex h-[26px] items-center rounded-[6px] border px-2.5 text-[11.5px] font-semibold',
-      green ? 'border-[#c8ecd9] bg-[#eefaf4] text-[#087a61]' : 'border-[#e3e9f4] bg-[#f7f9fc] text-[#4a5568]'
+      'inline-flex h-[28px] items-center rounded-[7px] border px-3 text-[13px] font-semibold',
+      green
+        ? 'border-[#c8ecd9] bg-[#eefaf4] text-[#087a61]'
+        : 'border-[#e3e9f4] bg-[#f7f9fc] text-[#4a5568]'
     )}>
       {children}
     </span>
@@ -654,7 +658,7 @@ function ActionPill({
       type="button"
       onClick={onClick}
       className={cn(
-        'inline-flex h-[30px] items-center gap-1.5 rounded-[7px] border px-2.5 text-[12px] font-bold transition-colors',
+        'inline-flex h-[34px] items-center gap-2 rounded-[8px] border px-3 text-[13.5px] font-bold transition-colors',
         active
           ? 'border-[#2052dc] bg-[#edf1ff] text-[#2052dc]'
           : 'border-[#dde4ed] bg-white text-[#374151] hover:bg-[#f4f6fa]'

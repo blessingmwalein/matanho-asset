@@ -84,8 +84,8 @@ export function OverviewTab({
       <div className="rounded-[14px] border border-[#e5ebf3] p-4">
         <div className="mb-1 flex items-center justify-between flex-wrap gap-3">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">MARKET CONTEXT</div>
-            <div className="text-[16px] font-extrabold">Price &amp; relative performance</div>
+            <div className="os-eyebrow mb-1">MARKET CONTEXT</div>
+            <div className="text-[20px] font-extrabold">Price &amp; relative performance</div>
           </div>
         </div>
 
@@ -111,7 +111,7 @@ export function OverviewTab({
           />
         )}
 
-        <div className="mt-2 flex gap-4 text-[12px] text-[#6d7a8f]">
+        <div className="mt-2.5 flex gap-4 text-[13px] text-[#6d7a8f]">
           <span className="flex items-center gap-1.5">
             <i className="inline-block size-2 rounded-full bg-[#2052dc]" />
             {issuer.name}
@@ -127,18 +127,18 @@ export function OverviewTab({
       {/* ── Investment rationale + portfolio exposure ── */}
       <div className="grid gap-4 xl:grid-cols-2">
         {/* Investment case */}
-        <div className="rounded-[14px] border border-[#e5ebf3] p-4">
+        <div className="rounded-[14px] border border-[#e5ebf3] p-5">
           <div className="mb-3 flex items-center justify-between">
             <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">INVESTMENT RATIONALE</div>
-              <div className="text-[15px] font-extrabold">Investment case</div>
+              <div className="os-eyebrow mb-1">INVESTMENT RATIONALE</div>
+              <div className="text-[18px] font-extrabold">Investment case</div>
             </div>
             <button
               type="button"
               onClick={() => onOpenTab('valuation')}
-              className="flex items-center gap-1 text-[12.5px] font-bold text-[#2052dc] hover:underline"
+              className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#2052dc] hover:underline"
             >
-              Open case <ArrowRight className="size-3.5" />
+              Open case <ArrowRight className="size-4" />
             </button>
           </div>
 
@@ -146,32 +146,32 @@ export function OverviewTab({
             <CaseEditor issuer={issuer} onDone={() => setEditing(false)} />
           ) : (
             <>
-              <p className="text-[13.5px] leading-relaxed text-[#4a5568]">
+              <p className="text-[14.5px] leading-relaxed text-[#4a5568]">
                 {issuer.investmentCase?.thesis ||
                   (canManage
                     ? 'No investment case captured yet. Use "Write the investment case" below to record the thesis, internal target and conviction.'
                     : 'No investment case has been captured for this issuer yet.')}
               </p>
-              <div className="mt-3 grid grid-cols-2 gap-2 text-[12.5px]">
+              <div className="mt-4 grid grid-cols-2 gap-3 text-[13.5px]">
                 <div>
                   <span className="text-[#8a98aa]">Primary catalyst</span>
-                  <div className="mt-0.5 font-bold">
+                  <div className="mt-1 font-bold">
                     {issuer.investmentCase?.primaryCatalyst ?? 'Store expansion and cash conversion'}
                   </div>
                 </div>
                 <div>
                   <span className="text-[#8a98aa]">Key risk</span>
-                  <div className="mt-0.5 font-bold">
+                  <div className="mt-1 font-bold">
                     {issuer.investmentCase?.keyRisk ?? 'Input inflation and country exposure'}
                   </div>
                 </div>
               </div>
               {canManage && (
-                <div className="mt-3">
+                <div className="mt-4">
                   <button
                     type="button"
                     onClick={() => setEditing(true)}
-                    className="text-[13px] font-bold text-[#245cff] hover:underline"
+                    className="text-[14px] font-bold text-[#245cff] hover:underline"
                   >
                     {issuer.investmentCase ? 'Edit the investment case' : 'Write the investment case'}
                   </button>
@@ -182,26 +182,26 @@ export function OverviewTab({
         </div>
 
         {/* Portfolio exposure */}
-        <div className="rounded-[14px] border border-[#e5ebf3] p-4">
+        <div className="rounded-[14px] border border-[#e5ebf3] p-5">
           <div className="mb-3 flex items-center justify-between">
             <div>
-              <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">PORTFOLIO RELEVANCE</div>
-              <div className="text-[15px] font-extrabold">Portfolio exposure</div>
+              <div className="os-eyebrow mb-1">PORTFOLIO RELEVANCE</div>
+              <div className="text-[18px] font-extrabold">Portfolio exposure</div>
             </div>
             <button
               type="button"
               onClick={() => onOpenTab('intelligence')}
-              className="flex items-center gap-1 text-[12.5px] font-bold text-[#2052dc] hover:underline"
+              className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#2052dc] hover:underline"
             >
-              Drill down <ArrowRight className="size-3.5" />
+              Drill down <ArrowRight className="size-4" />
             </button>
           </div>
-          <div className="space-y-3">
+          <div className="space-y-3.5">
             <ExposureBar label="Position / NAV" value={current} max={Math.max(current, sector, liquidity, 15)} color="#2052dc" />
             <ExposureBar label="Sector exposure" value={sector} max={Math.max(current, sector, liquidity, 15)} color="#2052dc" />
             <ExposureBar label="Available liquidity" value={liquidity} max={Math.max(current, sector, liquidity, 15)} color="#2052dc" />
           </div>
-          <p className="mt-3 text-[11.5px] text-[#8a98aa]">
+          <p className="mt-3.5 text-[13px] text-[#8a98aa]">
             Weights reflect sample holdings in the selected portfolio.
           </p>
         </div>
@@ -211,31 +211,31 @@ export function OverviewTab({
       <div>
         <div className="mb-3 flex items-center justify-between">
           <div>
-            <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#3d63e6]">WHAT CHANGED</div>
-            <div className="text-[15px] font-extrabold">Recent updates</div>
+            <div className="os-eyebrow mb-1">WHAT CHANGED</div>
+            <div className="text-[18px] font-extrabold">Recent updates</div>
           </div>
           <button
             type="button"
             onClick={() => onOpenTab('evidence')}
-            className="flex items-center gap-1 text-[12.5px] font-bold text-[#2052dc] hover:underline"
+            className="flex items-center gap-1.5 text-[13.5px] font-bold text-[#2052dc] hover:underline"
           >
-            All evidence <ArrowRight className="size-3.5" />
+            All evidence <ArrowRight className="size-4" />
           </button>
         </div>
         {activity.length === 0 ? (
-          <p className="text-[13px] text-[#8a98aa]">No recent activity recorded for this security yet.</p>
+          <p className="text-[14px] text-[#8a98aa]">No recent activity recorded for this security yet.</p>
         ) : (
-          <div className="space-y-2.5">
+          <div className="space-y-3.5">
             {activity.map((a, i) => (
-              <div key={i} className="flex items-start gap-3">
-                <span className="mt-1 size-7 shrink-0 flex items-center justify-center rounded-[7px] bg-[#f0f3f8] text-[14px]">
+              <div key={i} className="flex items-start gap-3.5">
+                <span className="mt-0.5 size-8 shrink-0 flex items-center justify-center rounded-[8px] bg-[#f0f3f8] text-[16px]">
                   {a.kind === 'filing' ? '📄' : a.kind === 'model' ? '📊' : a.kind === 'portfolio' ? '💼' : '🔖'}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="text-[13.5px] font-semibold">{a.title}</div>
-                  <div className="text-[12px] text-[#6d7a8f]">{a.description}</div>
+                  <div className="text-[14.5px] font-semibold">{a.title}</div>
+                  <div className="text-[13px] text-[#6d7a8f]">{a.description}</div>
                 </div>
-                <span className="shrink-0 text-[12px] text-[#8a98aa]">{a.date}</span>
+                <span className="shrink-0 text-[13px] text-[#8a98aa]">{a.date}</span>
               </div>
             ))}
           </div>
@@ -250,12 +250,12 @@ export function OverviewTab({
 function ExposureBar({ label, value, max, color }: { label: string; value: number; max: number; color: string }) {
   const pct = max > 0 ? (value / max) * 100 : 0;
   return (
-    <div className="flex items-center gap-3">
-      <span className="w-32 shrink-0 text-[12.5px] text-[#4a5568]">{label}</span>
-      <div className="relative flex-1 h-2 rounded-full bg-[#edf1f7] overflow-hidden">
+    <div className="flex items-center gap-3.5">
+      <span className="w-36 shrink-0 text-[13.5px] text-[#4a5568]">{label}</span>
+      <div className="relative flex-1 h-2.5 rounded-full bg-[#edf1f7] overflow-hidden">
         <div className="absolute inset-y-0 left-0 rounded-full" style={{ width: `${pct}%`, background: color }} />
       </div>
-      <span className="w-14 text-right num text-[12.5px] font-bold">{value.toFixed(2)}%</span>
+      <span className="w-16 text-right num text-[13.5px] font-bold">{value.toFixed(2)}%</span>
     </div>
   );
 }
