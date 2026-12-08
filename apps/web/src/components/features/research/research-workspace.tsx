@@ -240,11 +240,14 @@ export function ResearchWorkspace() {
       </div>
 
       {/* ── 3-column grid ────────────────────────────────────────────────────── */}
+      {/* Right rail auto-collapses on Research & decisions and Investment lab tabs */}
       <div className={cn(
         'grid gap-5 xl:items-start',
         focusMode
           ? 'xl:grid-cols-[minmax(0,1fr)]'
-          : 'xl:grid-cols-[300px_minmax(0,1fr)_300px]'
+          : (['intelligence', 'lab'] as MainTab[]).includes(tab)
+            ? 'xl:grid-cols-[300px_minmax(0,1fr)]'
+            : 'xl:grid-cols-[300px_minmax(0,1fr)_300px]'
       )}>
 
         {/* ════ Left rail: Securities followed ════ */}
@@ -555,8 +558,8 @@ export function ResearchWorkspace() {
           )}
         </div>
 
-        {/* ════ Right panel ════ */}
-        {!focusMode && (
+        {/* ════ Right panel — auto-hidden on Research & decisions and Investment lab tabs ════ */}
+        {!focusMode && !(['intelligence', 'lab'] as MainTab[]).includes(tab) && (
           <div className="hidden xl:block space-y-5">
             {issuer.data ? (
               <RightPanel
