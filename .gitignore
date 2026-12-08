@@ -20,3 +20,7 @@ apps/api/.storage/
 playwright-report/
 test-results/
 .screenshots/
+
+# Local SSH key files — never commit private keys
+infra_ci
+infra_ci.pub
