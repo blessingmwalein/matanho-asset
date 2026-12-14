@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { toISODate } from '../../../common/decimal';
 import { endpoint, pageReport, politeGet } from './http';
+import { canonicalStem } from './aliases';
 import { numberFrom, stripHtml as cleanText } from './html';
 import { SOURCE_LABELS, combinePages, type Exchange, type FetchContext, type Listing, type MarketSource, type PageReport, type SourceFetch, type SourceRow } from './types';
 
@@ -234,7 +235,7 @@ function readRow(rowHtml: string, meta: Pick<PageMeta, 'exchange' | 'currency' |
   const display = stripHtml(titleParts?.[1] ?? cells[0] ?? tickerStem) || tickerStem || 'row';
   if (!tickerStem) return { reject: { name: display, reason: 'no ticker on the page' } };
   const suffix = meta.exchange === 'VFEX' ? 'VX' : 'ZW';
-  const ticker = `${tickerStem.toUpperCase()}.${suffix}`;
+  const ticker = `${canonicalStem(meta.exchange, tickerStem)}.${suffix}`;
   const closeCents = numberFrom(cells[1] ?? '');
   const volume = numberFrom(cells[4] ?? '') ?? new Prisma.Decimal(0);
   if (!closeCents) return { reject: { name: display, reason: `no price (the page shows "${cells[1] ?? ''}")` } };

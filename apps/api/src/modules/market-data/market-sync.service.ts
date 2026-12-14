@@ -8,10 +8,11 @@ import { dateOnly } from '../../common/decimal';
 import { PrismaService } from '../../common/prisma/prisma.service';
 import { SettingsService } from '../settings/settings.service';
 import { PASTE_MAX_BYTES, PASTE_MAX_ROWS, PasteError, parsePaste } from './paste';
-import { DEFAULT_SCHEDULE, SCHEDULE_KEY, STATE_KEY, dueNow, nextRunAt, parseSchedule, type Schedule } from './schedule';
+import { DEFAULT_SCHEDULE, SCHEDULE_KEY, STATE_KEY, dueNow, intradayDue, nextIntradayAt, nextRunAt, parseIntraday, parseSchedule, type Intraday, type Schedule } from './schedule';
 import { getSource, MARKET_SOURCES } from './sources/registry';
 import { accessConfigured, exchangeFromTitle, pageMetaOf, readPage, snapshotOf, titleOf, type Acquisition, type PageReading, type PageSnapshot } from './sources/african-financials.source';
-import { harareDate, harareWeekday } from './sources/html';
+import { harareDate, harareMinutes, harareWeekday } from './sources/html';
+import { mansaConfigured } from './sources/mansa.source';
 import { PAGE_IMPORT_KEY, PAGE_IMPORT_LABEL, SOURCE_LABELS, type Exchange, type FetchContext, type MarketSource, type PageReport, type SourceFetch, type SourceOutcome, type SourceRow } from './sources/types';
 import { planRun, resolveRows, type ExistingSecurity, type Plan, type PlanInput, type PriorBar, type RowDecision } from './sync-plan';
 
@@ -20,6 +21,8 @@ export type RunTrigger = 'MANUAL' | 'SCHEDULE' | 'BACKFILL';
 export type RunStatus = 'SUCCESS' | 'PARTIAL' | 'FAILED';
 const EXCHANGES: Exchange[] = ['ZSE', 'VFEX'];
 const LOCK_STALE_MINUTES = 20;
+/** The official market snapshot (status, index, movers: a few extra API calls) is taken once a day, on the first run after the 16:00 close. */
+const SNAPSHOT_FROM_MINUTES = 16 * 60;
 const cuidLike = () => `c${randomBytes(12).toString('hex')}`;
 const MAX_LIST = 100;
 
@@ -76,6 +79,7 @@ const labelToKey = (label: string): string | null => {
   if (l.startsWith('african markets')) return 'AFRICAN_MARKETS';
   if (l.startsWith('africanfinancials')) return 'AFRICAN_FINANCIALS';
   if (l.startsWith('afx.kwayisi')) return 'AFX_KWAYISI';
+  if (l.startsWith('mansa')) return 'MANSA_API';
   if (l.startsWith('manual paste')) return 'MANUAL_PASTE';
   return null;
 };
@@ -97,9 +101,10 @@ export class MarketSyncService {
 
   // ── lock and state ──────────────────────────────────────────────────────────
 
-  private async acquireLock(by: string, scheduled: boolean): Promise<boolean> {
+  private async acquireLock(by: string, scheduled: boolean, intraday = false): Promise<boolean> {
     const now = new Date().toISOString();
-    const patch = JSON.stringify({ running: true, runningSince: now, runningBy: by, ...(scheduled ? { lastScheduledStartedAt: now } : {}) });
+    // the intraday job keeps its own clock so it never moves the daily run's "already started today" marker
+    const patch = JSON.stringify({ running: true, runningSince: now, runningBy: by, ...(intraday ? { lastIntradayStartedAt: now } : scheduled ? { lastScheduledStartedAt: now } : {}) });
     const n = await this.prisma.$executeRaw`
       INSERT INTO "SystemSetting" ("key", "value", "createdAt", "updatedAt") VALUES (${STATE_KEY}, ${patch}::jsonb, NOW(), NOW())
       ON CONFLICT ("key") DO UPDATE SET "value" = "SystemSetting"."value" || ${patch}::jsonb, "updatedAt" = NOW()
@@ -123,7 +128,14 @@ export class MarketSyncService {
       runningSince: o.running === true && !stale ? since : null,
       runningBy: o.running === true && !stale && typeof o.runningBy === 'string' ? o.runningBy : null,
       lastScheduledStartedAt: typeof o.lastScheduledStartedAt === 'string' ? o.lastScheduledStartedAt : null,
+      lastIntradayStartedAt: typeof o.lastIntradayStartedAt === 'string' ? o.lastIntradayStartedAt : null,
+      lastSnapshotDay: typeof o.lastSnapshotDay === 'string' ? o.lastSnapshotDay : null,
     };
+  }
+
+  private async patchState(patch: Record<string, unknown>): Promise<void> {
+    const p = JSON.stringify(patch);
+    await this.prisma.$executeRaw`UPDATE "SystemSetting" SET "value" = "value" || ${p}::jsonb, "updatedAt" = NOW() WHERE "key" = ${STATE_KEY}`;
   }
 
   // ── schedule ────────────────────────────────────────────────────────────────
@@ -133,7 +145,7 @@ export class MarketSyncService {
     return parseSchedule(row?.value);
   }
 
-  async updateSchedule(ctx: RequestContext, input: { enabled?: boolean; hourUtc?: number; minuteUtc?: number; weekdaysOnly?: boolean }) {
+  async updateSchedule(ctx: RequestContext, input: { enabled?: boolean; hourUtc?: number; minuteUtc?: number; weekdaysOnly?: boolean; intraday?: Partial<Intraday> }) {
     const current = await this.getSchedule();
     const enabled = input.enabled ?? current.enabled;
     const next = parseSchedule({
@@ -141,6 +153,7 @@ export class MarketSyncService {
       hourUtc: input.hourUtc ?? current.hourUtc,
       minuteUtc: input.minuteUtc ?? current.minuteUtc,
       weekdaysOnly: input.weekdaysOnly ?? current.weekdaysOnly,
+      intraday: parseIntraday({ ...current.intraday, ...(input.intraday ?? {}) }),
       ...(enabled ? {} : { pausedAt: current.enabled ? new Date().toISOString() : current.pausedAt, pausedBy: current.enabled ? ctx.email : current.pausedBy }),
     });
     await this.prisma.$transaction(async (tx) => {
@@ -153,12 +166,26 @@ export class MarketSyncService {
   /** Called every minute by the in-process runner. True when a scheduled run was executed. */
   async runScheduledIfDue(): Promise<boolean> {
     const [schedule, state] = await Promise.all([this.getSchedule(), this.readState()]);
-    if (state.running || !dueNow(schedule, state.lastScheduledStartedAt, new Date())) return false;
+    if (state.running) return false;
+    const now = new Date();
     try {
-      await this.run(null, { trigger: 'SCHEDULE' });
-      return true;
+      if (dueNow(schedule, state.lastScheduledStartedAt, now)) {
+        await this.run(null, { trigger: 'SCHEDULE' });
+        return true;
+      }
+      // the intraday job: only the sources that refresh during the day (an API with its own request budget), never the page scrapers
+      if (intradayDue(schedule, state.lastIntradayStartedAt, now)) {
+        const cfg = await this.settings.get('marketdata.sources');
+        const keys = MARKET_SOURCES.filter((x) => x.cadence === 'INTRADAY' && x.isReady?.() !== false && cfg.enabled.includes(x.key)).map((x) => x.key);
+        if (!keys.length) return false;
+        await this.run(null, { trigger: 'SCHEDULE', keys, intraday: true });
+        return true;
+      }
+      return false;
     } catch (e) {
       if (e instanceof ConflictException) return false;
+      // a source still inside its courtesy gap or daily cap is not an error for a scheduled tick
+      if (e instanceof HttpException && e.getStatus() === 429) return false;
       throw e;
     }
   }
@@ -185,12 +212,13 @@ export class MarketSyncService {
         const todays = reached.filter((r) => harareDate(r.startedAt) === today).length;
         if (todays >= s.policy.dailyCap) {
           const until = new Date(new Date(`${today}T00:00:00.000Z`).getTime() + 24 * 3_600_000 - 2 * 3_600_000);
-          out.set(s.key, { until, reason: `${s.label} may be read once a day (its robots.txt asks for a 60 second crawl delay); it was read today at ${last.toISOString().slice(11, 16)} UTC` });
+          out.set(s.key, { until, reason: s.cadence === 'INTRADAY' ? `${s.label} was already read ${todays} times today (the daily limit that keeps it inside its free request quota); it can be read again tomorrow` : `${s.label} may be read once a day (its robots.txt asks for a 60 second crawl delay); it was read today at ${last.toISOString().slice(11, 16)} UTC` });
           continue;
         }
       }
       // the daily scheduled run does not read again a source that was read by hand a moment ago (3 hours), whatever its own courtesy gap
-      const gap = Math.max(s.policy.minIntervalMinutes, scheduled ? 180 : 0);
+      // (an intraday source is read on its own interval, so the 3 hours do not apply to it)
+      const gap = Math.max(s.policy.minIntervalMinutes, scheduled && s.cadence !== 'INTRADAY' ? 180 : 0);
       const until = new Date(last.getTime() + gap * 60_000);
       if (until.getTime() > now.getTime()) out.set(s.key, { until, reason: `${s.label} was read ${Math.max(1, Math.round((now.getTime() - last.getTime()) / 60_000))} minute(s) ago; wait ${Math.ceil((until.getTime() - now.getTime()) / 60_000)} more minute(s) before reading it again` });
     }
@@ -199,7 +227,7 @@ export class MarketSyncService {
 
   // ── the run ─────────────────────────────────────────────────────────────────
 
-  async run(ctx: RequestContext | null, opts: { keys?: string[]; trigger: RunTrigger; dryRun?: boolean }): Promise<RunSummary> {
+  async run(ctx: RequestContext | null, opts: { keys?: string[]; trigger: RunTrigger; dryRun?: boolean; intraday?: boolean }): Promise<RunSummary> {
     const dryRun = opts.dryRun === true;
     const cfg = await this.settings.get('marketdata.sources');
     let sources: MarketSource[];
@@ -211,7 +239,7 @@ export class MarketSyncService {
       });
     } else sources = MARKET_SOURCES.filter((s) => cfg.enabled.includes(s.key));
     if (!sources.length) throw new BadRequestException('No market data source is enabled. Enable at least one in Settings.');
-    const explicitSingle = !!opts.keys && opts.keys.length === 1;
+    const explicitSingle = !!opts.keys && opts.keys.length === 1 && !opts.intraday;
 
     const started = new Date();
     const guard = await this.politeness(sources, started, opts.trigger === 'SCHEDULE');
@@ -220,7 +248,7 @@ export class MarketSyncService {
       throw new HttpException({ statusCode: 429, message: g.reason, retryAt: g.until.toISOString() }, 429);
     }
 
-    if (!dryRun && !(await this.acquireLock(ctx?.email ?? 'scheduler', opts.trigger === 'SCHEDULE'))) {
+    if (!dryRun && !(await this.acquireLock(ctx?.email ?? 'scheduler', opts.trigger === 'SCHEDULE', opts.intraday === true))) {
       throw new ConflictException('A market data run is already in progress. Wait for it to finish.');
     }
     try {
@@ -238,6 +266,10 @@ export class MarketSyncService {
   ): Promise<RunSummary> {
     const { cfg, started } = o;
     const fctx: FetchContext = { delayMs: cfg.requestDelayMs, now: started, memo: new Map(), lastRequestAt: new Map() };
+    if (!o.dryRun) {
+      const wd = harareWeekday(started);
+      fctx.snapshotDue = wd >= 1 && wd <= 5 && harareMinutes(started) >= SNAPSHOT_FROM_MINUTES && (await this.readState()).lastSnapshotDay !== harareDate(started);
+    }
 
     // 1. read every source (one after the other; each adapter makes at most one request per page)
     const reads: Array<{ source: MarketSource; fetch: SourceFetch | null; skipped: string | null; ms: number }> = [];
@@ -341,6 +373,8 @@ export class MarketSyncService {
       });
       return summary({ status: 'FAILED', error: `The prices could not be saved: ${reason}` });
     }
+    // the day's official snapshot is in: do not ask for it again until tomorrow (best effort; a failure only means one more try)
+    if (reads.some((r) => r.fetch?.extra?.officialSnapshot === true)) await this.patchState({ lastSnapshotDay: harareDate(started) }).catch(() => undefined);
     return summary();
   }
 
@@ -851,6 +885,7 @@ export class MarketSyncService {
     const okBy = new Map(success.map((r) => [r.sourceKey, r]));
     const detailsOf = (r: RunRow | undefined) => (r?.details && typeof r.details === 'object' ? r.details : {}) as Record<string, unknown>;
     const next = nextRunAt(schedule, now);
+    const nextIntraday = nextIntradayAt(schedule, state.lastIntradayStartedAt, now);
 
     const sources = MARKET_SOURCES.map((s) => {
       const last = lastBy.get(s.key);
@@ -870,12 +905,14 @@ export class MarketSyncService {
         status: chip,
         lastRun: last ? { id: last.id, trigger: last.trigger, startedAt: last.startedAt, finishedAt: last.finishedAt, durationMs: last.durationMs, rowsRead: last.rowsRead, rowsWritten: last.rowsWritten, securitiesCreated: last.securitiesCreated, securitiesDeactivated: last.securitiesDeactivated, message: last.message, outcome, perExchange: d.perExchange ?? {}, pages: d.pages ?? [] } : null,
         lastSuccess: ok ? { startedAt: ok.startedAt, rowsRead: ok.rowsRead, rowsWritten: ok.rowsWritten } : null,
-        nextScheduledRun: schedule.enabled && enabled ? next : null,
+        nextScheduledRun: schedule.enabled && enabled ? (s.cadence === 'INTRADAY' && schedule.intraday.enabled ? nextIntraday : next) : null,
+        ...(s.cadence === 'INTRADAY' ? { cadence: 'INTRADAY' as const } : {}),
         runBlockedUntil: g ? g.until.toISOString() : null,
         runBlockedReason: g?.reason ?? null,
         capabilities: { history: s.capabilities.history },
         terms: s.policy.terms,
         ...(s.key === 'AFRICAN_FINANCIALS' ? { accessConfigured: accessConfigured() } : {}),
+        ...(s.key === 'MANSA_API' ? { accessConfigured: mansaConfigured() } : {}),
       };
     });
 
@@ -909,6 +946,8 @@ export class MarketSyncService {
       ? { runId: snapRun.id, at: snapRun.startedAt, via: snapRun.sourceKey === PAGE_IMPORT_KEY ? (snapsOf(snapRun)[0]?.via ?? 'UPLOAD') : 'SERVER_FETCH', by: snapUser?.name ?? null, trigger: snapRun.trigger, pages: snapsOf(snapRun) }
       : null;
 
+    const latestSnapshot = await this.mansaSnapshot();
+
     const take = <T>(f: (d: Record<string, unknown>) => T[] | undefined): T[] => latest.flatMap((r) => f(detailsOf(r)) ?? []);
     const discrepancies = take<unknown>((d) => d.discrepancies as unknown[] | undefined).slice(0, 20);
     const conflicts = take<{ ticker: string; source: string }>((d) => d.conflicts as Array<{ ticker: string; source: string }> | undefined);
@@ -931,16 +970,43 @@ export class MarketSyncService {
         nextRunAt: next,
         isDefault: schedule.enabled && schedule.hourUtc === DEFAULT_SCHEDULE.hourUtc && schedule.minuteUtc === DEFAULT_SCHEDULE.minuteUtc,
         lastScheduledStartedAt: state.lastScheduledStartedAt,
+        intraday: { ...schedule.intraday, nextRunAt: nextIntraday, lastStartedAt: state.lastIntradayStartedAt },
       },
       settings: cfg,
       sources,
       exchanges,
       /** The newest African Financials page held (market date, when and how it arrived, the ZWG rate and index readings: recorded only, never applied). */
       latestPage,
+      /** The newest Mansa API market snapshot: top gainers and losers from every read, plus the official status, index and movers taken once a day (recorded only). */
+      latestSnapshot,
       discrepancies,
       conflicts: conflicts.slice(0, MAX_LIST),
       index: idx,
       history: { supported: false, message: 'No source offers price history: daily snapshots accumulate from the first run.' },
+    };
+  }
+
+  /** The newest Mansa snapshot (local movers from the latest good run) with the official figures of the latest run that took them. Null before the first read. */
+  private async mansaSnapshot() {
+    const [latest, official] = await Promise.all([
+      this.prisma.marketSourceRun.findFirst({ where: { sourceKey: 'MANSA_API', status: { in: ['SUCCESS', 'PARTIAL'] } }, orderBy: { startedAt: 'desc' }, select: { startedAt: true, details: true } }),
+      this.prisma.marketSourceRun.findFirst({ where: { sourceKey: 'MANSA_API', details: { path: ['officialSnapshot'], equals: true } }, orderBy: { startedAt: 'desc' }, select: { startedAt: true, details: true } }),
+    ]);
+    type Board = Record<string, unknown> & { exchange?: string };
+    const boardsOf = (r: typeof latest): Board[] => {
+      const sn = (r?.details as { snapshot?: { boards?: Board[] } } | null)?.snapshot;
+      return Array.isArray(sn?.boards) ? sn!.boards! : [];
+    };
+    const now = boardsOf(latest);
+    if (!latest || !now.length) return null;
+    const off = boardsOf(official);
+    return {
+      at: latest.startedAt,
+      officialAt: official?.startedAt ?? null,
+      boards: now.map((b) => {
+        const o = off.find((x) => x.exchange === b.exchange);
+        return { ...b, official: o?.official ?? null, officialMovers: o?.officialMovers ?? null };
+      }),
     };
   }
 

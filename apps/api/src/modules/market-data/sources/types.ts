@@ -43,6 +43,8 @@ export interface SourceRow {
   rawSource: string;
   /** The site marks the row as not traded recently. Informational. */
   stale?: boolean;
+  /** The source may name and classify NEW securities but never renames or re-sectors one that already exists (feeds with upper-case or short names). */
+  fillOnly?: boolean;
 }
 
 export interface PageReport {
@@ -84,6 +86,8 @@ export interface FetchContext {
   memo: Map<string, unknown>;
   /** Per-run time of the last request to each host (for the polite delay). */
   lastRequestAt: Map<string, number>;
+  /** Set by the sync service: the once-a-day official market snapshot (extra API calls) has not been taken today and the market has closed. */
+  snapshotDue?: boolean;
 }
 
 export interface MarketSource {
@@ -106,6 +110,10 @@ export interface MarketSource {
     terms: string;
   };
   readonly capabilities: { history: boolean };
+  /** `INTRADAY`: also read by the intraday job (an API that refreshes during the day). Every other source is read once a day by the daily run. */
+  readonly cadence?: 'INTRADAY';
+  /** Optional: false when the source needs server configuration it does not have (an API key). The intraday job then skips it instead of logging a failed run every tick. */
+  isReady?(): boolean;
   /** Identity of every listed security. Shares the page read with `fetchQuotes`. */
   fetchListings(ctx: FetchContext): Promise<Omit<SourceFetch, 'rows'> & { listings: Listing[] }>;
   fetchQuotes(ctx: FetchContext): Promise<SourceFetch>;
@@ -120,6 +128,7 @@ export const SOURCE_LABELS = {
   AFRICAN_FINANCIALS_ZSE: 'AfricanFinancials ZSE',
   AFRICAN_FINANCIALS_VFEX: 'AfricanFinancials VFEX',
   AFX_KWAYISI: 'afx.kwayisi.org',
+  MANSA_API: 'Mansa API',
   MANUAL_PASTE: 'Manual paste (African Financials)',
 } as const;
 
@@ -134,13 +143,15 @@ export const PAGE_IMPORT_LABEL = 'African Financials (page import)';
 
 /**
  * Precedence of a stored price source label (lower wins): ZSE website, African Markets, African Financials (and the manual paste of its
- * table), afx.kwayisi.org, then anything else a person imported, then seeded demonstration data.
+ * table), Mansa API, afx.kwayisi.org, then anything else a person imported, then seeded demonstration data.
  */
 export function precedenceOf(label: string | null | undefined): number {
   const l = (label ?? '').toLowerCase();
   if (l.startsWith('zse website')) return 1;
   if (l.startsWith('african markets')) return 2;
   if (l.startsWith('africanfinancials') || l.startsWith('manual paste')) return 3;
+  // Mansa API: a licensed feed, but its VFEX closes were seen one trading day behind African Financials, so a page for the same day wins
+  if (l.startsWith('mansa')) return 3.5;
   if (l.startsWith('afx.kwayisi')) return 4;
   if (l.includes('seed') || l.includes('synthetic')) return 9;
   return 5;

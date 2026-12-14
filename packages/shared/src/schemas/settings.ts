@@ -142,9 +142,9 @@ export const navPolicySchema = z.object({
 /**
  * Market data source adapters (apps/api/src/modules/market-data/sources). `enabled` lists the adapters that take part in the scheduled run and in
  * "Run now (all)"; a disabled adapter can still be run by hand from its own row. Precedence when two sources quote the same ticker and date is
- * fixed in code (ZSE_PUBLIC, AFRICAN_MARKETS, AFRICAN_FINANCIALS, AFX_KWAYISI).
+ * fixed in code (ZSE_PUBLIC, AFRICAN_MARKETS, AFRICAN_FINANCIALS, MANSA_API, AFX_KWAYISI).
  */
-export const MARKET_SOURCE_KEYS = ['ZSE_PUBLIC', 'AFRICAN_MARKETS', 'AFRICAN_FINANCIALS', 'AFX_KWAYISI'] as const;
+export const MARKET_SOURCE_KEYS = ['ZSE_PUBLIC', 'AFRICAN_MARKETS', 'AFRICAN_FINANCIALS', 'MANSA_API', 'AFX_KWAYISI'] as const;
 export type MarketSourceKey = (typeof MARKET_SOURCE_KEYS)[number];
 export const marketSourcesSchema = z.object({
   enabled: z.array(z.enum(MARKET_SOURCE_KEYS)).default([...MARKET_SOURCE_KEYS]),

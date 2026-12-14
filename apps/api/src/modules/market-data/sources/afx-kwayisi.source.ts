@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { canonicalStem } from './aliases';
 import { endpoint, pageReport, politeGet } from './http';
 import { harareDate, looseDate, numberFrom, readTables, stripHtml, type TableRow } from './html';
 import { SOURCE_LABELS, combinePages, type Exchange, type FetchContext, type Listing, type MarketSource, type PageReport, type SourceFetch, type SourceRow } from './types';
@@ -135,7 +136,7 @@ export function parseZsePage(html: string, now: Date): { rows: SourceRow[]; inde
       warnings.push(`${stem}: no usable price`);
       continue;
     }
-    const ticker = `${stem}.ZW`;
+    const ticker = `${canonicalStem('ZSE', stem)}.ZW`;
     if (seen.has(ticker)) continue;
     seen.add(ticker);
     const isStale = /\bss\b/.test(r.attrs);

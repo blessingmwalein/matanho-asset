@@ -274,7 +274,8 @@ export function planRun(rows: Array<SourceRow & { ticker: string; sourceKey: str
     const masterDiffers = !existing.lastPrice.eq(r.close) || existingPriceDate !== r.quoteDate || existing.priceSource !== r.rawSource;
     // names, exchange and sector are only changed by a source at least as authoritative as the one that last wrote the security, and never by the
     // lowest-precedence aggregator (afx.kwayisi.org): it may only FILL a missing sector or exchange, so a rename does not flip between sources
-    const mayDescribe = masterRank >= R && R <= 3;
+    // (a `fillOnly` source, such as the Mansa API with its upper-case names, names only the securities it creates)
+    const mayDescribe = r.fillOnly !== true && masterRank >= R && R <= 3;
     const newName = mayDescribe && r.name.trim() ? r.name : existing.name;
     const newExchange = mayDescribe || !existing.exchange ? r.exchange : existing.exchange;
     const newSector = mayDescribe && r.sector ? r.sector : (existing.sector ?? r.sector ?? null);

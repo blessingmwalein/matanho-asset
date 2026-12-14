@@ -21,6 +21,16 @@ const scheduleSchema = z
     hourUtc: z.number().int().min(0).max(23).optional(),
     minuteUtc: z.number().int().min(0).max(59).optional(),
     weekdaysOnly: z.boolean().optional(),
+    /** The intraday refresh of the API source (Mansa): on/off, every 15 to 120 minutes, inside a Harare time window. */
+    intraday: z
+      .object({
+        enabled: z.boolean().optional(),
+        everyMinutes: z.number().int().min(15).max(120).optional(),
+        from: z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').optional(),
+        to: z.string().regex(/^([01]?\d|2[0-3]):[0-5]\d$/, 'Use HH:MM').optional(),
+      })
+      .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one intraday field')
+      .optional(),
   })
   .refine((v) => Object.values(v).some((x) => x !== undefined), 'Provide at least one field to update');
 const runsQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) });

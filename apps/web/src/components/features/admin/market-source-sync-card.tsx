@@ -18,7 +18,7 @@ import { CaptureBookmarklet } from '@/components/features/market-data/capture';
 import { PageImportDialog } from '@/components/features/market-data/page-import-dialog';
 import { PasteTableDialog } from '@/components/features/market-data/paste-table-dialog';
 import { SourceStatusChip, useRunSources, useSourceRuns, useSourcesStatus } from '@/components/features/market-data/sources';
-import { MARKET_KEYS, VIA_LABEL, csvCell, downloadText, type ExchangeCode, type PageVia, type SourceRunRow, type SourcesStatus } from '@/components/features/market-data/types';
+import { MARKET_KEYS, VIA_LABEL, csvCell, downloadText, type ExchangeCode, type PageVia, type SnapshotBoard, type SnapshotMover, type SourceRunRow, type SourcesStatus } from '@/components/features/market-data/types';
 
 const TH = 'h-[38px] px-3 text-left text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568] whitespace-nowrap';
 const secs = (ms: number | null) => (ms === null ? '-' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -26,6 +26,61 @@ const secs = (ms: number | null) => (ms === null ? '-' : ms < 1000 ? `${ms} ms` 
 const catHour = (hourUtc: number) => (hourUtc + 2) % 24;
 const utcHour = (cat: number) => (cat + 22) % 24;
 const pad = (n: number) => String(n).padStart(2, '0');
+const pct = (v: number | null) => (v === null ? '-' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`);
+const px = (v: number | null) => (v === null ? '-' : v >= 100 ? v.toFixed(2) : v >= 1 ? v.toFixed(3) : v.toPrecision(3));
+
+/** Top movers of one exchange, as a compact list (the API's own movers once taken after the close, else those computed from the latest read). */
+function MoverList({ title, tone, rows }: { title: string; tone: 'up' | 'down'; rows: SnapshotMover[] }) {
+  return (
+    <div className="min-w-[150px] flex-1">
+      <div className={cn('text-[11px] font-bold uppercase tracking-[0.08em]', tone === 'up' ? 'text-[#087a61]' : 'text-[#b32b43]')}>{title}</div>
+      {rows.length ? (
+        rows.map((m) => (
+          <div key={m.ticker} className="flex items-baseline justify-between gap-2 text-[12.5px]">
+            <span className="font-semibold text-foreground" title={m.name}>{m.ticker.replace(/\.(ZW|VX)$/, '')}</span>
+            <span className="num text-[#5a677c]">{px(m.price)}</span>
+            <span className={cn('num w-[58px] text-right font-semibold', tone === 'up' ? 'text-[#087a61]' : 'text-[#b32b43]')}>{pct(m.changePct)}</span>
+          </div>
+        ))
+      ) : (
+        <div className="text-[12.5px] text-[#6d7a8f]">None</div>
+      )}
+    </div>
+  );
+}
+
+function SnapshotCard({ b }: { b: SnapshotBoard }) {
+  const o = b.official;
+  const om = b.officialMovers && !b.officialMovers.stale && b.officialMovers.gainers.length + b.officialMovers.losers.length > 0 ? b.officialMovers : null;
+  const g = (om?.gainers ?? b.gainers).slice(0, 3);
+  const l = (om?.losers ?? b.losers).slice(0, 3);
+  return (
+    <div className="min-w-[280px] flex-1 rounded-[10px] border border-[#e8edf5] px-3 py-2.5" data-testid={`snapshot-${b.exchange}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <span className="text-[13px] font-bold text-foreground">{b.exchange}</span>
+        <span className="text-[11.5px] text-[#6d7a8f]">
+          {o?.status ? `Market ${o.status}` : ''}
+          {b.asOf ? `${o?.status ? ' · ' : ''}prices as of ${formatDateTime(b.asOf)}` : ''}
+        </span>
+      </div>
+      <div className="mt-0.5 text-[12.5px] text-[#44516b]">
+        <span className="num font-semibold text-[#087a61]">{o?.gainersCount ?? b.advancers}</span> up · <span className="num font-semibold text-[#b32b43]">{o?.losersCount ?? b.decliners}</span> down
+        {o?.gainersCount == null ? ` · ${b.unchanged} unchanged` : ''}
+        {o?.indexName && o.indexValue !== null ? (
+          <>
+            {' · '}
+            {o.indexName} <span className="num font-semibold">{o.indexValue.toLocaleString('en-GB', { maximumFractionDigits: 2 })}</span>
+            {o.indexChangePct !== null ? ` (${pct(o.indexChangePct)})` : ''}
+          </>
+        ) : null}
+      </div>
+      <div className="mt-2 flex flex-wrap gap-4">
+        <MoverList title="Top gainers" tone="up" rows={g} />
+        <MoverList title="Top losers" tone="down" rows={l} />
+      </div>
+    </div>
+  );
+}
 const FEED: Record<SourcesStatus['exchanges'][number]['feed'], { label: string; tone: 'green' | 'red' | 'violet' | 'grey' }> = {
   OK: { label: 'Receiving prices', tone: 'green' },
   BLOCKED: { label: 'Blocked', tone: 'red' },
@@ -54,6 +109,7 @@ export function MarketSourceSyncCard() {
   const [paste, setPaste] = React.useState<ExchangeCode | null>(null);
   const [pageImport, setPageImport] = React.useState(false);
   const [draft, setDraft] = React.useState({ time: '16:30', weekdaysOnly: true });
+  const [idraft, setIdraft] = React.useState({ enabled: true, every: '30', from: '09:00', to: '16:30' });
   const d = status.data;
 
   React.useEffect(() => {
@@ -61,8 +117,13 @@ export function MarketSourceSyncCard() {
     setDraft({ time: `${pad(catHour(d.schedule.hourUtc))}:${pad(d.schedule.minuteUtc)}`, weekdaysOnly: d.schedule.weekdaysOnly });
   }, [d?.schedule.hourUtc, d?.schedule.minuteUtc, d?.schedule.weekdaysOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const si = d?.schedule.intraday;
+  React.useEffect(() => {
+    if (si) setIdraft({ enabled: si.enabled, every: String(si.everyMinutes), from: si.from, to: si.to });
+  }, [si?.enabled, si?.everyMinutes, si?.from, si?.to]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const saveSchedule = useMutation({
-    mutationFn: (body: { enabled?: boolean; hourUtc?: number; minuteUtc?: number; weekdaysOnly?: boolean }) => api('/market-data/sources/schedule', { method: 'PATCH', body }),
+    mutationFn: (body: { enabled?: boolean; hourUtc?: number; minuteUtc?: number; weekdaysOnly?: boolean; intraday?: { enabled?: boolean; everyMinutes?: number; from?: string; to?: string } }) => api('/market-data/sources/schedule', { method: 'PATCH', body }),
     onSuccess: async (_r, v) => {
       await qc.invalidateQueries({ queryKey: MARKET_KEYS.sourcesStatus });
       toast.success(v.enabled === false ? 'Schedule paused' : v.enabled === true && Object.keys(v).length === 1 ? 'Schedule resumed' : 'Schedule saved');
@@ -96,6 +157,9 @@ export function MarketSourceSyncCard() {
   const busy = run.isPending || !!d?.running;
   const priced = d?.exchanges.filter((e) => e.exchange === 'ZSE' || e.exchange === 'VFEX').reduce((a, e) => a + e.priced7, 0) ?? 0;
   const scheduleDirty = !!d && (draft.time !== `${pad(catHour(d.schedule.hourUtc))}:${pad(d.schedule.minuteUtc)}` || draft.weekdaysOnly !== d.schedule.weekdaysOnly);
+  const intradayDirty = !!si && (idraft.enabled !== si.enabled || Number(idraft.every) !== si.everyMinutes || idraft.from !== si.from || idraft.to !== si.to);
+  const intradaySources = d?.sources.filter((x) => x.cadence === 'INTRADAY') ?? [];
+  const intradayActive = intradaySources.some((x) => x.enabled);
   const conflicts = d ? [...new Map(d.conflicts.map((c) => [`${c.ticker}|${c.source}`, c])).values()] : [];
 
   const toggleSource = (key: string, on: boolean) => {
@@ -116,7 +180,7 @@ export function MarketSourceSyncCard() {
       <OsCardHeader
         eyebrow="Market data sources"
         title="Source status, schedule and manual routes"
-        description="Prices come from the open sources below, merged by precedence: ZSE website, African Markets, African Financials, afx.kwayisi.org. Each source is read at most once per page per run. When a site blocks the server, a person can hand over the page: Import page, or the one-click capture."
+        description="Prices come from the sources below, merged by precedence: ZSE website, African Markets, African Financials (a page handed over), the Mansa API (read during market hours), afx.kwayisi.org. Each source is read at most once per page per run. When a site blocks the server, a person can hand over the page: Import page, or the one-click capture."
         actions={
           <OsButton tone="primary" onClick={() => run.mutate(null)} disabled={busy || !d} loading={run.isPending && run.variables === null}>
             <RefreshCw className={cn(d?.running && 'animate-spin')} /> Run all now
@@ -174,6 +238,56 @@ export function MarketSourceSyncCard() {
                 <Pause /> Pause
               </OsButton>
             </div>
+          </div>
+        )}
+
+        {/* intraday refresh of the API source */}
+        {d && !d.schedule.paused && si && intradaySources.length > 0 && (
+          <div className="flex flex-wrap items-end justify-between gap-4 rounded-[12px] border border-[#e1e7f0] bg-[#fbfcfe] px-4 py-3" data-testid="intraday">
+            <div className="text-[13px] leading-relaxed text-[#44516b]">
+              <div>
+                <StatusChip tone={si.enabled && intradayActive ? 'green' : 'grey'} className="mr-2 h-[24px]">
+                  {!si.enabled ? 'Intraday off' : intradayActive ? 'Intraday on' : 'Intraday waiting'}
+                </StatusChip>
+                {intradaySources.map((x) => x.label).join(', ')}: every <span className="num font-semibold">{si.everyMinutes} min</span> on weekdays, <span className="num font-semibold">{si.from} to {si.to} CAT</span>. About {Math.ceil(((Number(si.to.slice(0, 2)) * 60 + Number(si.to.slice(3))) - (Number(si.from.slice(0, 2)) * 60 + Number(si.from.slice(3)))) / si.everyMinutes) + 1} runs a day, 2 requests each, inside the 100 a day of the free plan.
+              </div>
+              <div className="mt-1">
+                Next: <span className="num font-semibold">{si.enabled && intradayActive && si.nextRunAt ? formatDateTime(si.nextRunAt) : '-'}</span>
+                {si.enabled && !intradayActive && <span className="ml-3 font-semibold text-[#8c5a0b]">Switch the source on in the table below to start it.</span>}
+                {si.lastStartedAt && <span className="ml-3 text-[#6d7a8f]">Last: {formatDateTime(si.lastStartedAt)}</span>}
+              </div>
+            </div>
+            {canRun && (
+              <div className="flex flex-wrap items-end gap-3">
+                <label className="flex items-center gap-2 pb-2 text-[13px]">
+                  <Switch checked={idraft.enabled} onCheckedChange={(v) => setIdraft((x) => ({ ...x, enabled: v }))} disabled={saveSchedule.isPending} aria-label="Intraday refresh on or off" />
+                  On
+                </label>
+                <div className="grid gap-1">
+                  <Label htmlFor="ms-every">Every (min)</Label>
+                  <Input id="ms-every" type="number" min={15} max={120} step={5} value={idraft.every} disabled={saveSchedule.isPending} onChange={(e) => setIdraft((x) => ({ ...x, every: e.target.value }))} className="w-[90px]" />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="ms-from">From (CAT)</Label>
+                  <Input id="ms-from" type="time" value={idraft.from} disabled={saveSchedule.isPending} onChange={(e) => setIdraft((x) => ({ ...x, from: e.target.value }))} className="w-[110px]" />
+                </div>
+                <div className="grid gap-1">
+                  <Label htmlFor="ms-to">To (CAT)</Label>
+                  <Input id="ms-to" type="time" value={idraft.to} disabled={saveSchedule.isPending} onChange={(e) => setIdraft((x) => ({ ...x, to: e.target.value }))} className="w-[110px]" />
+                </div>
+                <OsButton
+                  onClick={() => {
+                    const every = Number(idraft.every);
+                    if (!Number.isInteger(every) || every < 15 || every > 120) return toast.error('Every must be 15 to 120 minutes');
+                    if (!idraft.from || !idraft.to || idraft.from >= idraft.to) return toast.error('The window must start before it ends');
+                    saveSchedule.mutate({ intraday: { enabled: idraft.enabled, everyMinutes: every, from: idraft.from, to: idraft.to } });
+                  }}
+                  disabled={!intradayDirty || saveSchedule.isPending}
+                >
+                  Save intraday
+                </OsButton>
+              </div>
+            )}
           </div>
         )}
 
@@ -261,6 +375,11 @@ export function MarketSourceSyncCard() {
                   <td className="max-w-[300px] px-3 py-3 text-[#44516b]">
                     {s.lastRun?.message ?? (s.status === 'NEVER_RUN' ? 'Not run yet.' : s.status === 'PAUSED' ? 'Not part of the scheduled run.' : 'Read normally.')}
                     {s.runBlockedReason && <div className="mt-1 text-[11.5px] text-[#8c5a0b]">{s.runBlockedReason}</div>}
+                    {s.key === 'MANSA_API' && (
+                      <div className={cn('mt-1 text-[11.5px]', s.accessConfigured ? 'font-semibold text-[#087a61]' : 'font-semibold text-[#8c5a0b]')} data-testid="mansa-key">
+                        {s.accessConfigured ? 'API key configured on the server.' : 'API key missing: ask the administrator to set MANSA_API_KEY on the server.'}
+                      </div>
+                    )}
                     {s.status === 'BLOCKED' && (
                       <div className="mt-1 text-[11.5px] text-[#6d7a8f]">
                         The site's bot protection answers the server, and the app does not try to get past it. Permission from the site (an API key or an allowed server address) or an official feed (ZSE Data Direct) lets this run by itself. Until then: Import page, the one-click capture, Paste table or the CSV import.
@@ -302,6 +421,23 @@ export function MarketSourceSyncCard() {
               const lines = d.latestPage.pages.flatMap((p) => [...p.rates, ...p.indices]).map((r) => `${r.label} ${r.value}${r.change ? ` (${r.change})` : ''}`).filter((t) => (seen.has(t) ? false : (seen.add(t), true)));
               return lines.length ? <div className="mt-0.5 text-[#5a677c]">Recorded, not applied: {lines.join(' · ')}.</div> : null;
             })()}
+          </div>
+        )}
+
+        {/* the Mansa market snapshot: movers from the latest read, official figures once a day (recorded only) */}
+        {d?.latestSnapshot && d.latestSnapshot.boards.length > 0 && (
+          <div className="rounded-[12px] border border-[#e1e7f0] px-4 py-3" data-testid="market-snapshot">
+            <div className="text-[13px] font-bold text-foreground">Market snapshot (Mansa API)</div>
+            <div className="mb-2 text-[12px] text-[#6d7a8f]">
+              Read {formatDateTime(d.latestSnapshot.at)}.{' '}
+              {d.latestSnapshot.officialAt ? `Market status, index and official movers as of ${formatDateTime(d.latestSnapshot.officialAt)} (taken once a day after the close). ` : 'Market status, index and official movers are taken once a day after the 16:00 close. '}
+              Recorded only: nothing here changes a price.
+            </div>
+            <div className="flex flex-wrap gap-3">
+              {d.latestSnapshot.boards.map((b) => (
+                <SnapshotCard key={b.exchange} b={b} />
+              ))}
+            </div>
           </div>
         )}
 

@@ -108,6 +108,8 @@ export interface SourcesStatus {
     nextRunAt: string | null;
     isDefault: boolean;
     lastScheduledStartedAt: string | null;
+    /** The intraday refresh of the API source (Mansa): weekdays, Harare time window, every N minutes. */
+    intraday: { enabled: boolean; everyMinutes: number; from: string; to: string; nextRunAt: string | null; lastStartedAt: string | null };
   };
   settings: { enabled: string[]; discrepancyPct: number; missedSyncLimit: number; requestDelayMs: number };
   sources: Array<{
@@ -139,16 +141,48 @@ export interface SourcesStatus {
     runBlockedReason: string | null;
     capabilities: { history: boolean };
     terms: string;
-    /** African Financials only: true when an access header agreed with the site's owner is configured on the server */
+    /** African Financials: an access header agreed with the site's owner; Mansa API: the API key. True when configured on the server (the value is never sent). */
     accessConfigured?: boolean;
+    /** `INTRADAY`: also read by the intraday job. */
+    cadence?: 'INTRADAY';
   }>;
   /** The newest African Financials page the app holds, however it arrived. Rates and indices are recorded readings, never applied. */
   latestPage: LatestPage | null;
+  /** The newest Mansa API market snapshot (recorded only). */
+  latestSnapshot: MarketSnapshot | null;
   exchanges: Array<{ exchange: string; active: number; priced7: number; latest: string | null; feed: 'OK' | 'BLOCKED' | 'UNAVAILABLE' | 'NONE'; message: string | null; sources: string[] }>;
   discrepancies: SourceDiscrepancy[];
   conflicts: SourceConflict[];
   index: { name: string; date: string | null; value: string | null; change: string | null; ytdChange: string | null; ytdPct: string | null; marketCap: { currency: string; text: string; value: number } | null } | null;
   history: { supported: boolean; message: string };
+}
+
+export interface SnapshotMover {
+  ticker: string;
+  name: string;
+  price: number | null;
+  changePct: number | null;
+}
+
+export interface SnapshotBoard {
+  exchange: ExchangeCode;
+  asOf: string | null;
+  stocks: number;
+  advancers: number;
+  decliners: number;
+  unchanged: number;
+  /** computed from the stock list of the latest read */
+  gainers: SnapshotMover[];
+  losers: SnapshotMover[];
+  /** the exchange summary and movers the API publishes, taken once a day after the close; null until then */
+  official: { status: string | null; asOf: string | null; tradingHours: string | null; indexName: string | null; indexValue: number | null; indexChange: number | null; indexChangePct: number | null; marketCap: number | null; ytdChange: number | null; gainersCount: number | null; losersCount: number | null; stocksCount: number | null } | null;
+  officialMovers: { gainers: SnapshotMover[]; losers: SnapshotMover[]; status: string | null; stale: boolean } | null;
+}
+
+export interface MarketSnapshot {
+  at: string;
+  officialAt: string | null;
+  boards: SnapshotBoard[];
 }
 
 /** GET /market-data/sources/runs */
