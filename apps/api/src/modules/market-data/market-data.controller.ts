@@ -1,5 +1,6 @@
-import { Body, Controller, Get, Param, Patch, Post, Query } from '@nestjs/common';
-import { ApiQuery, ApiTags } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Get, Param, Patch, Post, Query, UploadedFiles, UseInterceptors } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
+import { ApiConsumes, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { P, priceImportSchema, revalueSchema } from '@nexus/shared';
 import { Perms } from '../../common/auth/decorators';
@@ -29,6 +30,23 @@ const pasteSchema = z.object({
   text: z.string().min(1, 'Paste the price table into the box').max(210_000, 'The pasted text is larger than 200 KB'),
   priceDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').optional(),
   priceInCents: z.boolean().optional().default(true),
+  dryRun: z.boolean().optional().default(true),
+});
+
+const PAGE_MAX_BYTES = 3 * 1024 * 1024;
+/** A browser capture: the price table (and the small rate/index tables) read from the page the person is looking at. `dryRun` defaults to TRUE: the preview writes nothing. */
+const captureSchema = z.object({
+  pages: z
+    .array(
+      z.object({
+        html: z.string().min(1).max(400_000, 'The captured table is larger than expected'),
+        title: z.string().trim().max(300).optional(),
+        url: z.string().trim().max(500).optional(),
+        capturedAt: z.string().trim().max(40).optional(),
+      }),
+    )
+    .min(1)
+    .max(2),
   dryRun: z.boolean().optional().default(true),
 });
 
@@ -86,6 +104,34 @@ export class MarketDataController {
   @ApiZodBody(pasteSchema)
   paste(@Ctx() ctx: RequestContext, @Body(new ZodPipe(pasteSchema)) body: z.infer<typeof pasteSchema>) {
     return this.sync.paste(ctx, body);
+  }
+
+  /**
+   * Import an African Financials share-prices page the person saved from their browser (Ctrl+S, one `.html` per exchange, at most two).
+   * The exchange is read from the page title. Multipart; `dryRun` (form field, default true) is the preview and writes nothing.
+   */
+  @Post('page-import')
+  @Perms(P.MARKET_IMPORT)
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FilesInterceptor('files', 2, { limits: { fileSize: PAGE_MAX_BYTES, files: 2 } }))
+  pageImport(@Ctx() ctx: RequestContext, @UploadedFiles() files: Express.Multer.File[] | undefined, @Body('dryRun') dryRun?: string) {
+    if (!files?.length) throw new BadRequestException('Choose the saved page (.html) to import');
+    const pages = files.map((f) => {
+      const name = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      if (!/\.html?$/i.test(name)) throw new BadRequestException(`${name}: only a saved web page (.html) can be imported`);
+      const text = f.buffer.toString('utf8');
+      if (!/<html|<table|<tbody/i.test(text.slice(0, 200_000))) throw new BadRequestException(`${name}: this does not look like a saved web page`);
+      return { html: text, via: 'UPLOAD' as const, fileName: name };
+    });
+    return this.sync.importPage(ctx, { pages, dryRun: dryRun === undefined ? true : !/^(false|0|no)$/i.test(dryRun.trim()) });
+  }
+
+  /** The same import for a capture made in the person's own browser (bookmarklet): the page's price table as HTML, plus the title and address of the page it was read from. */
+  @Post('page-capture')
+  @Perms(P.MARKET_IMPORT)
+  @ApiZodBody(captureSchema)
+  pageCapture(@Ctx() ctx: RequestContext, @Body(new ZodPipe(captureSchema)) body: z.infer<typeof captureSchema>) {
+    return this.sync.importPage(ctx, { dryRun: body.dryRun, pages: body.pages.map((p) => ({ html: p.html, via: 'BROWSER_CAPTURE' as const, title: p.title ?? null, url: p.url ?? null, capturedAt: p.capturedAt ?? null })) });
   }
 
   /** Per source: state, last run, last success, rows, duration, message, next scheduled run; per-exchange counts; schedule; latest discrepancies. */

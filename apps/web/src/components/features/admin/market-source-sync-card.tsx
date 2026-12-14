@@ -4,8 +4,8 @@ import * as React from 'react';
 import Link from 'next/link';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { ClipboardPaste, Download, FileUp, Pause, Play, RefreshCw } from 'lucide-react';
-import { P, formatDateTime, titleCase, type MarketSourcesSettings } from '@nexus/shared';
+import { ClipboardPaste, Download, FileUp, FileText, Pause, Play, RefreshCw } from 'lucide-react';
+import { P, formatDate, formatDateTime, titleCase, type MarketSourcesSettings } from '@nexus/shared';
 import { ApiError, api } from '@/lib/api';
 import { useCan } from '@/lib/session';
 import { cn } from '@/lib/utils';
@@ -14,9 +14,11 @@ import { Switch } from '@/components/ui/controls';
 import { Input, Label } from '@/components/ui/input';
 import { OsButton, OsCard, OsCardHeader, StatusChip } from '@/components/os/os-ui';
 import { Callout, SETTINGS_KEY } from '@/components/features/admin/settings-forms';
+import { CaptureBookmarklet } from '@/components/features/market-data/capture';
+import { PageImportDialog } from '@/components/features/market-data/page-import-dialog';
 import { PasteTableDialog } from '@/components/features/market-data/paste-table-dialog';
 import { SourceStatusChip, useRunSources, useSourceRuns, useSourcesStatus } from '@/components/features/market-data/sources';
-import { MARKET_KEYS, csvCell, downloadText, type ExchangeCode, type SourceRunRow, type SourcesStatus } from '@/components/features/market-data/types';
+import { MARKET_KEYS, VIA_LABEL, csvCell, downloadText, type ExchangeCode, type PageVia, type SourceRunRow, type SourcesStatus } from '@/components/features/market-data/types';
 
 const TH = 'h-[38px] px-3 text-left text-[11px] font-bold uppercase tracking-[0.08em] text-[#4a5568] whitespace-nowrap';
 const secs = (ms: number | null) => (ms === null ? '-' : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -50,6 +52,7 @@ export function MarketSourceSyncCard() {
   const runs = useSourceRuns(12, canRun);
   const run = useRunSources();
   const [paste, setPaste] = React.useState<ExchangeCode | null>(null);
+  const [pageImport, setPageImport] = React.useState(false);
   const [draft, setDraft] = React.useState({ time: '16:30', weekdaysOnly: true });
   const d = status.data;
 
@@ -103,8 +106,8 @@ export function MarketSourceSyncCard() {
   };
 
   const exportRuns = (rows: SourceRunRow[]) => {
-    const head = ['Started (CAT)', 'Source', 'Trigger', 'Status', 'Outcome', 'Rows read', 'Prices written', 'Securities created', 'Securities deactivated', 'Duration (ms)', 'Discrepancies', 'Currency conflicts', 'Message', 'Started by'];
-    const lines = rows.map((r) => [formatDateTime(r.startedAt), r.label, r.trigger, r.status, r.outcome ?? '', r.rowsRead, r.rowsWritten, r.securitiesCreated, r.securitiesDeactivated, r.durationMs ?? '', r.discrepancyCount, r.conflictCount, r.message ?? '', r.triggeredBy ?? ''].map(safe).join(','));
+    const head = ['Started (CAT)', 'Source', 'Trigger', 'Status', 'Outcome', 'Rows read', 'Prices written', 'Securities created', 'Securities deactivated', 'Duration (ms)', 'Discrepancies', 'Currency conflicts', 'Message', 'Started by', 'How the page arrived'];
+    const lines = rows.map((r) => [formatDateTime(r.startedAt), r.label, r.trigger, r.status, r.outcome ?? '', r.rowsRead, r.rowsWritten, r.securitiesCreated, r.securitiesDeactivated, r.durationMs ?? '', r.discrepancyCount, r.conflictCount, r.message ?? '', r.triggeredBy ?? '', r.acquisition ?? ''].map(safe).join(','));
     downloadText(`market-source-runs-${new Date().toISOString().slice(0, 10)}.csv`, `${head.map(csvCell).join(',')}\n${lines.join('\n')}\n`);
   };
 
@@ -113,7 +116,7 @@ export function MarketSourceSyncCard() {
       <OsCardHeader
         eyebrow="Market data sources"
         title="Source status, schedule and manual routes"
-        description="Prices come from the open sources below, merged by precedence: ZSE website, African Markets, African Financials, afx.kwayisi.org. Each source is read at most once per page per run."
+        description="Prices come from the open sources below, merged by precedence: ZSE website, African Markets, African Financials, afx.kwayisi.org. Each source is read at most once per page per run. When a site blocks the server, a person can hand over the page: Import page, or the one-click capture."
         actions={
           <OsButton tone="primary" onClick={() => run.mutate(null)} disabled={busy || !d} loading={run.isPending && run.variables === null}>
             <RefreshCw className={cn(d?.running && 'animate-spin')} /> Run all now
@@ -197,6 +200,9 @@ export function MarketSourceSyncCard() {
                     <div className="mt-2 text-[12.5px] leading-relaxed text-[#6f4a0a]">
                       {e.message}
                       <div className="mt-2 flex flex-wrap gap-2">
+                        <OsButton tone="primary" onClick={() => setPageImport(true)}>
+                          <FileText /> Import page
+                        </OsButton>
                         <OsButton onClick={() => setPaste(e.exchange as ExchangeCode)}>
                           <ClipboardPaste /> Paste table
                         </OsButton>
@@ -256,7 +262,10 @@ export function MarketSourceSyncCard() {
                     {s.lastRun?.message ?? (s.status === 'NEVER_RUN' ? 'Not run yet.' : s.status === 'PAUSED' ? 'Not part of the scheduled run.' : 'Read normally.')}
                     {s.runBlockedReason && <div className="mt-1 text-[11.5px] text-[#8c5a0b]">{s.runBlockedReason}</div>}
                     {s.status === 'BLOCKED' && (
-                      <div className="mt-1 text-[11.5px] text-[#6d7a8f]">Permission or an official feed (ZSE Data Direct) is needed; until then use Paste table or the CSV import.</div>
+                      <div className="mt-1 text-[11.5px] text-[#6d7a8f]">
+                        The site's bot protection answers the server, and the app does not try to get past it. Permission from the site (an API key or an allowed server address) or an official feed (ZSE Data Direct) lets this run by itself. Until then: Import page, the one-click capture, Paste table or the CSV import.
+                        {s.key === 'AFRICAN_FINANCIALS' && s.accessConfigured && <span className="mt-1 block font-semibold text-[#087a61]">An access header from the site is configured on the server.</span>}
+                      </div>
                     )}
                   </td>
                   <td className="px-3 py-3 text-right">
@@ -279,6 +288,22 @@ export function MarketSourceSyncCard() {
             </tbody>
           </table>
         </div>
+
+        {/* the newest African Financials page held, however it arrived */}
+        {d?.latestPage && (
+          <div className="rounded-[12px] border border-[#e1e7f0] px-4 py-3 text-[12.5px] leading-relaxed text-[#44516b]" data-testid="latest-page">
+            <div className="text-[13px] font-bold text-foreground">Latest African Financials page held</div>
+            <div className="mt-0.5">
+              {d.latestPage.pages.map((p) => `${p.exchange} ${p.marketDate ? formatDate(p.marketDate) : '-'} (${p.rowCount} prices)`).join(' · ')}. Received {formatDateTime(d.latestPage.at)} by {VIA_LABEL[d.latestPage.via as PageVia] ?? d.latestPage.via}
+              {d.latestPage.by ? `, ${d.latestPage.by}` : ''}. The page's price table is kept with the run.
+            </div>
+            {(() => {
+              const seen = new Set<string>();
+              const lines = d.latestPage.pages.flatMap((p) => [...p.rates, ...p.indices]).map((r) => `${r.label} ${r.value}${r.change ? ` (${r.change})` : ''}`).filter((t) => (seen.has(t) ? false : (seen.add(t), true)));
+              return lines.length ? <div className="mt-0.5 text-[#5a677c]">Recorded, not applied: {lines.join(' · ')}.</div> : null;
+            })()}
+          </div>
+        )}
 
         {/* index reading */}
         {d?.index && (
@@ -364,6 +389,9 @@ export function MarketSourceSyncCard() {
         {/* manual routes */}
         <div className="flex flex-wrap items-center gap-2">
           <span className="os-label text-[11px]">Manual routes</span>
+          <OsButton tone="primary" onClick={() => setPageImport(true)}>
+            <FileText /> Import African Financials page
+          </OsButton>
           <OsButton onClick={() => setPaste('ZSE')}>
             <ClipboardPaste /> Paste table: ZSE
           </OsButton>
@@ -376,6 +404,8 @@ export function MarketSourceSyncCard() {
             </Link>
           </OsButton>
         </div>
+
+        <CaptureBookmarklet />
 
         {/* run history */}
         <div className="rounded-[12px] border border-[#e1e7f0]">
@@ -406,7 +436,7 @@ export function MarketSourceSyncCard() {
                   <tr key={r.id} className="border-t border-[#eceff2]">
                     <td className="num px-3 py-2 whitespace-nowrap">{formatDateTime(r.startedAt)}</td>
                     <td className="px-3 py-2">{r.label}</td>
-                    <td className="px-3 py-2">{titleCase(r.trigger.toLowerCase())}{r.triggeredBy ? <div className="text-[11px] text-[#6d7a8f]">{r.triggeredBy}</div> : null}</td>
+                    <td className="px-3 py-2">{titleCase(r.trigger.toLowerCase())}{r.acquisition || r.triggeredBy ? <div className="text-[11px] text-[#6d7a8f]">{[r.acquisition ? VIA_LABEL[r.acquisition.split('+')[0] as PageVia] ?? null : null, r.triggeredBy].filter(Boolean).join(' · ')}</div> : null}</td>
                     <td className="px-3 py-2">
                       <SourceStatusChip status={r.outcome === 'OK' ? 'HEALTHY' : r.outcome === 'PARTIAL' ? 'PARTIAL' : r.outcome === 'UNAVAILABLE' ? 'UNAVAILABLE' : r.outcome === 'BLOCKED' ? 'BLOCKED' : r.status === 'SUCCESS' ? 'HEALTHY' : r.status === 'PARTIAL' ? 'PARTIAL' : 'FAILED'} className="h-[22px] px-2 text-[11.5px]" />
                     </td>
@@ -433,6 +463,7 @@ export function MarketSourceSyncCard() {
         </div>
       </div>
       {paste && <PasteTableDialog open exchange={paste} onOpenChange={(o) => !o && setPaste(null)} />}
+      <PageImportDialog open={pageImport} onOpenChange={setPageImport} />
     </OsCard>
   );
 }

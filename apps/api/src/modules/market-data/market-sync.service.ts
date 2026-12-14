@@ -10,8 +10,9 @@ import { SettingsService } from '../settings/settings.service';
 import { PASTE_MAX_BYTES, PASTE_MAX_ROWS, PasteError, parsePaste } from './paste';
 import { DEFAULT_SCHEDULE, SCHEDULE_KEY, STATE_KEY, dueNow, nextRunAt, parseSchedule, type Schedule } from './schedule';
 import { getSource, MARKET_SOURCES } from './sources/registry';
+import { accessConfigured, exchangeFromTitle, pageMetaOf, readPage, snapshotOf, titleOf, type Acquisition, type PageReading, type PageSnapshot } from './sources/african-financials.source';
 import { harareDate, harareWeekday } from './sources/html';
-import { SOURCE_LABELS, type Exchange, type FetchContext, type MarketSource, type PageReport, type SourceFetch, type SourceOutcome, type SourceRow } from './sources/types';
+import { PAGE_IMPORT_KEY, PAGE_IMPORT_LABEL, SOURCE_LABELS, type Exchange, type FetchContext, type MarketSource, type PageReport, type SourceFetch, type SourceOutcome, type SourceRow } from './sources/types';
 import { planRun, resolveRows, type ExistingSecurity, type Plan, type PlanInput, type PriorBar, type RowDecision } from './sync-plan';
 
 type Db = Prisma.TransactionClient;
@@ -523,13 +524,15 @@ export class MarketSyncService {
     plan: Plan,
     misses: MissResult | null,
     started: Date,
+    /** which run a price-source label belongs to (the page import maps every African Financials label to its own run) */
+    keyOf: (label: string) => string | null = labelToKey,
   ): Promise<Map<string, string>> {
     const ids = new Map<string, string>();
     let first = true;
     for (const s of rows) {
       if (s.status === 'SKIPPED') continue;
       const read = reads.find((r) => r.source.key === s.key)!;
-      const label = (l: string) => labelToKey(l);
+      const label = (l: string) => keyOf(l);
       const mine = <T>(list: T[], pick: (x: T) => string) => list.filter((x) => label(pick(x)) === s.key);
       const details = {
         runGroup,
@@ -696,6 +699,140 @@ export class MarketSyncService {
     return result;
   }
 
+  // ── African Financials page handed over by a person (upload / browser capture) ──
+
+  /**
+   * An African Financials share-prices page (ZSE and/or VFEX) that a person hands over: a saved `.html` page or a capture taken in their own
+   * browser. It is the same pipeline as the automatic read (parse, snapshot, plan, bulk write, run log) with the person as the acquisition
+   * step. `dryRun` is the preview: nothing is written. Never touches the network. The rows keep the African Financials price labels (same
+   * data and precedence as the automatic read) and the run is logged under `AF_PAGE_IMPORT`, with the importing user, the way the page
+   * arrived, its SHA-256 and the price table, so the source chip of the automatic read is not changed by a hand-over.
+   */
+  async importPage(
+    ctx: RequestContext,
+    input: { pages: Array<{ html: string; via: Exclude<Acquisition, 'SERVER_FETCH'>; fileName?: string | null; url?: string | null; title?: string | null; capturedAt?: string | null }>; dryRun: boolean },
+  ) {
+    if (!input.pages.length) throw new BadRequestException('Choose the saved page to import');
+    const now = new Date();
+    const started = Date.now();
+    const today = harareDate(now);
+    const warnings: string[] = [];
+    const seen = new Set<Exchange>();
+    const parts: Array<{ exchange: Exchange; reading: PageReading; snapshot: PageSnapshot; report: PageReport }> = [];
+    for (const p of input.pages) {
+      const fileName = p.fileName ? p.fileName.replace(/^.*[\\/]/, '').replace(/[\u0000-\u001f]/g, '').slice(0, 120) : null;
+      const where = fileName ?? p.url ?? 'The page';
+      if (p.via === 'BROWSER_CAPTURE') {
+        let host = '';
+        try {
+          host = new URL(p.url ?? '').hostname.toLowerCase();
+        } catch {
+          /* no usable address */
+        }
+        if (host !== 'africanfinancials.com' && !host.endsWith('.africanfinancials.com')) throw new BadRequestException('The capture must come from a page on africanfinancials.com');
+      }
+      const t = titleOf(p.html);
+      const exchange = exchangeFromTitle(p.title, t.title, t.canonical, p.url, fileName);
+      if (!exchange) throw new BadRequestException(`${where}: this is not the African Financials ZSE or VFEX share prices page. Save "Zimbabwe Stock Exchange (ZSE) Share Prices" or "Victoria Falls Stock Exchange (VFEX) Share Prices" and try again.`);
+      if (seen.has(exchange)) throw new BadRequestException(`Two pages for ${exchange}: choose one page per exchange`);
+      seen.add(exchange);
+      const reading = readPage(p.html, pageMetaOf(exchange));
+      if (p.title) reading.title = p.title.slice(0, 200);
+      if (!reading.rows.length) throw new BadRequestException(`${where}: no share prices found in the ${exchange} page${reading.rejected.length ? ` (${reading.rejected.length} rows had no usable price)` : ''}. Save the whole page (Ctrl+S) while the prices table is showing.`);
+      const asked = p.capturedAt ? new Date(p.capturedAt) : null;
+      const capturedAt = asked && !Number.isNaN(asked.getTime()) && asked.getTime() <= now.getTime() + 5 * 60_000 ? asked : now;
+      const snapshot = snapshotOf(reading, exchange, { via: p.via, url: p.url ?? null, fileName, capturedAt, raw: p.html });
+      const host = p.url ? (() => { try { return new URL(p.url).host; } catch { return 'browser capture'; } })() : 'uploaded file';
+      parts.push({ exchange, reading, snapshot, report: { page: exchange, url: p.url ?? fileName ?? '', host, status: null, outcome: 'OK', rows: reading.rows.length, ms: 0, message: null } });
+      warnings.push(...reading.rejected.map((r) => `${exchange} ${r.name}: ${r.reason}`));
+      if (reading.marketDate) {
+        const age = Math.round((Date.parse(today) - Date.parse(reading.marketDate)) / 86_400_000);
+        if (age > 7) warnings.push(`${exchange}: the newest price on this page is dated ${reading.marketDate}, ${age} days ago`);
+      }
+    }
+    const rows = parts.flatMap((p) => p.reading.rows);
+    const securities = await this.loadSecurities();
+    const cfg = await this.settings.get('marketdata.sources');
+    const resolved = resolveRows([{ sourceKey: PAGE_IMPORT_KEY, rows }], securities, warnings);
+    const plan = await this.planFor(resolved, securities, cfg.discrepancyPct, now);
+    plan.warnings.unshift(...warnings);
+    const st = plan.stats.get(PAGE_IMPORT_KEY);
+    const result = {
+      dryRun: input.dryRun,
+      pages: parts.map((p) => ({
+        exchange: p.exchange,
+        via: p.snapshot.via,
+        fileName: p.snapshot.fileName,
+        url: p.snapshot.url,
+        title: p.snapshot.title,
+        bytes: p.snapshot.bytes,
+        sha256: p.snapshot.sha256,
+        marketDate: p.snapshot.marketDate,
+        rowsFound: p.reading.rows.length,
+        rejected: p.reading.rejected,
+        zwgRate: p.snapshot.zwgRate,
+        rates: p.snapshot.rates,
+        indices: p.snapshot.indices,
+      })),
+      recognised: rows.length,
+      newSecurities: plan.creates.size,
+      pricesToInsert: st?.pricesInserted ?? 0,
+      pricesToUpdate: st?.pricesUpdated ?? 0,
+      unchanged: plan.decisions.filter((d) => d.status === 'UNCHANGED').length,
+      keptHigher: plan.decisions.filter((d) => d.status === 'KEPT_HIGHER').length,
+      conflicts: plan.conflicts,
+      rejected: plan.rejected,
+      warnings: plan.warnings,
+      rows: plan.decisions.map((d: RowDecision) => ({ exchange: d.exchange, ticker: d.ticker, name: d.name, currency: d.currency, price: d.price, volume: d.volume, quoteDate: d.quoteDate, status: d.status, existingCurrency: d.existingCurrency ?? null, existingPrice: d.existingPrice ?? null })),
+      runId: null as string | null,
+      written: { securitiesCreated: 0, pricesInserted: 0, pricesUpdated: 0 },
+    };
+    if (input.dryRun) return result;
+    if (!resolved.length || !plan.decisions.length) throw new BadRequestException('Nothing to import: no price in the page can be used (check the dates and the rejected list)');
+
+    if (!(await this.acquireLock(ctx.email, false))) throw new ConflictException('A market data run is already in progress. Wait for it to finish.');
+    try {
+      const runGroup = cuidLike();
+      const via = [...new Set(parts.map((p) => p.snapshot.via))].join('+');
+      const fetch: SourceFetch = { outcome: 'OK', message: null, rows, pages: parts.map((p) => p.report), warnings: warnings.slice(0, MAX_LIST), coverage: [], extra: { acquisition: via, snapshots: parts.map((p) => p.snapshot) } };
+      const read = { source: { key: PAGE_IMPORT_KEY, label: PAGE_IMPORT_LABEL } as unknown as MarketSource, fetch, skipped: null, ms: Date.now() - started };
+      const sums = this.summaries([read], plan, null);
+      sums[0]!.label = PAGE_IMPORT_LABEL;
+      await this.prisma.$transaction(
+        async (tx) => {
+          await this.writePlan(tx, plan, now, null);
+          const ids = await this.createRunRows(tx, ctx, 'MANUAL', runGroup, [read], sums, plan, null, now, () => PAGE_IMPORT_KEY);
+          result.runId = ids.get(PAGE_IMPORT_KEY) ?? null;
+          await this.audit.record(
+            {
+              ctx,
+              entityType: 'MarketSourceRun',
+              entityId: runGroup,
+              action: 'MARKET_SOURCE_RUN',
+              after: {
+                trigger: 'MANUAL',
+                source: PAGE_IMPORT_LABEL,
+                via,
+                pages: parts.map((p) => ({ exchange: p.exchange, sha256: p.snapshot.sha256, marketDate: p.snapshot.marketDate, rows: p.reading.rows.length })),
+                recognised: rows.length,
+                securitiesCreated: plan.creates.size,
+                pricesInserted: st?.pricesInserted ?? 0,
+                pricesUpdated: st?.pricesUpdated ?? 0,
+                currencyConflicts: plan.conflicts.map((c) => c.ticker),
+              },
+            },
+            tx,
+          );
+        },
+        { timeout: 120_000, maxWait: 10_000 },
+      );
+      result.written = { securitiesCreated: plan.creates.size, pricesInserted: st?.pricesInserted ?? 0, pricesUpdated: st?.pricesUpdated ?? 0 };
+    } finally {
+      await this.releaseLock().catch((e) => this.log.error(`Could not release the run lock: ${(e as Error).message}`));
+    }
+    return result;
+  }
+
   // ── status and history ──────────────────────────────────────────────────────
 
   async status() {
@@ -738,6 +875,7 @@ export class MarketSyncService {
         runBlockedReason: g?.reason ?? null,
         capabilities: { history: s.capabilities.history },
         terms: s.policy.terms,
+        ...(s.key === 'AFRICAN_FINANCIALS' ? { accessConfigured: accessConfigured() } : {}),
       };
     });
 
@@ -754,9 +892,22 @@ export class MarketSyncService {
       if (delivering) feed = 'OK';
       else if (reads.some((x) => detailsOf(x.last).outcome === 'BLOCKED')) feed = 'BLOCKED';
       else if (reads.length) feed = 'UNAVAILABLE';
-      if (c.exchange === 'VFEX' && feed !== 'OK') message = 'No open automatic source: African Financials answers the app with a bot challenge and the VFEX site data sits behind ZSE Data Direct. Use Paste table or the CSV price import.';
+      if (c.exchange === 'VFEX' && feed !== 'OK') message = 'No open automatic source: African Financials answers the app with a bot challenge and the VFEX site data sits behind ZSE Data Direct. Use Import page (a saved African Financials page or a capture from your browser), Paste table or the CSV price import.';
       return { ...c, feed, message, sources: listing.map((s) => s.key) };
     });
+
+    // the newest African Financials page the app holds, however it arrived (its own download, an upload or a browser capture)
+    const snapsOf = (r: RunRow | undefined): Array<Record<string, unknown>> => {
+      const s = detailsOf(r).snapshots;
+      return Array.isArray(s) ? (s as Array<Record<string, unknown>>).map(({ tableHtml: _t, ...rest }) => rest) : [];
+    };
+    const snapRun = [lastBy.get(PAGE_IMPORT_KEY), lastBy.get('AFRICAN_FINANCIALS')]
+      .filter((r): r is RunRow => !!r && snapsOf(r).length > 0)
+      .sort((a, b) => b.startedAt.getTime() - a.startedAt.getTime())[0];
+    const snapUser = snapRun?.triggeredById ? await this.prisma.user.findUnique({ where: { id: snapRun.triggeredById }, select: { name: true } }) : null;
+    const latestPage = snapRun
+      ? { runId: snapRun.id, at: snapRun.startedAt, via: snapRun.sourceKey === PAGE_IMPORT_KEY ? (snapsOf(snapRun)[0]?.via ?? 'UPLOAD') : 'SERVER_FETCH', by: snapUser?.name ?? null, trigger: snapRun.trigger, pages: snapsOf(snapRun) }
+      : null;
 
     const take = <T>(f: (d: Record<string, unknown>) => T[] | undefined): T[] => latest.flatMap((r) => f(detailsOf(r)) ?? []);
     const discrepancies = take<unknown>((d) => d.discrepancies as unknown[] | undefined).slice(0, 20);
@@ -784,6 +935,8 @@ export class MarketSyncService {
       settings: cfg,
       sources,
       exchanges,
+      /** The newest African Financials page held (market date, when and how it arrived, the ZWG rate and index readings: recorded only, never applied). */
+      latestPage,
       discrepancies,
       conflicts: conflicts.slice(0, MAX_LIST),
       index: idx,
@@ -817,7 +970,7 @@ export class MarketSyncService {
           id: r.id,
           runGroup: typeof d.runGroup === 'string' ? d.runGroup : null,
           sourceKey: r.sourceKey,
-          label: src?.label ?? (r.sourceKey === 'MANUAL_PASTE' ? SOURCE_LABELS.MANUAL_PASTE : r.sourceKey),
+          label: src?.label ?? (r.sourceKey === 'MANUAL_PASTE' ? SOURCE_LABELS.MANUAL_PASTE : r.sourceKey === PAGE_IMPORT_KEY ? PAGE_IMPORT_LABEL : r.sourceKey),
           trigger: r.trigger,
           status: r.status,
           outcome: typeof d.outcome === 'string' ? d.outcome : null,
@@ -834,6 +987,8 @@ export class MarketSyncService {
           discrepancyCount: Array.isArray(d.discrepancies) ? d.discrepancies.length : 0,
           conflictCount: Array.isArray(d.conflicts) ? d.conflicts.length : 0,
           warnings: Array.isArray(d.warnings) ? (d.warnings as string[]).slice(0, 5) : [],
+          /** how the page reached the app: SERVER_FETCH, UPLOAD, BROWSER_CAPTURE (null for the other sources) */
+          acquisition: typeof d.acquisition === 'string' ? d.acquisition : null,
         };
       }),
     };

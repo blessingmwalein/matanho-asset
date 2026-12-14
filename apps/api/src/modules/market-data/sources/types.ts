@@ -124,6 +124,15 @@ export const SOURCE_LABELS = {
 } as const;
 
 /**
+ * Run-log key of an African Financials page handed over by a person (an uploaded saved page or a capture from their own browser). It is NOT a
+ * source adapter: the rows keep the African Financials labels above (same data, same precedence, so a later automatic read of the same
+ * prices is a no-op), while the run is logged under its own key so the African Financials source chip stays truthful (an upload must not
+ * turn "blocked" into "healthy").
+ */
+export const PAGE_IMPORT_KEY = 'AF_PAGE_IMPORT';
+export const PAGE_IMPORT_LABEL = 'African Financials (page import)';
+
+/**
  * Precedence of a stored price source label (lower wins): ZSE website, African Markets, African Financials (and the manual paste of its
  * table), afx.kwayisi.org, then anything else a person imported, then seeded demonstration data.
  */

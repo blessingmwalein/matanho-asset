@@ -35,7 +35,7 @@ const MAINTENANCE_BODY = /we['’]?ll be back soon|undergoing (scheduled )?maint
  * Robots and terms: every adapter documents its terms in `MarketSource.policy.terms`. Nothing behind a login is ever requested. A
  * crawl-delay in robots.txt is honoured by the per-host gap above, one request per page per run, and the per-source daily cap.
  */
-export async function politeGet(ctx: FetchContext, url: string, accept: string): Promise<HttpPage> {
+export async function politeGet(ctx: FetchContext, url: string, accept: string, extraHeaders?: Record<string, string>): Promise<HttpPage> {
   const host = new URL(url).host;
   const gap = HOST_MIN_GAP_MS[host] ?? 0;
   const lastProcess = lastRequestByHost.get(host) ?? 0;
@@ -54,7 +54,8 @@ export async function politeGet(ctx: FetchContext, url: string, accept: string):
   ctx.lastRequestAt.set(host, started);
   lastRequestByHost.set(host, started);
   try {
-    const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: { Accept: accept, 'User-Agent': USER_AGENT } });
+    // `extraHeaders` is only for a credential the site's owner has granted us (never logged, never stored); the User-Agent stays honest.
+    const res = await fetch(url, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS), headers: { ...extraHeaders, Accept: accept, 'User-Agent': USER_AGENT } });
     const buf = Buffer.from(await res.arrayBuffer());
     const text = buf.subarray(0, MAX_BODY_BYTES).toString('utf8');
     const ms = Date.now() - started;

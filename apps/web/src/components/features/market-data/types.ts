@@ -139,7 +139,11 @@ export interface SourcesStatus {
     runBlockedReason: string | null;
     capabilities: { history: boolean };
     terms: string;
+    /** African Financials only: true when an access header agreed with the site's owner is configured on the server */
+    accessConfigured?: boolean;
   }>;
+  /** The newest African Financials page the app holds, however it arrived. Rates and indices are recorded readings, never applied. */
+  latestPage: LatestPage | null;
   exchanges: Array<{ exchange: string; active: number; priced7: number; latest: string | null; feed: 'OK' | 'BLOCKED' | 'UNAVAILABLE' | 'NONE'; message: string | null; sources: string[] }>;
   discrepancies: SourceDiscrepancy[];
   conflicts: SourceConflict[];
@@ -169,6 +173,8 @@ export interface SourceRunRow {
   discrepancyCount: number;
   conflictCount: number;
   warnings: string[];
+  /** how the page reached the app: SERVER_FETCH, UPLOAD, BROWSER_CAPTURE (null for the other sources) */
+  acquisition: string | null;
 }
 
 /** POST /market-data/sources/run and /market-data/sources/:key/run */
@@ -206,6 +212,52 @@ export interface PasteResult {
   rows: Array<{ line: number | null; ticker: string; name: string; currency: string; price: string; volume: string; quoteDate: string; status: 'NEW' | 'UPDATE' | 'UNCHANGED' | 'CONFLICT' | 'KEPT_HIGHER'; existingCurrency: string | null; existingPrice: string | null }>;
   runId: string | null;
   written: { securitiesCreated: number; pricesInserted: number; pricesUpdated: number };
+}
+
+export type PageVia = 'SERVER_FETCH' | 'UPLOAD' | 'BROWSER_CAPTURE';
+export const VIA_LABEL: Record<PageVia, string> = { SERVER_FETCH: 'automatic download', UPLOAD: 'uploaded page', BROWSER_CAPTURE: 'browser capture' };
+
+/** A figure shown beside the prices on the site (an exchange rate or an index level). */
+export interface PageReading {
+  label: string;
+  value: string;
+  change: string | null;
+}
+
+export interface LatestPage {
+  runId: string;
+  at: string;
+  via: PageVia;
+  by: string | null;
+  trigger: string;
+  pages: Array<{ exchange: ExchangeCode; via: PageVia; url: string | null; fileName: string | null; title: string | null; capturedAt: string; sha256: string; bytes: number; marketDate: string | null; rowCount: number; zwgRate: string | null; rates: PageReading[]; indices: PageReading[] }>;
+}
+
+/** POST /market-data/page-import (multipart) and /market-data/page-capture: `dryRun: true` is the preview and writes nothing */
+export interface PageImportResult {
+  dryRun: boolean;
+  pages: Array<{ exchange: ExchangeCode; via: PageVia; fileName: string | null; url: string | null; title: string | null; bytes: number; sha256: string; marketDate: string | null; rowsFound: number; rejected: Array<{ name: string; reason: string }>; zwgRate: string | null; rates: PageReading[]; indices: PageReading[] }>;
+  recognised: number;
+  newSecurities: number;
+  pricesToInsert: number;
+  pricesToUpdate: number;
+  unchanged: number;
+  keptHigher: number;
+  conflicts: SourceConflict[];
+  rejected: Array<{ source: string; reason: string }>;
+  warnings: string[];
+  rows: Array<{ exchange: ExchangeCode; ticker: string; name: string; currency: string; price: string; volume: string; quoteDate: string; status: 'NEW' | 'UPDATE' | 'UNCHANGED' | 'CONFLICT' | 'KEPT_HIGHER'; existingCurrency: string | null; existingPrice: string | null }>;
+  runId: string | null;
+  written: { securitiesCreated: number; pricesInserted: number; pricesUpdated: number };
+}
+
+/** What the bookmarklet hands to the capture page (in the URL fragment). */
+export interface CapturePayload {
+  v: 1;
+  title: string;
+  url: string;
+  capturedAt: string;
+  html: string;
 }
 
 export const MARKET_KEYS = {
