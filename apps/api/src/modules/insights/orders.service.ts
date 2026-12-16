@@ -37,13 +37,46 @@ export interface Bar {
   v: number;
   ma20: number | null;
   ema9: number;
+  /** no new price was stored for this trading day: the previous close is carried (flat bar, no volume) */
+  carried?: true;
 }
 
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
 const pct2 = (last: number, prev: number) => Math.round((last / prev - 1) * 1e4) / 1e2;
 
+type FilledPoint = PricePoint & { carried?: true };
+const DAY_MS = 86_400_000;
+const dayMs = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
+
+/**
+ * A price for every trading day. The exchange feeds publish only today's price, and a thinly traded security may print nothing on a day
+ * (AAU.VX has 11 and 15 Dec but nothing on Monday 14 Dec). A weekday without a stored bar carries the previous close as a flat bar with no
+ * volume (`carried`), which is what an unchanged price means; weekends are skipped. Nothing is written: this is a view over the stored bars.
+ * Days after the last stored bar, up to `until` (the newest price date in the market), are filled only while the security is current (its last
+ * bar within 7 days of `until`), so one that stopped pricing weeks ago ends at its last real bar instead of drawing a long flat tail.
+ */
+export function fillTradingDays(points: PricePoint[], until: string | null): FilledPoint[] {
+  if (points.length === 0) return [];
+  const out: FilledPoint[] = [];
+  const carryTo = (endMs: number) => {
+    const prev = out[out.length - 1]!;
+    for (let d = dayMs(prev.date) + DAY_MS; d <= endMs; d += DAY_MS) {
+      const dow = new Date(d).getUTCDay();
+      if (dow === 0 || dow === 6) continue;
+      out.push({ date: new Date(d).toISOString().slice(0, 10), open: prev.close, high: prev.close, low: prev.close, close: prev.close, volume: 0, source: prev.source, carried: true });
+    }
+  };
+  for (const p of points) {
+    if (out.length) carryTo(dayMs(p.date) - DAY_MS);
+    out.push(p);
+  }
+  const lastDate = points[points.length - 1]!.date;
+  if (until && until > lastDate && dayMs(until) - dayMs(lastDate) <= 7 * DAY_MS) carryTo(dayMs(until));
+  return out;
+}
+
 /** Candles with the 20-day simple average and the 9-day EMA computed from the stored closes (EMA seeded with the first close). */
-function withIndicators(points: PricePoint[]): Bar[] {
+function withIndicators(points: FilledPoint[]): Bar[] {
   let ema = points[0]?.close ?? 0;
   return points.map((p, i) => {
     ema = i === 0 ? p.close : p.close * (2 / 10) + ema * (1 - 2 / 10);
@@ -53,7 +86,7 @@ function withIndicators(points: PricePoint[]): Bar[] {
       for (let k = i - 19; k <= i; k++) s += points[k]!.close;
       ma = s / 20;
     }
-    return { t: p.date, o: r6(p.open), h: r6(p.high), l: r6(p.low), c: r6(p.close), v: Math.round(p.volume), ma20: ma === null ? null : r6(ma), ema9: r6(ema) };
+    return { t: p.date, o: r6(p.open), h: r6(p.high), l: r6(p.low), c: r6(p.close), v: Math.round(p.volume), ma20: ma === null ? null : r6(ma), ema9: r6(ema), ...(p.carried ? { carried: true as const } : {}) };
   });
 }
 
@@ -88,12 +121,15 @@ export class OrdersInsightsService {
       priceDate: toISODate(s.priceDate),
       priceSource: s.priceSource,
     }));
-    const bars = await this.prices.barsMany(
-      rows.map((s) => s.id),
-      SPARK_BARS,
-    );
+    const [bars, until] = await Promise.all([
+      this.prices.barsMany(
+        rows.map((s) => s.id),
+        SPARK_BARS,
+      ),
+      this.newestPriceDate(),
+    ]);
     const sources = new Set<string>();
-    const market: Record<string, { sector: string; dayChangePct: number; spark: number[]; hasHistory: boolean; lastBar: string | null; source: string | null }> = {};
+    const market: Record<string, { sector: string; dayChangePct: number | null; spark: number[]; hasHistory: boolean; lastBar: string | null; source: string | null }> = {};
     for (const s of rows) {
       const b = bars.get(s.id) ?? [];
       const last = b[b.length - 1];
@@ -101,8 +137,9 @@ export class OrdersInsightsService {
       if (last) sources.add(last.source);
       market[s.ticker] = {
         sector: s.sector ?? defaultSector(s.ticker, s.assetClass, s.name),
-        dayChangePct: last && prev && prev.close > 0 ? pct2(last.close, prev.close) : 0,
-        spark: b.map((x) => x.close),
+        // null (shown as a dash) until two daily bars exist: 0 would read as "unchanged today"
+        dayChangePct: last && prev && prev.close > 0 ? pct2(last.close, prev.close) : null,
+        spark: fillTradingDays(b, until).map((x) => x.close),
         hasHistory: b.length > 0,
         lastBar: last?.date ?? null,
         source: last?.source ?? null,
@@ -119,6 +156,12 @@ export class OrdersInsightsService {
     };
   }
 
+  /** Newest price date across the listed ZSE/VFEX securities: the day up to which a current security's gaps are carried forward. */
+  private async newestPriceDate(): Promise<string | null> {
+    const r = await this.prisma.security.aggregate({ _max: { priceDate: true }, where: { exchange: { in: ['ZSE', 'VFEX'] } } });
+    return r._max.priceDate ? toISODate(r._max.priceDate) : null;
+  }
+
   private async mustFind(ticker: string) {
     const sec = await this.prisma.security.findUnique({ where: { ticker } });
     if (!sec) throw new NotFoundException('Security not found');
@@ -131,10 +174,11 @@ export class OrdersInsightsService {
     if (!(range in RANGE_BARS)) throw new BadRequestException('range must be 1M, 3M or 1Y');
     const sec = await this.mustFind(ticker);
     const points = await this.prices.bars(sec.id, SERIES_BARS);
-    const bars = withIndicators(points);
+    const bars = withIndicators(fillTradingDays(points, await this.newestPriceDate()));
+    const realLast = points[points.length - 1];
+    const realPrev = points[points.length - 2];
     const slice = bars.slice(-RANGE_BARS[range]);
     const last = bars[bars.length - 1];
-    const prev = bars[bars.length - 2];
     const year = bars.slice(-260);
     const lastPx = Number(sec.lastPrice);
     const hi = year.length ? Math.max(...year.map((b) => b.h)) : lastPx;
@@ -158,11 +202,16 @@ export class OrdersInsightsService {
       currency: sec.currency,
       lastPrice: sec.lastPrice.toFixed(),
       priceDate: toISODate(sec.priceDate),
-      dayChangePct: last && prev && prev.c > 0 ? pct2(last.c, prev.c) : 0,
+      // from the two newest STORED closes: a carried day is not a price move
+      dayChangePct: realLast && realPrev && realPrev.close > 0 ? pct2(realLast.close, realPrev.close) : null,
       candles: slice,
       // additive: where the history comes from and how much of it there is
       hasHistory: bars.length > 0,
-      historyBars: bars.length,
+      /** days with a stored price; `seriesBars` also counts the carried days that fill the gaps */
+      historyBars: points.length,
+      seriesBars: bars.length,
+      /** date of the oldest stored bar (the chart tells the user since when the history builds) */
+      firstBar: bars[0]?.t ?? null,
       source: points[points.length - 1]?.source ?? null,
       // the research note is the only sample block left on this response
       research: indicative({

@@ -4,6 +4,7 @@ import * as React from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { BellRing, Check, Trash2 } from 'lucide-react';
+import { formatDate } from '@nexus/shared';
 import { ApiError, api } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
@@ -92,9 +93,16 @@ export function PricePanel({ security, securities, alertsApi }: { security: Mark
   const shown = replay ?? candles.length;
   const readIdx = hoverIdx ?? Math.max(0, shown - 1);
   const bar = candles[readIdx];
-  const prevClose = readIdx > 0 ? candles[readIdx - 1]!.c : bar?.o;
-  const chg = bar && prevClose ? bar.c - prevClose : 0;
-  const chgPct = bar && prevClose ? (chg / prevClose) * 100 : 0;
+  // the first stored day has no earlier close: its change is only shown when the candle itself has a range (close against open)
+  const prevClose = readIdx > 0 ? candles[readIdx - 1]!.c : bar && bar.o !== bar.c ? bar.o : null;
+  // a carried day (no new price) is not a move: no change figure, only the "previous close carried" badge
+  const chg = bar && prevClose && !bar.carried ? bar.c - prevClose : null;
+  const chgPct = bar && prevClose && !bar.carried ? ((bar.c - prevClose) / prevClose) * 100 : null;
+  // days with a stored price, and days drawn (the gaps in between carry the previous close)
+  const storedBars = q.data?.historyBars ?? candles.length;
+  const shownBars = q.data?.seriesBars ?? candles.length;
+  const carriedBars = Math.max(0, shownBars - storedBars);
+  const thin = !q.isLoading && !q.error && candles.length > 0 && shownBars < 20;
   const dp = bar ? pxDecimals(bar.c) : 2;
 
   const anyInd = opts.ma || opts.ema || opts.volume;
@@ -188,21 +196,32 @@ export function PricePanel({ security, securities, alertsApi }: { security: Mark
                 {k} <b className="font-extrabold text-foreground">{fmtPx(v, dp)}</b>
               </span>
             ))}
-            <span className="font-semibold" style={{ color: chg >= 0 ? UP : DOWN }}>
-              {chg >= 0 ? '+' : '−'}
-              {fmtPx(Math.abs(chg), dp)} ({chg >= 0 ? '+' : '−'}
-              {Math.abs(chgPct).toFixed(2)}%)
-            </span>
+            {chg !== null && chgPct !== null && (
+              <span className="font-semibold" style={{ color: chg >= 0 ? UP : DOWN }}>
+                {chg >= 0 ? '+' : '−'}
+                {fmtPx(Math.abs(chg), dp)} ({chg >= 0 ? '+' : '−'}
+                {Math.abs(chgPct).toFixed(2)}%)
+              </span>
+            )}
             <span className="text-[#6d7a8f]">
               Vol <b className="font-extrabold text-foreground">{fmtVol(bar.v)}</b>
             </span>
             <span className="text-[#6d7a8f]">{bar.t}</span>
+            {bar.carried && <span className="rounded-md bg-[#f1f4f9] px-2 py-0.5 text-[11.5px] font-semibold text-[#6d7a8f]">No new price: previous close carried</span>}
           </>
         ) : (
           <span className="text-[#6d7a8f]">{q.isLoading ? 'Loading price history…' : 'No price history for this security yet.'}</span>
         )}
         {replay !== null && <span className="rounded-md bg-[#eef3ff] px-2 py-0.5 text-[12px] font-bold text-[#2052dc]">Replaying {replay}/{candles.length}</span>}
       </div>
+
+      {/* thin history: say what is going on instead of leaving a near-empty chart unexplained */}
+      {thin && (
+        <div className="mx-4 mt-3 rounded-[10px] border border-[#dbe6fb] bg-[#f5f8ff] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-[#44516b]" data-testid="thin-history">
+          <b className="text-foreground">History builds one trading day at a time.</b> {shownBars} trading day{shownBars === 1 ? '' : 's'} shown{q.data?.firstBar ? ` since ${formatDate(q.data.firstBar)}` : ''}
+          {carriedBars > 0 ? ` (${storedBars} with an exchange price, the other ${carriedBars} carry the previous close, drawn muted)` : ''}: the exchange feeds publish today's prices, not an archive. Candles widen through the day as new price readings arrive, and the 20-day average line appears once 20 trading days are shown ({Math.max(0, 20 - shownBars)} to go).
+        </div>
+      )}
 
       {/* chart */}
       <div className="relative px-2 pt-1">

@@ -58,12 +58,26 @@ export function OrdersWorkspace() {
   const sec = useQuery({ queryKey: ORDERS_KEYS.securities, queryFn: () => api<SecuritiesResponse>('/insights/orders/securities'), staleTime: 60_000 });
   const securities = React.useMemo(() => sec.data?.securities ?? [], [sec.data]);
 
-  // default selection: ?ticker=, else DLTA.ZW, else the first security
+  // default selection: ?ticker=, else the security whose stored history is freshest and longest (so the chart opens on a drawn chart, not on
+  // a security that only has one daily price), else the first one
   React.useEffect(() => {
     if (!securities.length) return;
     if (selected && securities.some((s) => s.ticker === selected)) return;
-    setSelected((securities.find((s) => s.ticker === 'DLTA.ZW') ?? securities[0]!).ticker);
-  }, [securities, selected]);
+    const by = sec.data?.market.bySecurity ?? {};
+    const newest = securities.reduce((m, s) => { const d = by[s.ticker]?.lastBar ?? ''; return d > m ? d : m; }, '');
+    const cutoff = newest ? new Date(Date.parse(`${newest}T00:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10) : '';
+    let best = securities[0]!;
+    let bestBars = -1;
+    for (const s of securities) {
+      const m = by[s.ticker];
+      const bars = m && (m.lastBar ?? '') >= cutoff ? m.spark.length : -1;
+      if (bars > bestBars) {
+        best = s;
+        bestBars = bars;
+      }
+    }
+    setSelected(best.ticker);
+  }, [securities, selected, sec.data]);
 
   const security: MarketSecurity | undefined = securities.find((s) => s.ticker === selected);
 
@@ -80,7 +94,7 @@ export function OrdersWorkspace() {
   }, [alertList]);
 
   const market = security ? sec.data?.market.bySecurity[security.ticker] : undefined;
-  const chg = market?.dayChangePct ?? 0;
+  const chg = market?.dayChangePct ?? null;
   const canCreate = can(P.ORDERS_CREATE);
   const openTicket = (securityId?: string) => setTicket({ open: true, securityId });
 
@@ -122,8 +136,8 @@ export function OrdersWorkspace() {
                     <div className="num text-[26px] font-extrabold leading-none tracking-[-0.02em]">
                       {security.currency} {fmtPx(Number(security.lastPrice))}
                     </div>
-                    <div className="num mt-1.5 text-[13.5px] font-semibold" style={{ color: chg >= 0 ? UP : DOWN }}>
-                      {formatPercent(chg, 2, { signed: true })} today
+                    <div className="num mt-1.5 text-[13.5px] font-semibold" style={{ color: chg === null ? '#8b97a9' : chg >= 0 ? UP : DOWN }}>
+                      {chg === null ? 'Change builds from the second daily price' : `${formatPercent(chg, 2, { signed: true })} today`}
                     </div>
                   </div>
                 </div>

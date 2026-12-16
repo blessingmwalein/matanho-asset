@@ -131,9 +131,9 @@ export function SecurityList({
   );
 }
 
-function Row({ s, market, active, onSelect }: { s: MarketSecurity; market: { dayChangePct: number; spark: number[] } | undefined; active: boolean; onSelect: () => void }) {
+function Row({ s, market, active, onSelect }: { s: MarketSecurity; market: { dayChangePct: number | null; spark: number[] } | undefined; active: boolean; onSelect: () => void }) {
   const t = tileIdx(s.ticker);
-  const chg = market?.dayChangePct ?? 0;
+  const chg = market?.dayChangePct ?? null;
   return (
     <button
       type="button"
@@ -161,8 +161,8 @@ function Row({ s, market, active, onSelect }: { s: MarketSecurity; market: { day
           {s.currency} {fmtPx(Number(s.lastPrice))}
         </span>
         {market && (
-          <span className="num mt-0.5 block text-[13px] font-extrabold" style={{ color: chg >= 0 ? UP : DOWN }}>
-            {formatPercent(chg, 2, { signed: true })}
+          <span className="num mt-0.5 block text-[13px] font-extrabold" style={{ color: chg === null ? '#8b97a9' : chg >= 0 ? UP : DOWN }} title={chg === null ? 'Needs two stored daily prices' : undefined}>
+            {chg === null ? '—' : formatPercent(chg, 2, { signed: true })}
           </span>
         )}
         <span className="num mt-0.5 block whitespace-nowrap text-[11.5px] text-[#6d7a8f]">price {formatDate(s.priceDate)}</span>

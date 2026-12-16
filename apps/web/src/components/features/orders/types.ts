@@ -20,7 +20,7 @@ export interface MarketSecurity {
 export interface SecuritiesResponse {
   securities: MarketSecurity[];
   /** INDICATIVE block */
-  market: { indicative: true; note: string; bySecurity: Record<string, { sector: string; dayChangePct: number; spark: number[] }> };
+  market: { indicative: true; note: string; bySecurity: Record<string, { sector: string; dayChangePct: number | null; spark: number[]; hasHistory?: boolean; lastBar?: string | null }> };
 }
 
 export type CandleRange = '1M' | '3M' | '1Y';
@@ -34,6 +34,8 @@ export interface Candle {
   v: number;
   ma20: number | null;
   ema9: number;
+  /** no new price that day: the previous close is carried (flat, no volume) */
+  carried?: boolean;
 }
 
 export interface CandlesResponse {
@@ -43,8 +45,14 @@ export interface CandlesResponse {
   currency: string;
   lastPrice: string;
   priceDate: string;
-  dayChangePct: number;
+  /** null until two daily bars are stored */
+  dayChangePct: number | null;
   candles: Candle[];
+  /** how many daily bars are stored in all, and the date of the oldest */
+  hasHistory?: boolean;
+  historyBars?: number;
+  seriesBars?: number;
+  firstBar?: string | null;
   research: {
     rating: 'Overweight' | 'Neutral' | 'Underweight';
     targetPrice: number;

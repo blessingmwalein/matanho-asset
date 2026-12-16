@@ -306,13 +306,20 @@ export function planRun(rows: Array<SourceRow & { ticker: string; sourceKey: str
       }
       plan.decisions.push({ ...base, status: 'KEPT_HIGHER' });
     } else {
-      const o = r.open ?? r.close;
-      const h = r.high ?? r.close;
-      const l = r.low ?? r.close;
+      // A source that publishes only a close (no open, high, low) is read several times a day (the Mansa API every 30 minutes). Keep what the
+      // earlier readings of that day established instead of flattening the bar: the open stays the day's first reading and the high and low
+      // widen with every reading, so the stored bar becomes a real candle. Two exceptions keep a feed disagreement from drawing a fake range:
+      // a bar written by ANOTHER source is merged only when it already has a range (open, high and low not all equal), never when it is flat.
+      const closeOnly = r.open == null && r.high == null && r.low == null;
+      const ranged = !bar.high.eq(bar.low) || !bar.open.eq(bar.close);
+      const merge = closeOnly && (bar.source === r.rawSource || ranged);
+      const o = r.open ?? (merge ? bar.open : r.close);
+      const h = r.high ?? (merge ? Prisma.Decimal.max(bar.high, r.close) : r.close);
+      const l = r.low ?? (merge ? Prisma.Decimal.min(bar.low, r.close) : r.close);
       const same = bar.open.eq(o) && bar.high.eq(h) && bar.low.eq(l) && bar.close.eq(r.close) && bar.volume.eq(r.volume) && bar.source === r.rawSource;
       if (same) plan.decisions.push({ ...base, status: 'UNCHANGED' });
       else {
-        plan.priceUpdates.push({ id: bar.id, row: r, sourceKey: r.sourceKey });
+        plan.priceUpdates.push({ id: bar.id, row: { ...r, open: o, high: h, low: l }, sourceKey: r.sourceKey });
         s.pricesUpdated += 1;
         ex(s, r.exchange).written += 1;
         plan.decisions.push({ ...base, status: 'UPDATE' });

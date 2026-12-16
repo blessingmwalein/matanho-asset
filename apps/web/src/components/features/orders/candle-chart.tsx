@@ -10,6 +10,7 @@ export const UP = '#0aa37f';
 export const DOWN = '#d23d54';
 const GRID = '#e8edf4';
 const AXIS = '#4a5568';
+const CARRIED = '#a9b4c6';
 
 export interface ChartOptions {
   type: 'candles' | 'line';
@@ -71,17 +72,27 @@ function niceTicks(lo: number, hi: number, count = 6): { ticks: number[]; dp: nu
   return { ticks, dp: Math.min(dp, 6) };
 }
 
-function xLabels(n: number, range: CandleRange): Array<{ i: number; text: string }> {
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+function xLabels(candles: Candle[], range: CandleRange): Array<{ i: number; text: string }> {
+  const n = candles.length;
   if (n < 2) return [];
   const slots = 4;
   const out: Array<{ i: number; text: string }> = [];
-  for (let k = 1; k <= slots; k++) {
+  const seen = new Set<number>();
+  // newest first, so "Today" is kept and a short history (2-4 bars) never repeats an index
+  for (let k = slots; k >= 1; k--) {
     const i = Math.round((k * (n - 1)) / slots);
+    if (seen.has(i)) continue;
+    seen.add(i);
     const back = n - 1 - i;
-    const text = k === slots ? 'Today' : range === '1Y' ? `${Math.max(1, Math.round(back / 21))}M` : range === '3M' ? `${Math.max(1, Math.round(back / 5))}W` : `${Math.max(1, Math.round(back / 5))}W`;
+    // a short history is labelled by its real date, since "1W ago" would overstate a day or two
+    const [, mm, dd] = (candles[i]?.t ?? '').split('-');
+    const dated = n < 20 && mm && dd ? `${Number(dd.slice(0, 2))} ${MONTHS[Number(mm) - 1] ?? ''}` : null;
+    const text = k === slots ? 'Today' : dated ?? (range === '1Y' ? `${Math.max(1, Math.round(back / 21))}M` : range === '3M' ? `${Math.max(1, Math.round(back / 5))}W` : `${Math.max(1, Math.round(back / 5))}W`);
     out.push({ i, text });
   }
-  return out;
+  return out.reverse();
 }
 
 const NO_ALERTS: AlertLine[] = [];
@@ -154,7 +165,13 @@ export function CandleChart({ candles, visibleCount, options, currency, range, c
         b = Math.max(b, al.price);
       }
     }
-    const span = b - a || b * 0.02 || 1;
+    // a flat price (one stored day, or no movement) gets a readable axis instead of a hair-thin one
+    if (b - a <= b * 0.002) {
+      const half = b * 0.02 || 0.5;
+      a -= half;
+      b += half;
+    }
+    const span = b - a;
     const pad = options.auto ? span * 0.08 : span * 0.35;
     return { lo: Math.max(a - pad, b * 0.02), hi: b + pad };
   }, [candles, vis, options.auto, options.ma, options.ema, cmp, alerts, lastClose]);
@@ -205,11 +222,13 @@ export function CandleChart({ candles, visibleCount, options, currency, range, c
     return options.log ? Math.exp(Math.log(lo) + frac * (Math.log(hi) - Math.log(lo))) : lo + frac * (hi - lo);
   })() : 0;
   const ccy = currency;
-  const xl = xLabels(n, range);
+  const xl = xLabels(candles, range);
   const flipTip = hover ? cx(hover.i) > W * 0.6 : false;
 
+  // the 20-day average has no value before 20 stored days: do not list a line that cannot be drawn
+  const hasMa = candles.some((c) => c.ma20 != null);
   const legend: Array<{ key: 'ma' | 'ema' | 'volume'; label: string; color: string; on: boolean }> = [
-    { key: 'ma', label: 'MA 20', color: OS_COLORS.blue, on: options.ma },
+    ...(hasMa ? [{ key: 'ma' as const, label: 'MA 20', color: OS_COLORS.blue, on: options.ma }] : []),
     { key: 'ema', label: 'EMA 9', color: OS_COLORS.violet, on: options.ema },
     { key: 'volume', label: 'Volume', color: OS_COLORS.grey, on: options.volume },
   ];
@@ -254,7 +273,8 @@ export function CandleChart({ candles, visibleCount, options, currency, range, c
           <g>
             {vis.map((c, i) => {
               const up = c.c >= c.o;
-              const col = up ? UP : DOWN;
+              // a carried day (no new price) is drawn muted so it is not read as a trade
+              const col = c.carried ? CARRIED : up ? UP : DOWN;
               const top = y(Math.max(c.o, c.c));
               const bot = y(Math.min(c.o, c.c));
               return (
