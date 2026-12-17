@@ -208,6 +208,7 @@ export function PricePanel({ security, securities, alertsApi }: { security: Mark
             </span>
             <span className="text-[#6d7a8f]">{bar.t}</span>
             {bar.carried && <span className="rounded-md bg-[#f1f4f9] px-2 py-0.5 text-[11.5px] font-semibold text-[#6d7a8f]">No new price: previous close carried</span>}
+            {bar.derived && <span className="rounded-md bg-[#f1f4f9] px-2 py-0.5 text-[11.5px] font-semibold text-[#6d7a8f]" data-testid="c2c-badge">Close-to-close: open is the previous close</span>}
           </>
         ) : (
           <span className="text-[#6d7a8f]">{q.isLoading ? 'Loading price history…' : 'No price history for this security yet.'}</span>
@@ -262,6 +263,7 @@ export function PricePanel({ security, securities, alertsApi }: { security: Mark
         <div className="flex items-center gap-2 text-[12px] text-[#6d7a8f]">
           <IndicativeTag />
           Indicative chart. Production would use a licensed ZSE/VFEX/broker feed.
+          {candles.some((c) => c.derived) && <span data-testid="c2c-note"> Days without a stored intraday range are drawn close-to-close (previous close to that day&apos;s close).</span>}
         </div>
       </div>
 

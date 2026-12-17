@@ -39,12 +39,14 @@ export interface Bar {
   ema9: number;
   /** no new price was stored for this trading day: the previous close is carried (flat bar, no volume) */
   carried?: true;
+  /** drawn close-to-close: the open is the previous trading day's close, not the day's first trade (the day has no stored range) */
+  derived?: true;
 }
 
 const r6 = (n: number) => Math.round(n * 1e6) / 1e6;
 const pct2 = (last: number, prev: number) => Math.round((last / prev - 1) * 1e4) / 1e2;
 
-type FilledPoint = PricePoint & { carried?: true };
+type FilledPoint = PricePoint & { carried?: true; derived?: true };
 const DAY_MS = 86_400_000;
 const dayMs = (iso: string) => Date.parse(`${iso}T00:00:00Z`);
 
@@ -75,6 +77,21 @@ export function fillTradingDays(points: PricePoint[], until: string | null): Fil
   return out;
 }
 
+/**
+ * Candles for days that only have a price. The feeds give one price a day, and the intraday job builds a range only when the price moves during
+ * the day, so a stored bar is often flat (open = high = low = close). Such a bar is drawn from the previous trading day's close to its own close
+ * (high and low are those two), flagged `derived`, so a day with a price move shows as a candle. A day with its own stored range, a carried day
+ * and the first bar are left as they are. The open of a derived candle is yesterday's close, not the day's first trade; the screen says so.
+ */
+export function closeToClose(points: FilledPoint[]): FilledPoint[] {
+  return points.map((p, i) => {
+    const prev = points[i - 1];
+    const flat = p.open === p.close && p.high === p.low && p.high === p.close;
+    if (!prev || p.carried || !flat || prev.close === p.close) return p;
+    return { ...p, open: prev.close, high: Math.max(prev.close, p.close), low: Math.min(prev.close, p.close), derived: true };
+  });
+}
+
 /** Candles with the 20-day simple average and the 9-day EMA computed from the stored closes (EMA seeded with the first close). */
 function withIndicators(points: FilledPoint[]): Bar[] {
   let ema = points[0]?.close ?? 0;
@@ -86,7 +103,7 @@ function withIndicators(points: FilledPoint[]): Bar[] {
       for (let k = i - 19; k <= i; k++) s += points[k]!.close;
       ma = s / 20;
     }
-    return { t: p.date, o: r6(p.open), h: r6(p.high), l: r6(p.low), c: r6(p.close), v: Math.round(p.volume), ma20: ma === null ? null : r6(ma), ema9: r6(ema), ...(p.carried ? { carried: true as const } : {}) };
+    return { t: p.date, o: r6(p.open), h: r6(p.high), l: r6(p.low), c: r6(p.close), v: Math.round(p.volume), ma20: ma === null ? null : r6(ma), ema9: r6(ema), ...(p.carried ? { carried: true as const } : {}), ...(p.derived ? { derived: true as const } : {}) };
   });
 }
 
@@ -174,7 +191,7 @@ export class OrdersInsightsService {
     if (!(range in RANGE_BARS)) throw new BadRequestException('range must be 1M, 3M or 1Y');
     const sec = await this.mustFind(ticker);
     const points = await this.prices.bars(sec.id, SERIES_BARS);
-    const bars = withIndicators(fillTradingDays(points, await this.newestPriceDate()));
+    const bars = withIndicators(closeToClose(fillTradingDays(points, await this.newestPriceDate())));
     const realLast = points[points.length - 1];
     const realPrev = points[points.length - 2];
     const slice = bars.slice(-RANGE_BARS[range]);

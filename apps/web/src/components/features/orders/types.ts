@@ -36,6 +36,8 @@ export interface Candle {
   ema9: number;
   /** no new price that day: the previous close is carried (flat, no volume) */
   carried?: boolean;
+  /** close-to-close candle: the open is the previous trading day's close (no intraday range stored for that day) */
+  derived?: boolean;
 }
 
 export interface CandlesResponse {
